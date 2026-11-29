@@ -662,14 +662,14 @@ static int cb_brk_do(struct pt_regs *regs)
 			}
 
 			/* TPIDRRO_EL0 隐蔽通道: 只读 TLS, 不碰 Bionic 的 TPIDR_EL0。
-			 * 立即写硬件 + 落盘 thread.tp_value2, 保证后续调度一致。 */
+			 * 立即写硬件 + 落盘 thread.uw.tp2_value, 保证后续调度一致。 */
 			if (pt->tpidrro_mask) {
 				u64 old = read_sysreg(tpidrro_el0);
 				u64 newv = (old & ~pt->tpidrro_mask) |
 					   (pt->tpidrro_val & pt->tpidrro_mask);
 
 				write_sysreg(newv, tpidrro_el0);
-				current->thread.tp_value2 = newv;
+				current->thread.uw.tp2_value = newv;
 			}
 		}
 		if (pt->flags & CLONEBP_F_ONESHOT)

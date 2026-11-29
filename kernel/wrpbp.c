@@ -305,7 +305,7 @@ static void wrpbp_apply_fregs(int slot)
 			   (v->tpidrro_val & v->tpidrro_mask);
 
 		write_sysreg(newv, tpidrro_el0);
-		current->thread.tp_value2 = newv;
+		current->thread.uw.tp2_value = newv;
 	}
 	local_irq_restore(fl);
 	preempt_enable();
