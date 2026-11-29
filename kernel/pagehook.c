@@ -436,7 +436,6 @@ static int ph_el0_inline_install(void)
 	return 0;
 }
 
-/* 卸载 inline hook: 恢复原函数第一条指令。 */
 static void ph_el0_inline_uninstall(void)
 {
 	if (!ph_el0_inlined)
@@ -446,29 +445,13 @@ static void ph_el0_inline_uninstall(void)
 				       sizeof(ph_el0_orig_insn));
 	ph_el0_inlined = false;
 	ph_el0_addr = 0;
+	ph_el0_orig_insn = 0;
 }
 
-/* ============================================================
- * el0t 探针 (module param ph_probe)
- *
- * 目的: 在不依赖 pagehook / netlink / 目标进程的前提下, 把
- * "patch 内核 el0t 首指令" 这件事切成三段独立验证:
- *
- *   1 = 纯 asm 跳板: 只搬运原指令再 b 回, 全程不调用任何 C 函数,
- *       也不碰 sp / x18。若此项稳, 说明 PTE 改写 + icache 刷新 + 跳回
- *       这套机制没问题。
- *   2 = SCS 安全跳板: mov x19/x20 + bl ph_el0_sync_core + 恢复。
- *       与 1 只差一次 C 调用。若 1 稳 2 炸, 问题就在 C 调用侧
- *       (SHADOW_CALL_STACK 校验 / noinstr / 被调函数自身)。
- *   3 = 装完立刻摘除, 验证 patch/unpatch 往返不留脏指令。
- *
- * 用法: echo 1 > /sys/module/wind/parameters/ph_probe
- * ============================================================ */
 static unsigned long ph_probe_addr;
 static u32 ph_probe_orig;
-static int ph_probe_state;	/* 0=未装 1=asm 探针已装 2=真实跳板已装 */
+static int ph_probe_state;
 
-/* 纯 asm 跳板: [0]=被搬走的原指令, [1]=b 回原函数+4 */
 asm(
 	".pushsection .text\n"
 	".global ph_probe_tramp\n"
@@ -506,7 +489,6 @@ static int ph_probe_install_asm(void)
 		return -ERANGE;
 	}
 
-	/* 写纯 asm 跳板两个槽位 (模块 .text), 走可写别名路径 */
 	{
 		u32 slots[2] = { orig, bjmp };
 
@@ -518,7 +500,6 @@ static int ph_probe_install_asm(void)
 		}
 	}
 
-	/* patch el0t 首指令 (内核镜像 .text), 走可写别名路径 */
 	ph_probe_addr = addr;
 	ph_probe_orig = orig;
 	r = wind_patch_kernel_text(addr, &bentry, sizeof(bentry));
@@ -690,15 +671,10 @@ static int ph_install_hooks(void)
 	ph_el0_sync_kp.pre_handler = ph_el0_sync_pre;
 	ret = register_kprobe(&ph_el0_sync_kp);
 	if (ret) {
-		/* NOKPROBE 黑名单 (-19/-22): kprobe 挂不上, 降级 inline hook */
-		pr_warn("[pagehook] el0t_64_sync_handler kprobe 被黑名单挡住 %d, "
-			"改用 inline hook\n", ret);
 		ret = ph_el0_inline_install();
 		if (ret < 0) {
-			pr_err("[pagehook] inline hook 失败 %d\n", ret);
 			return ret;
 		}
-		ph_kp_el0_reg = 1;
 	} else {
 		ph_kp_el0_reg = 1;
 	}
@@ -730,18 +706,28 @@ static void ph_remove_hooks(void)
 		unregister_kprobe(&ph_mprotect_kp);
 		ph_kp_mprot_reg = 0;
 	}
+
 	if (ph_kp_el0_reg) {
-		if (ph_el0_inlined)
-			ph_el0_inline_uninstall();
-		else
-			unregister_kprobe(&ph_el0_sync_kp);
+		unregister_kprobe(&ph_el0_sync_kp);
 		ph_kp_el0_reg = 0;
+	}
+
+	if (ph_el0_inlined) {
+		ph_el0_inline_uninstall();
+		if (ph_probe_state == 2)
+			ph_probe_state = 0;
+	}
+
+	if (ph_probe_state == 1) {
+		if (ph_probe_addr && ph_probe_orig)
+			wind_patch_kernel_text(ph_probe_addr, &ph_probe_orig,
+					       sizeof(ph_probe_orig));
+		ph_probe_addr = 0;
+		ph_probe_orig = 0;
+		ph_probe_state = 0;
 	}
 }
 
-/* ------------------------------------------------- 对外接口 */
-/* 安装: 克隆目标页并写入 patch, 页先停原始态(不可执行),
- * 首次取指由 IABT 自动切影子页。 */
 int pagehook_install(struct mm_struct *mm, u64 addr, const u8 *patch, u32 patch_len)
 {
 	struct ph_page *pp = NULL;
@@ -759,15 +745,14 @@ int pagehook_install(struct mm_struct *mm, u64 addr, const u8 *patch, u32 patch_
 	if (off + patch_len > PAGE_SIZE)
 		return -EINVAL;
 
-	if (!ph_kp_el0_reg && g_ph_page_cnt == 0) {
-		ret = ph_install_hooks();
-		if (ret)
-			return ret;
-	}
+    if (!ph_kp_el0_reg && !ph_el0_inlined && g_ph_page_cnt == 0) {
+    	ret = ph_install_hooks();
+    	if (ret)
+    		return ret;
+    }
 
 	mutex_lock(&g_ph_lock);
 
-	/* 已有同页 hook: 先拆, 支持热更新 */
 	for (i = 0; i < g_ph_page_cnt; ++i) {
 		if (g_ph_pages[i].inited && g_ph_pages[i].va_page == page &&
 		    g_ph_pages[i].mm == mm) {
@@ -789,7 +774,6 @@ int pagehook_install(struct mm_struct *mm, u64 addr, const u8 *patch, u32 patch_
 		goto out;
 	}
 
-	/* 取原始页并克隆 */
 	mmap_read_lock(mm);
 	ptep = ph_pte_get(mm, page);
 	if (!ptep || !pte_present(*ptep)) {
@@ -837,7 +821,6 @@ int pagehook_install(struct mm_struct *mm, u64 addr, const u8 *patch, u32 patch_
 	if (i >= g_ph_page_cnt)
 		g_ph_page_cnt = i + 1;
 
-	/* 原始页设为不可执行, 首次取指触发 IABT */
 	ret = ph_switch(mm, pp, PH_STATE_ORIG);
 
 	pr_err("[pagehook] install va=%llx len=%u switch=%d\n",
@@ -863,7 +846,6 @@ int pagehook_remove(struct mm_struct *mm, u64 addr)
 		return -ENOENT;
 	}
 
-	/* 先切回原始页, 再释放影子页, 顺序不能反 */
 	ph_switch(mm, pp, PH_STATE_ORIG);
 	if (pp->shadow_page)
 		put_page(pp->shadow_page);
@@ -872,7 +854,6 @@ int pagehook_remove(struct mm_struct *mm, u64 addr)
 
 	memset(pp, 0, sizeof(*pp));
 
-	/* 收缩计数, 全空则摘 kprobe */
 	for (i = g_ph_page_cnt - 1; i >= 0; --i) {
 		if (g_ph_pages[i].inited)
 			break;
@@ -889,7 +870,6 @@ int pagehook_remove(struct mm_struct *mm, u64 addr)
 	return 0;
 }
 
-/* SET_HOOK_VIEW(DATA): 强制切回原始页, 供外部读取补丁前的字节 */
 int pagehook_set_view(struct mm_struct *mm, u64 addr, u32 view)
 {
 	struct ph_page *pp;
