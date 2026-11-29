@@ -181,6 +181,13 @@ typedef struct _CLONEBP_POINT_CONFIG {
     uint32_t freg_base;
     uint32_t freg_mask;
     uint32_t freg_val[CLONEBP_FREG_MAX];
+    uint32_t freg_width;
+    uint64_t freg_val64[CLONEBP_FREG_MAX];
+    uint64_t freg_val64_hi[CLONEBP_FREG_MAX];
+    uint32_t fpcr_mask;
+    uint32_t fpcr_val;
+    uint64_t tpidrro_val;
+    uint64_t tpidrro_mask;
 } CLONEBP_POINT_CONFIG;
 
 typedef struct _CLONEBP_SET_REQUEST {
@@ -256,7 +263,14 @@ typedef struct _WRPBP_FREGS_REQUEST {
     int32_t  point_index;
     uint32_t freg_base;
     uint32_t freg_mask;
+    uint32_t freg_width;
     uint32_t freg_val[CLONEBP_FREG_MAX];
+    uint64_t freg_val64[CLONEBP_FREG_MAX];
+    uint64_t freg_val64_hi[CLONEBP_FREG_MAX];
+    uint32_t fpcr_mask;
+    uint32_t fpcr_val;
+    uint64_t tpidrro_val;
+    uint64_t tpidrro_mask;
 } WRPBP_FREGS_REQUEST;
 
 typedef struct _WRPBP_CONFIG {
@@ -632,6 +646,46 @@ static int cmd_wrpbp_set_fregs(const char *idx, const char *fregbase, const char
     return (int)nl_call(OP_WRPBP_SET_FREGS, (uint64_t)&req);
 }
 
+/* 全宽: wrpbp-set-fregs64 <idx> <fregbase> <fregmask> <width> <v0..v7 hex>
+ * width: 0=S(32, 取低32) 1=D(64) 2=Q(128, v[k] 低64) */
+static int cmd_wrpbp_set_fregs64(const char *idx, const char *fregbase,
+                                 const char *fregmask, const char *widthstr,
+                                 int argc, char **argv)
+{
+    WRPBP_FREGS_REQUEST req;
+    memset(&req, 0, sizeof(req));
+    req.point_index = (int32_t)atoi(idx);
+    req.freg_base   = (uint32_t)atoi(fregbase);
+    req.freg_mask   = (uint32_t)strtoul(fregmask, NULL, 0);
+    req.freg_width  = (uint32_t)atoi(widthstr);
+    for (int i = 0; i < argc && i < CLONEBP_FREG_MAX; i++) {
+        req.freg_val64[i] = parse_u64(argv[i]);
+        req.freg_val[i]   = (uint32_t)req.freg_val64[i];
+    }
+    return (int)nl_call(OP_WRPBP_SET_FREGS, (uint64_t)&req);
+}
+
+/* clonebp 全宽就地改: clonebp-set-fregs64 <pid> <point_index> <fregbase>
+ *   <fregmask> <width> <v0..v7 hex>
+ * 已装点不用拆, 直接改 freg 族 (走 OP_CLONEBP_SET_RECORD)。 */
+static int cmd_clonebp_set_fregs64(const char *pidstr, const char *idxstr,
+                                   const char *fregbase, const char *fregmask,
+                                   const char *widthstr, int argc, char **argv)
+{
+    CLONEBP_SET_RECORD_REQUEST req;
+    memset(&req, 0, sizeof(req));
+    req.pid          = (uint32_t)atoi(pidstr);
+    req.point_index  = (uint32_t)atoi(idxstr);
+    req.point.freg_base = (uint32_t)atoi(fregbase);
+    req.point.freg_mask = (uint32_t)strtoul(fregmask, NULL, 0);
+    req.point.freg_width= (uint32_t)atoi(widthstr);
+    for (int i = 0; i < argc && i < CLONEBP_FREG_MAX; i++) {
+        req.point.freg_val64[i] = parse_u64(argv[i]);
+        req.point.freg_val[i]   = (uint32_t)req.point.freg_val64[i];
+    }
+    return (int)nl_call(OP_CLONEBP_SET_RECORD, (uint64_t)&req);
+}
+
 static int cmd_clonebp_set(const char *pidstr, const char *addrstr, const char *modestr,
                            const char *regbase, const char *regmask, const char *immstr)
 {
@@ -1005,7 +1059,9 @@ static void usage(const char *argv0)
 "  wrpbp-remove / wrpbp-config / wrpbp-records <idx> / wrpbp-clear-records\n"
 "  wrpbp-set-vec <idx> <enable> <x> <y> <z> <mask>\n"
 "  wrpbp-set-fregs <idx> <fregbase> <fregmask> <v0..v7 float>\n"
+"  wrpbp-set-fregs64 <idx> <fregbase> <fregmask> <width> <v0..v7 hex>\n"
 "  clonebp-set <pid> <addr> <mode> <regbase> <regmask> <imm>\n"
+"  clonebp-set-fregs64 <pid> <idx> <fregbase> <fregmask> <width> <v0..v7 hex>\n"
 "  clonebp-remove / clonebp-config / clonebp-records <idx> / clonebp-refresh\n"
 "  clonebp-timing <mode> <target_ns> <jitter_ns> <bailout>\n"
 "  ace-set <tgid>                 设 ACE 目标\n"
@@ -1078,7 +1134,9 @@ int main(int argc, char **argv)
     else if (!strcmp(cmd, "wrpbp-clear-records")) r = nl_call(OP_WRPBP_CLEAR_RECORDS, (uint64_t)(long)atoi(argv[2]));
     else if (!strcmp(cmd, "wrpbp-set-vec")) r = cmd_wrpbp_set_vec(argv[2],argv[3],argv[4],argv[5],argv[6],argv[7]);
     else if (!strcmp(cmd, "wrpbp-set-fregs")) r = cmd_wrpbp_set_fregs(argv[2],argv[3],argv[4],argc-5,argv+5);
+    else if (!strcmp(cmd, "wrpbp-set-fregs64")) r = cmd_wrpbp_set_fregs64(argv[2],argv[3],argv[4],argv[5],argc-6,argv+6);
     else if (!strcmp(cmd, "clonebp-set")) r = cmd_clonebp_set(argv[2],argv[3],argv[4],argv[5],argv[6],argv[7]);
+    else if (!strcmp(cmd, "clonebp-set-fregs64")) r = cmd_clonebp_set_fregs64(argv[2],argv[3],argv[4],argv[5],argv[6],argc-7,argv+7);
     else if (!strcmp(cmd, "clonebp-remove")) r = nl_call(OP_CLONEBP_REMOVE, 0);
     else if (!strcmp(cmd, "clonebp-config")) r = cmd_clonebp_config();
     else if (!strcmp(cmd, "clonebp-records")) r = cmd_clonebp_records(argv[2]);
