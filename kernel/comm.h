@@ -185,6 +185,11 @@ typedef struct _CLONEBP_TIMING_CONFIG
 #define CLONEBP_FREG_MAX     8
 #define CLONEBP_BRK_IMM_BASE 0x1000
 
+/* 浮点寄存器写回宽度 (freg_width) */
+#define FREG_WIDTH_S  0   /* S<n> 32bit  (vregs[n] 低 32 位, 默认) */
+#define FREG_WIDTH_D  1   /* D<n> 64bit  (vregs[n] 全 64 位) */
+#define FREG_WIDTH_Q  2   /* Q<n> 128bit (vregs[n] 全 128 位) */
+
 #define CLONEBP_MODE_LOG     0
 #define CLONEBP_MODE_REWRITE 1
 
@@ -229,6 +234,35 @@ typedef struct _CLONEBP_POINT_CONFIG
 	uint32_t freg_base;               /* 起始 S 寄存器号 0..31 */
 	uint32_t freg_mask;               /* bit0..bit7 对应 freg_base+0..7, 0=不写浮点 */
 	uint32_t freg_val[CLONEBP_FREG_MAX]; /* float 位模式 */
+
+	/* ---- 全宽浮点写回 (D/Q) + FPCR 隐蔽通道 ----
+	 * freg_width 决定 freg 写回的位宽:
+	 *   FREG_WIDTH_S(0) -> 用 freg_val[k] 写 vregs[n] 低 32 位 (S<n>), 默认
+	 *   FREG_WIDTH_D(1) -> 用 freg_val64[k] 写 vregs[n] 全 64 位 (D<n>)
+	 *   FREG_WIDTH_Q(2) -> 用 freg_val64[k]|freg_val64_hi[k] 写 vregs[n] 全
+	 *                      128 位 (Q<n>), 低 64 在前
+	 * freg_mask 仍是 bit0..bit7 -> freg_base+0..7。
+	 *
+	 * FPCR 通道: fpcr_mask 非 0 时, 把 fpsimd_state.fpcr 按
+	 *   fpcr = (fpcr & ~fpcr_mask) | (fpcr_val & fpcr_mask)
+	 * 改写。改 FPCR 不碰任何坐标值, 只动浮点计算行为(舍入/异常掩码),
+	 * 是最隐蔽的一族。fpcr_mask=0 则不碰。
+	 */
+	uint32_t freg_width;                     /* FREG_WIDTH_* */
+	uint64_t freg_val64[CLONEBP_FREG_MAX];   /* D 值 / Q 低 64 位 */
+	uint64_t freg_val64_hi[CLONEBP_FREG_MAX];/* Q 高 64 位 */
+	uint32_t fpcr_mask;                      /* 0=不写 FPCR */
+	uint32_t fpcr_val;                       /* FPCR 目标位 */
+
+	/* ---- TPIDRRO_EL0 隐蔽通道 (只读 TLS 寄存器) ----
+	 * 只适配 TPIDRRO_EL0 (thread.tp_value2), 不碰 TPIDR_EL0:
+	 * TPIDR_EL0 是 Bionic 的 TLS 基址, 改它 = 线程局部变量/errno 寻址
+	 * 全崩。TPIDRRO_EL0 用户态只读, 游戏若用它存可改数据(坐标/状态指针)
+	 * 才走这里。tpidrro_mask=0 则不写。
+	 * 写入: new = (read_sysreg(tpidrro_el0) & ~mask) | (val & mask),
+	 * 同时落盘 thread.tp_value2 保证后续调度一致。 */
+	uint64_t tpidrro_val;                    /* TPIDRRO_EL0 目标位 */
+	uint64_t tpidrro_mask;                   /* 0=不写 */
 } CLONEBP_POINT_CONFIG, *PCLONEBP_POINT_CONFIG;
 
 typedef struct _CLONEBP_SET_REQUEST
@@ -342,7 +376,14 @@ typedef struct _WRPBP_FREGS_REQUEST
 	int32_t  point_index;  /* -1 全部 */
 	uint32_t freg_base;    /* 起始 S 寄存器号 0..31 */
 	uint32_t freg_mask;    /* bit0..bit7 -> freg_base+0..7 */
-	uint32_t freg_val[CLONEBP_FREG_MAX]; /* float 位模式 */
+	uint32_t freg_width;   /* FREG_WIDTH_S/D/Q, 决定下面哪组值生效 */
+	uint32_t freg_val[CLONEBP_FREG_MAX];       /* S: float 位模式 */
+	uint64_t freg_val64[CLONEBP_FREG_MAX];     /* D: 值 / Q: 低 64 位 */
+	uint64_t freg_val64_hi[CLONEBP_FREG_MAX];  /* Q: 高 64 位 */
+	uint32_t fpcr_mask;    /* 0=不写 FPCR */
+	uint32_t fpcr_val;     /* FPCR 目标位 */
+	uint64_t tpidrro_val;  /* TPIDRRO_EL0 目标位 */
+	uint64_t tpidrro_mask; /* 0=不写 */
 } WRPBP_FREGS_REQUEST, *PWRPBP_FREGS_REQUEST;
 
 typedef struct _WRPBP_CONFIG

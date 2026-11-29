@@ -37,6 +37,7 @@
 #include <linux/compat.h>
 #include <asm/ptrace.h>
 #include <asm/fpsimd.h>
+#include <asm/sysreg.h>
 
 #include "comm.h"
 #include "sym.h"
@@ -154,7 +155,14 @@ struct wrpbp_vecmod {
 	u32 mask;
 	u32 x, y, z;
 	u32 freg_mask;                     /* 本次要不要写浮点寄存器 */
+	u32 freg_width;                    /* FREG_WIDTH_S/D/Q */
 	u32 freg_val[CLONEBP_FREG_MAX];    /* float 位模式 */
+	u64 freg_val64[CLONEBP_FREG_MAX];  /* D 值 / Q 低 64 */
+	u64 freg_val64_hi[CLONEBP_FREG_MAX];/* Q 高 64 */
+	u32 fpcr_mask;                     /* 0=不写 FPCR */
+	u32 fpcr_val;                      /* FPCR 目标位 */
+	u64 tpidrro_val;                   /* TPIDRRO_EL0 目标位 */
+	u64 tpidrro_mask;                  /* 0=不写 */
 };
 
 static struct wrpbp_slot wrpbp_slots[BP_SLOT_MAX];
@@ -260,17 +268,45 @@ static void wrpbp_apply_fregs(int slot)
 	local_irq_save(fl);
 	for (k = 0; k < CLONEBP_FREG_MAX; ++k) {
 		int rn;
-		u32 *p;
+		u64 *v64;
 
 		if (!(v->freg_mask & (1u << k)))
 			continue;
 		rn = (int)sl->freg_base + k;
 		if (rn < 0 || rn > 31)
 			continue;
-		p = (u32 *)&current->thread.uw.fpsimd_state.vregs[rn];
-		p[0] = v->freg_val[k];
+		v64 = (u64 *)&current->thread.uw.fpsimd_state.vregs[rn];
+		switch (v->freg_width) {
+		case FREG_WIDTH_Q:
+			v64[1] = v->freg_val64_hi[k];
+			/* fall through */
+		case FREG_WIDTH_D:
+			v64[0] = v->freg_val64[k];
+			break;
+		case FREG_WIDTH_S:
+		default:
+			((u32 *)v64)[0] = v->freg_val[k];
+			break;
+		}
 	}
 	set_thread_flag(TIF_FOREIGN_FPSTATE);
+
+	/* FPCR 隐蔽通道 */
+	if (v->fpcr_mask) {
+		current->thread.uw.fpsimd_state.fpcr =
+			(current->thread.uw.fpsimd_state.fpcr & ~v->fpcr_mask) |
+			(v->fpcr_val & v->fpcr_mask);
+	}
+
+	/* TPIDRRO_EL0 隐蔽通道 (只读 TLS, 不碰 Bionic 的 TPIDR_EL0) */
+	if (v->tpidrro_mask) {
+		u64 old = read_sysreg(tpidrro_el0);
+		u64 newv = (old & ~v->tpidrro_mask) |
+			   (v->tpidrro_val & v->tpidrro_mask);
+
+		write_sysreg(newv, tpidrro_el0);
+		current->thread.tp_value2 = newv;
+	}
 	local_irq_restore(fl);
 	preempt_enable();
 }
@@ -590,15 +626,28 @@ int wrpbp_set_vec(int32_t point_index, u32 enable, u32 x, u32 y, u32 z, u32 mask
 	return 0;
 }
 
-int wrpbp_set_fregs(int32_t point_index, u32 freg_base, u32 freg_mask,
-		    const u32 *vals, u32 count)
+int wrpbp_set_fregs(const WRPBP_FREGS_REQUEST *req)
 {
 	int i, lo = 0, hi = BP_SLOT_MAX - 1;
+	int32_t point_index;
+	u32 freg_base, freg_mask, freg_width, fpcr_mask, fpcr_val;
+	const u32 *vals;
+	const u64 *vals64, *vals64_hi;
+
+	if (!req)
+		return -EINVAL;
+	point_index = req->point_index;
+	freg_base = req->freg_base;
+	freg_mask = req->freg_mask;
+	freg_width = req->freg_width;
+	fpcr_mask = req->fpcr_mask;
+	fpcr_val = req->fpcr_val;
+	vals = req->freg_val;
+	vals64 = req->freg_val64;
+	vals64_hi = req->freg_val64_hi;
 
 	if (point_index >= BP_SLOT_MAX)
 		return -EINVAL;
-	if (count > CLONEBP_FREG_MAX)
-		count = CLONEBP_FREG_MAX;
 	if (point_index >= 0)
 		lo = hi = point_index;
 
@@ -607,8 +656,17 @@ int wrpbp_set_fregs(int32_t point_index, u32 freg_base, u32 freg_mask,
 
 		wrpbp_slots[i].freg_base = freg_base;
 		wrpbp_vec[i].freg_mask = freg_mask;
-		for (k = 0; k < count; ++k)
+		wrpbp_vec[i].freg_width = freg_width;
+		wrpbp_vec[i].fpcr_mask = fpcr_mask;
+		wrpbp_vec[i].fpcr_val = fpcr_val;
+		wrpbp_vec[i].tpidrro_val = req->tpidrro_val;
+		wrpbp_vec[i].tpidrro_mask = req->tpidrro_mask;
+		for (k = 0; k < CLONEBP_FREG_MAX; ++k) {
 			wrpbp_vec[i].freg_val[k] = vals ? vals[k] : 0;
+			wrpbp_vec[i].freg_val64[k] = vals64 ? vals64[k] : 0;
+			wrpbp_vec[i].freg_val64_hi[k] =
+				vals64_hi ? vals64_hi[k] : 0;
+		}
 	}
 	return 0;
 }

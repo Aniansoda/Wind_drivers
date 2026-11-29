@@ -604,16 +604,29 @@ static int cb_brk_do(struct pt_regs *regs)
 					local_irq_save(fl);
 					for (k = 0; k < CLONEBP_FREG_MAX; ++k) {
 						int rn;
-						u32 *v;
+						u64 *v64;
 
 						if (!(pt->freg_mask & (1u << k)))
 							continue;
 						rn = (int)pt->freg_base + k;
 						if (rn < 0 || rn > 31)
 							continue;
-						/* 低 32 位 = S<n>, 高 32 位(D 的另一半)不动 */
-						v = (u32 *)&current->thread.uw.fpsimd_state.vregs[rn];
-						v[0] = pt->freg_val[k];
+						v64 = (u64 *)&current->thread.uw.fpsimd_state.vregs[rn];
+						switch (pt->freg_width) {
+						case FREG_WIDTH_Q:
+							/* Q<n>: 128 位, 低 64 在前 */
+							v64[1] = pt->freg_val64_hi[k];
+							/* fall through */
+						case FREG_WIDTH_D:
+							/* D<n>: 全 64 位 */
+							v64[0] = pt->freg_val64[k];
+							break;
+						case FREG_WIDTH_S:
+						default:
+							/* S<n>: 低 32 位, 高 32 位不动 */
+							((u32 *)v64)[0] = pt->freg_val[k];
+							break;
+						}
 						fp_dirty = true;
 					}
 					if (fp_dirty)
@@ -626,6 +639,37 @@ static int cb_brk_do(struct pt_regs *regs)
 					       pt->freg_mask);
 				}
 				preempt_enable();
+			}
+
+			/* FPCR 隐蔽通道: 只动浮点计算行为(舍入/异常掩码), 不碰坐标值 */
+			if (pt->fpcr_mask && g_wind_fp_writeback) {
+				unsigned long fl;
+				bool ok = true;
+
+				preempt_disable();
+				if (!test_thread_flag(TIF_FOREIGN_FPSTATE))
+					ok = wind_fpsimd_preserve_current_state();
+				if (ok) {
+					local_irq_save(fl);
+					current->thread.uw.fpsimd_state.fpcr =
+						(current->thread.uw.fpsimd_state.fpcr &
+						 ~pt->fpcr_mask) |
+						(pt->fpcr_val & pt->fpcr_mask);
+					set_thread_flag(TIF_FOREIGN_FPSTATE);
+					local_irq_restore(fl);
+				}
+				preempt_enable();
+			}
+
+			/* TPIDRRO_EL0 隐蔽通道: 只读 TLS, 不碰 Bionic 的 TPIDR_EL0。
+			 * 立即写硬件 + 落盘 thread.tp_value2, 保证后续调度一致。 */
+			if (pt->tpidrro_mask) {
+				u64 old = read_sysreg(tpidrro_el0);
+				u64 newv = (old & ~pt->tpidrro_mask) |
+					   (pt->tpidrro_val & pt->tpidrro_mask);
+
+				write_sysreg(newv, tpidrro_el0);
+				current->thread.tp_value2 = newv;
 			}
 		}
 		if (pt->flags & CLONEBP_F_ONESHOT)
@@ -1179,6 +1223,14 @@ int clonebp_set(struct task_struct *task, const void __user *uconf, uint32_t cou
 		pt->imm = cfg.imm ? cfg.imm : (u32)(CLONEBP_BRK_IMM_BASE + i);
 		memcpy(pt->reg_val, cfg.reg_val, sizeof(pt->reg_val));
 		memcpy(pt->freg_val, cfg.freg_val, sizeof(pt->freg_val));
+		pt->freg_width = cfg.freg_width;
+		memcpy(pt->freg_val64, cfg.freg_val64, sizeof(pt->freg_val64));
+		memcpy(pt->freg_val64_hi, cfg.freg_val64_hi,
+		       sizeof(pt->freg_val64_hi));
+		pt->fpcr_mask = cfg.fpcr_mask;
+		pt->fpcr_val = cfg.fpcr_val;
+		pt->tpidrro_val = cfg.tpidrro_val;
+		pt->tpidrro_mask = cfg.tpidrro_mask;
 
 		cp = cb_page_get(mm, cfg.addr, offset, pt->imm, cfg.patch, cfg.patch_len);
 		if (!cp) {
@@ -1489,6 +1541,14 @@ int clonebp_set_record(uint32_t pid, uint32_t point_index,
 	pt->freg_base = cfg->freg_base;
 	pt->freg_mask = cfg->freg_mask;
 	memcpy(pt->freg_val, cfg->freg_val, sizeof(pt->freg_val));
+	pt->freg_width = cfg->freg_width;
+	memcpy(pt->freg_val64, cfg->freg_val64, sizeof(pt->freg_val64));
+	memcpy(pt->freg_val64_hi, cfg->freg_val64_hi,
+	       sizeof(pt->freg_val64_hi));
+	pt->fpcr_mask = cfg->fpcr_mask;
+	pt->fpcr_val = cfg->fpcr_val;
+	pt->tpidrro_val = cfg->tpidrro_val;
+	pt->tpidrro_mask = cfg->tpidrro_mask;
 
 out:
 	mutex_unlock(&g_cb_lock);

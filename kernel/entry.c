@@ -505,9 +505,7 @@ static long dispatch_ioctl(unsigned int cmd, unsigned long arg)
 
 		if (copy_from_user(&req, (void __user *)arg, sizeof(req)))
 			return -EFAULT;
-		return wrpbp_set_fregs(req.point_index, req.freg_base,
-				      req.freg_mask, req.freg_val,
-				      CLONEBP_FREG_MAX);
+		return wrpbp_set_fregs(&req);
 	}
 	case OP_WRPBP_CLEAR_RECORDS:
 		return wrpbp_clear_records((int32_t)arg);

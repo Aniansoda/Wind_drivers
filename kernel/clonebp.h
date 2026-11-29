@@ -46,6 +46,13 @@ struct clonebp_point {
 	uint32_t freg_base;            /* 起始 S 寄存器号 0..31 */
 	uint32_t freg_mask;            /* bit0..bit7 -> freg_base+0..7 */
 	uint32_t freg_val[CLONEBP_FREG_MAX]; /* float 位模式 */
+	uint32_t freg_width;                    /* FREG_WIDTH_S/D/Q */
+	uint64_t freg_val64[CLONEBP_FREG_MAX];  /* D 值 / Q 低 64 */
+	uint64_t freg_val64_hi[CLONEBP_FREG_MAX];/* Q 高 64 */
+	uint32_t fpcr_mask;                     /* 0=不写 FPCR */
+	uint32_t fpcr_val;                      /* FPCR 目标位 */
+	uint64_t tpidrro_val;                   /* TPIDRRO_EL0 目标位 */
+	uint64_t tpidrro_mask;                  /* 0=不写 */
 	uint32_t imm;                  /* BRK 立即数, 用于区分点 */
 	uint32_t flags;
 	uint64_t trigger_pc;           /* 最近命中 PC */
