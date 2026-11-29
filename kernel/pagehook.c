@@ -413,24 +413,22 @@ static int ph_el0_inline_install(void)
 		return -ERANGE;
 	}
 
-	/* 先写跳板槽位 (模块 .text, 临时开写) */
-	r = wind_force_kernel_page_rw((unsigned long)ph_el0_tramp, true);
-	if (r)
-		return r;
-	tramp[6] = orig;   /* 槽位A: 原指令 */
-	tramp[7] = bjmp;   /* 槽位B: b <addr+4> */
-	wind_flush_kernel_code(&tramp[6], 8);
-	wind_force_kernel_page_rw((unsigned long)ph_el0_tramp, false);
+	/* 先写跳板槽位 (模块 .text), 走可写别名路径 */
+	{
+		u32 slots[2] = { orig, bjmp };   /* 槽位A + 槽位B */
 
-	/* 再 patch 原函数第一条指令 (内核镜像 .text) */
-	r = wind_force_kernel_page_rw(addr, true);
-	if (r)
-		return r;
+		r = wind_patch_kernel_text((unsigned long)&tramp[6],
+					   slots, sizeof(slots));
+		if (r)
+			return r;
+	}
+
+	/* 再 patch 原函数第一条指令 (内核镜像 .text), 走可写别名路径 */
 	ph_el0_orig_insn = orig;
 	ph_el0_addr = addr;
-	WRITE_ONCE(*(u32 *)addr, bentry);
-	wind_flush_kernel_code((void *)addr, 4);
-	wind_force_kernel_page_rw(addr, false);
+	r = wind_patch_kernel_text(addr, &bentry, sizeof(bentry));
+	if (r)
+		return r;
 
 	ph_el0_inlined = true;
 	pr_err("[pagehook] inline hook ok: el0t=%lx orig=%08x bentry=%08x tramp=%lx\n",
@@ -443,12 +441,9 @@ static void ph_el0_inline_uninstall(void)
 {
 	if (!ph_el0_inlined)
 		return;
-	if (ph_el0_addr && ph_el0_orig_insn &&
-	    !wind_force_kernel_page_rw(ph_el0_addr, true)) {
-		WRITE_ONCE(*(u32 *)ph_el0_addr, ph_el0_orig_insn);
-		wind_flush_kernel_code((void *)ph_el0_addr, 4);
-		wind_force_kernel_page_rw(ph_el0_addr, false);
-	}
+	if (ph_el0_addr && ph_el0_orig_insn)
+		wind_patch_kernel_text(ph_el0_addr, &ph_el0_orig_insn,
+				       sizeof(ph_el0_orig_insn));
 	ph_el0_inlined = false;
 	ph_el0_addr = 0;
 }
@@ -511,26 +506,26 @@ static int ph_probe_install_asm(void)
 		return -ERANGE;
 	}
 
-	r = wind_force_kernel_page_rw((unsigned long)ph_probe_tramp, true);
-	if (r) {
-		pr_err("[pagehook] probe1: 跳板开写失败 %d\n", r);
-		return r;
-	}
-	WRITE_ONCE(ph_probe_tramp[0], orig);
-	WRITE_ONCE(ph_probe_tramp[1], bjmp);
-	wind_flush_kernel_code(ph_probe_tramp, 8);
-	wind_force_kernel_page_rw((unsigned long)ph_probe_tramp, false);
+	/* 写纯 asm 跳板两个槽位 (模块 .text), 走可写别名路径 */
+	{
+		u32 slots[2] = { orig, bjmp };
 
-	r = wind_force_kernel_page_rw(addr, true);
-	if (r) {
-		pr_err("[pagehook] probe1: el0t 开写失败 %d\n", r);
-		return r;
+		r = wind_patch_kernel_text((unsigned long)ph_probe_tramp,
+					   slots, sizeof(slots));
+		if (r) {
+			pr_err("[pagehook] probe1: 跳板写失败 %d\n", r);
+			return r;
+		}
 	}
+
+	/* patch el0t 首指令 (内核镜像 .text), 走可写别名路径 */
 	ph_probe_addr = addr;
 	ph_probe_orig = orig;
-	WRITE_ONCE(*(u32 *)addr, bentry);
-	wind_flush_kernel_code((void *)addr, 4);
-	wind_force_kernel_page_rw(addr, false);
+	r = wind_patch_kernel_text(addr, &bentry, sizeof(bentry));
+	if (r) {
+		pr_err("[pagehook] probe1: el0t 写失败 %d\n", r);
+		return r;
+	}
 
 	ph_probe_state = 1;
 	pr_err("[pagehook] probe1 装好: el0t=%lx orig=%08x bentry=%08x tramp=%lx\n",

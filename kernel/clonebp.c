@@ -747,24 +747,22 @@ static int cb_el0_inline_install(void)
 		return -ERANGE;
 	}
 
-	/* 先写跳板槽位 (模块 .text, 临时开写) */
-	r = wind_force_kernel_page_rw((unsigned long)cb_el0_tramp, true);
-	if (r)
-		return r;
-	tramp[6] = orig;   /* 槽位A: 原指令 */
-	tramp[7] = bjmp;   /* 槽位B: b <addr+4> */
-	wind_flush_kernel_code(&tramp[6], 8);
-	wind_force_kernel_page_rw((unsigned long)cb_el0_tramp, false);
+	/* 先写跳板槽位 (模块 .text), 走可写别名路径 */
+	{
+		u32 slots[2] = { orig, bjmp };   /* 槽位A + 槽位B */
 
-	/* 再 patch 原函数第一条指令 (内核镜像 .text) */
-	r = wind_force_kernel_page_rw(addr, true);
-	if (r)
-		return r;
+		r = wind_patch_kernel_text((unsigned long)&tramp[6],
+					   slots, sizeof(slots));
+		if (r)
+			return r;
+	}
+
+	/* 再 patch 原函数第一条指令 (内核镜像 .text), 走可写别名路径 */
 	cb_el0_orig_insn = orig;
 	cb_el0_addr = addr;
-	WRITE_ONCE(*(u32 *)addr, bentry);
-	wind_flush_kernel_code((void *)addr, 4);
-	wind_force_kernel_page_rw(addr, false);
+	r = wind_patch_kernel_text(addr, &bentry, sizeof(bentry));
+	if (r)
+		return r;
 
 	cb_el0_inlined = true;
 	pr_err("[clonebp] inline hook ok: el0t=%lx orig=%08x bentry=%08x tramp=%lx\n",
@@ -777,12 +775,9 @@ static void cb_el0_inline_uninstall(void)
 {
 	if (!cb_el0_inlined)
 		return;
-	if (cb_el0_addr && cb_el0_orig_insn &&
-	    !wind_force_kernel_page_rw(cb_el0_addr, true)) {
-		WRITE_ONCE(*(u32 *)cb_el0_addr, cb_el0_orig_insn);
-		wind_flush_kernel_code((void *)cb_el0_addr, 4);
-		wind_force_kernel_page_rw(cb_el0_addr, false);
-	}
+	if (cb_el0_addr && cb_el0_orig_insn)
+		wind_patch_kernel_text(cb_el0_addr, &cb_el0_orig_insn,
+				       sizeof(cb_el0_orig_insn));
 	cb_el0_inlined = false;
 	cb_el0_addr = 0;
 }

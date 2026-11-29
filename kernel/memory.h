@@ -57,6 +57,11 @@ int wind_force_kernel_page_rw(unsigned long va, bool writable);
 /* 只读探测: 校验整条页表路径后读叶子 AP[2], 不写页表 */
 int wind_kernel_page_ro_state(unsigned long va, bool *is_ro);
 
+/* 可写别名路径: 不改 PTE/不刷原 VA TLB, 直写内核镜像文本物理页。
+ * va_to_pa 只支持 4KB page 叶子; patch 逐页映射写 + 刷 I/D cache。 */
+int wind_va_to_pa(unsigned long va, phys_addr_t *pa_out);
+int wind_patch_kernel_text(unsigned long va, const void *buf, size_t len);
+
 /* ---- 影子页操作 (直接改目标进程 PTE 权限位, 无痕断点) ----
  * mask/val 为 pteval_t 位域 (PTE_UXN / PTE_PXN / PTE_RDONLY / PTE_VALID / PTE_AF)。
  * 遍历目标 mm 页表定位 PTE, 按 (old & ~mask) | (val & mask) 改写后刷 TLB。

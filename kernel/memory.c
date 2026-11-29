@@ -624,6 +624,84 @@ int wind_kernel_page_ro_state(unsigned long va, bool *is_ro)
 	return -EINVAL;
 }
 
+/* ---- 内核镜像文本改写 (可写别名路径, 不改 PTE / 不刷原 VA 的 TLB) ----
+ *
+ * wind_force_kernel_page_rw 走「改叶子 PTE 的 AP 位 + tlbi vaae1is 刷 TLB」
+ * 那条路, 在 GKI 内核镜像的 global 映射上 tlbi vaae1is 刷不干净, 改完 PTE
+ * 后 CPU 仍用旧只读条目 -> 写内核文本立刻 level 3 permission fault。
+ *
+ * 这里换一条路: 把目标 VA 所在物理页通过 wind_map_phys (PAGE_KERNEL, 可写)
+ * 映射成一个独立别名, 在别名上写字节, 写的是同一个物理页但走可写映射,
+ * 完全不碰内核镜像那条只读映射的 TLB。写完刷 I/D cache 后 unmap。 */
+
+/* VA -> 物理地址。只支持 4KB page 叶子 (内核 .text 是 4KB 粒度 RO 映射)。
+ * 2MB block 叶子返回 -ERANGE (不常见于内核镜像 text, 若出现再扩展)。 */
+int wind_va_to_pa(unsigned long va, phys_addr_t *pa_out)
+{
+	phys_addr_t pa;
+	pteval_t leaf_val = 0;
+	bool leaf_block = false;
+	int levels, ret;
+
+	if (!pa_out)
+		return -EINVAL;
+
+	levels = wind_pgtable_levels();
+	ret = wind_kpage_validate(va, levels, &leaf_block, &leaf_val);
+	if (ret)
+		return ret;
+
+	if (leaf_block) {
+		pr_err("wind: va_to_pa block leaf 不支持 va=%lx\n", va);
+		return -ERANGE;
+	}
+
+	/* 4KB leaf: 物理页 = PTE 物理地址位 + 页内偏移 */
+	pa = (phys_addr_t)(leaf_val & PHYS_MASK & (s32)PAGE_MASK);
+	pa += va & ~PAGE_MASK;
+	*pa_out = pa;
+	return 0;
+}
+
+/* 通过可写别名写内核镜像文本。buf 长度 len 可跨页, 逐页映射写。 */
+int wind_patch_kernel_text(unsigned long va, const void *buf, size_t len)
+{
+	unsigned long off = va & ~PAGE_MASK;
+	const u8 *src = (const u8 *)buf;
+
+	if (!buf || !len)
+		return -EINVAL;
+
+	while (len) {
+		struct wind_phys_map m;
+		phys_addr_t pa;
+		unsigned long page_va = va & PAGE_MASK;
+		size_t chunk = min((size_t)len, (size_t)(PAGE_SIZE - off));
+
+		if (wind_va_to_pa(page_va, &pa))
+			return -EFAULT;
+
+		m = wind_map_phys(pa, PAGE_SIZE);
+		if (!m.addr) {
+			pr_err("wind: patch map pa=%pa failed va=%lx\n",
+			       &pa, va);
+			return -ENOMEM;
+		}
+
+		memcpy((u8 *)m.addr + off, src, chunk);
+		wind_unmap_phys(&m);
+
+		/* 逐页刷 I/D cache (用内核 VA), 写完一页立即生效 */
+		wind_flush_kernel_code((void *)page_va, PAGE_SIZE);
+
+		off = 0;
+		va += chunk;
+		src += chunk;
+		len -= chunk;
+	}
+	return 0;
+}
+
 pteval_t wind_shadow_pte_get(struct mm_struct *mm, unsigned long va, int *err)
 {
 	struct wind_phys_map m = { .area = NULL, .addr = NULL };
