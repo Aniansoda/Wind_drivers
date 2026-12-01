@@ -384,24 +384,29 @@ static void wrpbp_triggered(struct perf_event *bp, struct perf_sample_data *data
 				if (wrote && g_wrp_skip_store && !is_compat_task()) {
 					unsigned long pc = instruction_pointer(regs);
 
-					if (wrpbp_skip_last[i] &&
+					/* 窗口到期才清零: 旧代码每次命中都刷新
+					 * wrpbp_skip_last, 窗口永远不过期, 累计到
+					 * WRPBP_SKIP_MAX 后停止跳 store, 被观察
+					 * 的 store 反复重试 -> 命中处理死循环。 */
+					if (!wrpbp_skip_last[i] ||
 					    time_after(jiffies,
 						       wrpbp_skip_last[i] + HZ)) {
 						wrpbp_skip_last[i] = jiffies;
 						wrpbp_skip_cnt[i] = 0;
 					}
-					wrpbp_skip_last[i] = jiffies;
+					wrpbp_skip_cnt[i]++;
 
-					if (++wrpbp_skip_cnt[i] <= WRPBP_SKIP_MAX) {
-						wrpbp_skip_pc[i] = pc;
-						instruction_pointer_set(regs, pc + 4);
-						g_wrpbp_skipped++;
-					} else if (!wrpbp_rate_warned[i]) {
-						/* 跳得过密说明页面被当寄存器狂写,
-						 * 退回旧行为比把指令流跳乱安全 */
+					/* 只要改写过就必须跳过这条 store, 否则它会
+					 * 重试并把值写回去, 再命中, 无限循环。 */
+					wrpbp_skip_pc[i] = pc;
+					instruction_pointer_set(regs, pc + 4);
+					g_wrpbp_skipped++;
+
+					if (wrpbp_skip_cnt[i] > WRPBP_SKIP_MAX &&
+					    !wrpbp_rate_warned[i]) {
 						wrpbp_rate_warned[i] = true;
-						pr_warn("wrpbp: slot %d 跳过率超限(%d/s), "
-							"停止跳 store 地址=%llx\n",
+						pr_warn("wrpbp: slot %d 跳过率 >%d/s, "
+							"仍继续跳过(否则死循环) 地址=%llx\n",
 							i, WRPBP_SKIP_MAX,
 							(unsigned long long)
 							wrpbp_slots[i].watch_addr);
