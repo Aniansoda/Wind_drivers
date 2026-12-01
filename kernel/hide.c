@@ -72,6 +72,7 @@ u64 g_wind_hide_calls;
 int g_wind_hide_probes;
 
 static int filldir64_pre_handler(struct kprobe *p, struct pt_regs *regs);
+static int hide_gd_install(void);
 
 /* 延迟注册: 首次 hide_* 时设置符号并注册, 避免符号不可见时模块加载失败 */
 static int ensure_registered(void)
