@@ -94,11 +94,12 @@ static int wind_diag_get(char *buf, const struct kernel_param *kp)
 	extern u64 g_wind_hide_hits;
 	extern u64 g_wind_hide_calls;
 	extern int g_wind_hide_probes;
+	extern int wind_hide_mode_get(void);
 
-	return sysfs_emit(buf, "clonebp: %s\npagehook: %s\nsharemem: %s\nhide: probes=%d calls=%llu hits=%llu\n",
+	return sysfs_emit(buf, "clonebp: %s\npagehook: %s\nsharemem: %s\nhide: mode=%d probes=%d calls=%llu hits=%llu\n",
 			  g_wind_diag_cb, g_wind_diag_ph, g_wind_diag_sm,
-			  g_wind_hide_probes, g_wind_hide_calls,
-			  g_wind_hide_hits);
+			  wind_hide_mode_get(), g_wind_hide_probes,
+			  g_wind_hide_calls, g_wind_hide_hits);
 }
 
 static const struct kernel_param_ops wind_diag_ops = {
