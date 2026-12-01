@@ -420,6 +420,29 @@ static void flush_tlb_page_range_local(struct mm_struct *mm, unsigned long va)
 	preempt_enable();
 }
 
+/*
+ * 恢复安装前的原始 PTE。
+ * 注意不能复用 "切到 ORIG 态"：ORIG 态刻意带 UXN，只用于"执行 -> IABT
+ * -> 切影子页"的过渡。卸载/回滚/fork 暂停时必须写回原 PTE，否则目标页
+ * 永久不可执行，下一次调用就 SIGSEGV。
+ */
+static void cb_restore_pte(struct mm_struct *mm, struct clonebp_page *cp)
+{
+	pte_t *ptep;
+	unsigned long flags;
+
+	if (!mm || !cp || !cp->inited || !cp->orig_pte)
+		return;
+	ptep = cb_pte_get(mm, cp->user_va, NULL);
+	if (!ptep)
+		return;
+	local_irq_save(flags);
+	WRITE_ONCE(*ptep, __pte(cp->orig_pte));
+	local_irq_restore(flags);
+	atomic_set(&cp->state, CLONEBP_STATE_ORIG);
+	flush_tlb_page_range_local(mm, cp->user_va);
+}
+
 static int cb_page_index(struct clonebp_page *cp)
 {
 	if (!cp)
@@ -925,7 +948,7 @@ static int cb_mprotect_pre(struct kprobe *kpr, struct pt_regs *regs)
 		if (!cp || !cp->inited)
 			continue;
 		if (atomic_read(&cp->state) == CLONEBP_STATE_SHADOW)
-			cb_switch_page_raw(g_cb_mm, cp, CLONEBP_STATE_ORIG);
+			cb_restore_pte(g_cb_mm, cp);
 	}
 	return 0;
 }
@@ -1320,8 +1343,7 @@ static int clonebp_set(struct task_struct *task, const void __user *uconf, uint3
 	if (ok == 0) {
 		for (i = 0; i < CLONEBP_MAX_POINTS; ++i) {
 			if (g_cb_points[i].page) {
-				cb_switch_page(mm, g_cb_points[i].page,
-					       CLONEBP_STATE_ORIG);
+				cb_restore_pte(mm, g_cb_points[i].page);
 				cb_page_release(g_cb_points[i].page);
 			}
 			memset(&g_cb_points[i], 0, sizeof(g_cb_points[i]));
@@ -1370,7 +1392,7 @@ int clonebp_remove_all(struct mm_struct *mm)
 	mutex_lock(&g_cb_lock);
 	for (i = 0; i < CLONEBP_MAX_POINTS; ++i) {
 		if (g_cb_points[i].page) {
-			cb_switch_page(mm, g_cb_points[i].page, 0);
+			cb_restore_pte(mm, g_cb_points[i].page);
 			cb_page_release(g_cb_points[i].page);
 		}
 		memset(&g_cb_points[i], 0, sizeof(g_cb_points[i]));
@@ -1436,8 +1458,8 @@ int clonebp_refresh(struct mm_struct *mm)
 		cp = pt->page;
 		if (!cp)
 			continue;
-		/* 先切回原页再释放影子页，否则目标一访问就是 UAF */
-		cb_switch_page(mm, cp, CLONEBP_STATE_ORIG);
+		/* 先恢复原 PTE 再释放影子页，否则目标一访问就是 UAF */
+		cb_restore_pte(mm, cp);
 		if (cp->shadow_page) {
 			__free_page(cp->shadow_page);
 			cp->shadow_page = NULL;
@@ -1462,7 +1484,7 @@ void clonebp_fork_pause(struct mm_struct *mm)
 	mutex_lock(&g_cb_lock);
 	for (i = 0; i < CB_MAX_PAGES_TOTAL; ++i)
 		if (g_cb_pages[i].inited)
-			cb_switch_page(mm, &g_cb_pages[i], 0);
+			cb_restore_pte(mm, &g_cb_pages[i]);
 	mutex_unlock(&g_cb_lock);
 }
 
@@ -1502,7 +1524,7 @@ void clonebp_release_mm(struct mm_struct *mm)
 	 * 复用已挂 hook, 或 module_exit 统一摘。 */
 	for (i = 0; i < CLONEBP_MAX_POINTS; ++i) {
 		if (g_cb_points[i].page) {
-			cb_switch_page_raw(mm, g_cb_points[i].page, CLONEBP_STATE_ORIG);
+			cb_restore_pte(mm, g_cb_points[i].page);
 			cb_page_release(g_cb_points[i].page);
 		}
 		memset(&g_cb_points[i], 0, sizeof(g_cb_points[i]));

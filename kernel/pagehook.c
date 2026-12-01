@@ -255,6 +255,27 @@ static int ph_switch(struct mm_struct *mm, struct ph_page *pp, int to_shadow)
 }
 
 /* 异常环保护: 同一页短时间反复异常就退到兜底态, 放行原始行为 */
+/*
+ * 恢复安装前的原始 PTE。ORIG 态带 UXN 只是"执行 -> IABT"的过渡态，
+ * 卸载/回滚/暂停必须写回原 PTE，否则目标页永久不可执行。
+ */
+static void ph_restore_pte(struct mm_struct *mm, struct ph_page *pp)
+{
+	pte_t *ptep;
+	unsigned long flags;
+
+	if (!mm || !pp || !pp->inited || !pp->orig_pte)
+		return;
+	ptep = ph_pte_get(mm, pp->va_page);
+	if (!ptep)
+		return;
+	local_irq_save(flags);
+	WRITE_ONCE(*ptep, __pte(pp->orig_pte));
+	local_irq_restore(flags);
+	atomic_set(&pp->state, PH_STATE_ORIG);
+	ph_flush_page_local(mm, pp->va_page);
+}
+
 static int ph_try_bailout(struct ph_page *pp)
 {
 	unsigned long now = jiffies;
@@ -647,7 +668,7 @@ static int ph_mprotect_pre(struct kprobe *kpr, struct pt_regs *regs)
 		if (!pp || !pp->inited)
 			continue;
 		if (atomic_read(&pp->state) == PH_STATE_SHADOW)
-			ph_switch_raw(g_ph_mm, pp, PH_STATE_ORIG);
+			ph_restore_pte(g_ph_mm, pp);
 	}
 	return 0;
 }
@@ -668,7 +689,7 @@ static int ph_mm_release_pre(struct kprobe *p, struct pt_regs *regs)
 		if (!pp->inited)
 			continue;
 		if (atomic_read(&pp->state) == PH_STATE_SHADOW)
-			ph_switch_raw(mm, pp, PH_STATE_ORIG);
+			ph_restore_pte(mm, pp);
 	}
 	return 0;
 }
@@ -896,7 +917,7 @@ int pagehook_remove(struct mm_struct *mm, u64 addr)
 		return -ENOENT;
 	}
 
-	ph_switch(mm, pp, PH_STATE_ORIG);
+	ph_restore_pte(mm, pp);
 	if (pp->shadow_page)
 		put_page(pp->shadow_page);
 	if (pp->orig_page)
@@ -980,7 +1001,7 @@ void pagehook_module_exit(void)
 
 		if (!pp->inited)
 			continue;
-		ph_switch(pp->mm, pp, PH_STATE_ORIG);
+		ph_restore_pte(pp->mm, pp);
 		if (pp->shadow_page)
 			put_page(pp->shadow_page);
 		if (pp->orig_page)
