@@ -398,6 +398,10 @@ static int cb_switch_page(struct mm_struct *mm, struct clonebp_page *cp, int to_
 	mmap_read_lock(mm);
 	ret = cb_switch_page_raw(mm, cp, to_shadow);
 	mmap_read_unlock(mm);
+	/* per-VA 刷会因 mm_cpumask 命中判断漏刷, 切完页再全刷一次本 CPU,
+	 * 否则用户态继续从 TLB 命中旧映射(装完不生效/卸完还执行影子页)。 */
+	if (!ret && mm == current->mm)
+		local_flush_tlb_all();
 	return ret;
 }
 

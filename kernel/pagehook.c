@@ -251,6 +251,9 @@ static int ph_switch(struct mm_struct *mm, struct ph_page *pp, int to_shadow)
 	mmap_read_lock(mm);
 	ret = ph_switch_raw(mm, pp, to_shadow);
 	mmap_read_unlock(mm);
+	/* 同上: 切页后全刷本 CPU TLB, 保证新映射立刻生效 */
+	if (!ret && mm == current->mm)
+		local_flush_tlb_all();
 	return ret;
 }
 
