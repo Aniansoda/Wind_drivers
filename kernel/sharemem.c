@@ -104,8 +104,13 @@ static int sm_mmap_thread(void *arg)
 	struct sm_mmap_work *w = arg;
 
 	wind_kthread_use_mm(w->mm);
+	/*
+	 * 用 MAP_SHARED: 私有匿名 VMA 的 PTE 是 COW 语义, 第一次写会触发
+	 * wp_page_copy, 把 PTE 换成一页新的匿名页 —— 和 remap 进来的共享页
+	 * 脱钩, 表现就是"两侧 pfn 一开始相同, 写一次后数据对不上"。
+	 */
 	w->addr = wind_vm_mmap(NULL, 0, w->len, w->prot,
-			  MAP_PRIVATE | MAP_ANONYMOUS, 0);
+			  MAP_SHARED | MAP_ANONYMOUS, 0);
 	wind_kthread_unuse_mm(w->mm);
 	w->ret = IS_ERR_VALUE(w->addr) ? -ENOMEM : 0;
 	if (w->ret)
@@ -175,10 +180,22 @@ static int sm_remap_in(struct mm_struct *mm, unsigned long va,
 #endif
 	vma->vm_pgoff = 0;
 
-	for (i = 0; i < nr; ++i) {
-		ret = wind_remap_pfn_range(vma, va + i * PAGE_SIZE,
-				      page_to_pfn(pages[i]), PAGE_SIZE,
-				      vma->vm_page_prot);
+	{
+		/* 强制可写: 只读 PTE 上写会走 COW, 同样会脱钩 */
+		pgprot_t prot = vma->vm_page_prot;
+
+		if (vma->vm_flags & VM_WRITE)
+			prot = __pgprot(pgprot_val(prot) &
+					~(pteval_t)PTE_RDONLY);
+
+		for (i = 0; i < nr; ++i) {
+			ret = wind_remap_pfn_range(vma, va + i * PAGE_SIZE,
+					      page_to_pfn(pages[i]), PAGE_SIZE,
+					      prot);
+			if (ret)
+				break;
+		}
+	}
 		if (ret)
 			break;
 	}

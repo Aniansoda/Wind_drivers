@@ -381,6 +381,11 @@ static int cb_switch_page_raw(struct mm_struct *mm, struct clonebp_page *cp,
 	atomic_set(&cp->state, to_shadow);
 	/* 这里绝对不能清 cb_bailout_cnt。计数只在 cb_try_bailout 里按时间窗衰减。 */
 	flush_tlb_page_range_local(mm, cp->user_va);
+	/* per-VA 刷依赖 mm_cpumask 命中, 漏刷时 CPU 仍命中旧映射:
+	 * 异常路径(retry 同一指令)会反复进 IABT, 最后只能 bailout。
+	 * 全刷不睡, 异常上下文也能用。 */
+	if (mm == current->mm)
+		local_flush_tlb_all();
 	cb_stat_inc(CLONEBP_ST_TLB_FLUSH);
 	return 0;
 }

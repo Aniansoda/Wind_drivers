@@ -234,6 +234,9 @@ static int ph_switch_raw(struct mm_struct *mm, struct ph_page *pp, int to_shadow
 
 	atomic_set(&pp->state, to_shadow);
 	ph_flush_page_local(mm, pp->va_page);
+	/* 同 clonebp: 异常路径靠这条保证重试时看到新映射 */
+	if (mm == current->mm)
+		local_flush_tlb_all();
 	atomic64_inc(&g_ph_switch);
 	return 0;
 }
