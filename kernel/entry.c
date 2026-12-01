@@ -82,6 +82,24 @@ MODULE_PARM_DESC(hook_level, "0=off 1=fops redirect only 2=redirect+ioctl/mmap 3
  *   3 = 内核 netlink 私有协议 (默认, 无节点, 无 hook)
  *   2 = 私有 misc 字符设备 (需 mknod)
  *   1 = 重定向 /dev/null 的 inode->i_fop (有卡死重启记录) */
+/* 最近一次卸载时 PTE 还原的诊断信息, 通过
+ * /sys/module/wind/parameters/diag 读出来 (0444, 不需要 dmesg 权限)。 */
+char g_wind_diag_cb[192] = "-";
+char g_wind_diag_ph[192] = "-";
+
+static int wind_diag_get(char *buf, const struct kernel_param *kp)
+{
+	(void)kp;
+	return sysfs_emit(buf, "clonebp: %s\npagehook: %s\n",
+			  g_wind_diag_cb, g_wind_diag_ph);
+}
+
+static const struct kernel_param_ops wind_diag_ops = {
+	.get = wind_diag_get,
+};
+module_param_cb(diag, &wind_diag_ops, NULL, 0444);
+MODULE_PARM_DESC(diag, "最近一次 remove 的 PTE 还原诊断");
+
 static int transport = 3;
 module_param(transport, int, 0644);
 MODULE_PARM_DESC(transport, "3=netlink 2=misc chardev 1=/dev/null i_fop");

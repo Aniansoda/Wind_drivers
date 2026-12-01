@@ -426,28 +426,42 @@ static void flush_tlb_page_range_local(struct mm_struct *mm, unsigned long va)
  * -> 切影子页"的过渡。卸载/回滚/fork 暂停时必须写回原 PTE，否则目标页
  * 永久不可执行，下一次调用就 SIGSEGV。
  */
+extern char g_wind_diag_cb[192];
+
 static int cb_restore_pte(struct mm_struct *mm, struct clonebp_page *cp)
 {
 	pte_t *ptep;
 	unsigned long flags;
-	pteval_t old;
+	pteval_t old, after;
 
-	if (!mm || !cp || !cp->inited || !cp->orig_pte)
+	if (!mm || !cp || !cp->inited || !cp->orig_pte) {
+		snprintf(g_wind_diag_cb, sizeof(g_wind_diag_cb),
+			 "rr=-EINVAL mm=%px cp=%px inited=%d orig=%llx",
+			 mm, cp, cp ? cp->inited : -1,
+			 cp ? (unsigned long long)cp->orig_pte : 0ULL);
 		return -EINVAL;
+	}
 	ptep = cb_pte_get(mm, cp->user_va, NULL);
-	if (!ptep)
+	if (!ptep) {
+		snprintf(g_wind_diag_cb, sizeof(g_wind_diag_cb),
+			 "rr=-EFAULT va=%llx pte_get NULL",
+			 (unsigned long long)cp->user_va);
 		return -EFAULT;
+	}
 	old = pte_val(READ_ONCE(*ptep));
 	local_irq_save(flags);
 	WRITE_ONCE(*ptep, __pte(cp->orig_pte));
 	local_irq_restore(flags);
 	atomic_set(&cp->state, CLONEBP_STATE_ORIG);
 	flush_tlb_page_range_local(mm, cp->user_va);
-	if (printk_ratelimit())
-		pr_info("[clonebp] restore va=%llx cur=%llx -> orig=%llx\n",
-			(unsigned long long)cp->user_va,
-			(unsigned long long)old,
-			(unsigned long long)cp->orig_pte);
+	after = pte_val(READ_ONCE(*ptep));
+	snprintf(g_wind_diag_cb, sizeof(g_wind_diag_cb),
+		 "rr=0 va=%llx cur=%llx orig=%llx after=%llx match=%d",
+		 (unsigned long long)cp->user_va,
+		 (unsigned long long)old,
+		 (unsigned long long)cp->orig_pte,
+		 (unsigned long long)after,
+		 after == cp->orig_pte);
 	return 0;
 }
 
@@ -1397,15 +1411,31 @@ int clonebp_remove_all(struct mm_struct *mm)
 	if (!mm)
 		mm = g_cb_mm;
 
+	if (!mm) {
+		if (g_cb_point_cnt) {
+			pr_err("[clonebp] remove: g_cb_mm 为空, 拒绝释放(否则 PTE 指着已释放页)\n");
+			return -EINVAL;
+		}
+		return 0;
+	}
+
 	mutex_lock(&g_cb_lock);
 	for (i = 0; i < CLONEBP_MAX_POINTS; ++i) {
-		if (g_cb_points[i].page) {
-			int rr = cb_restore_pte(mm, g_cb_points[i].page);
+		int rr;
 
-			pr_info("[clonebp] remove point %d mm=%px restore=%d\n",
-				i, mm, rr);
-			cb_page_release(g_cb_points[i].page);
+		if (!g_cb_points[i].page) {
+			memset(&g_cb_points[i], 0, sizeof(g_cb_points[i]));
+			continue;
 		}
+		rr = cb_restore_pte(mm, g_cb_points[i].page);
+		if (rr) {
+			/* 还原失败: 绝不能释放影子页, 否则 PTE 指向已释放页 */
+			pr_err("[clonebp] point %d restore 失败 %d, 保留页面\n",
+			       i, rr);
+			mutex_unlock(&g_cb_lock);
+			return rr;
+		}
+		cb_page_release(g_cb_points[i].page);
 		memset(&g_cb_points[i], 0, sizeof(g_cb_points[i]));
 	}
 	g_cb_point_cnt = 0;

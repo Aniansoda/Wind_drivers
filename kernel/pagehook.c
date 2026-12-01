@@ -259,28 +259,42 @@ static int ph_switch(struct mm_struct *mm, struct ph_page *pp, int to_shadow)
  * 恢复安装前的原始 PTE。ORIG 态带 UXN 只是"执行 -> IABT"的过渡态，
  * 卸载/回滚/暂停必须写回原 PTE，否则目标页永久不可执行。
  */
+extern char g_wind_diag_ph[192];
+
 static int ph_restore_pte(struct mm_struct *mm, struct ph_page *pp)
 {
 	pte_t *ptep;
 	unsigned long flags;
-	pteval_t old;
+	pteval_t old, after;
 
-	if (!mm || !pp || !pp->inited || !pp->orig_pte)
+	if (!mm || !pp || !pp->inited || !pp->orig_pte) {
+		snprintf(g_wind_diag_ph, sizeof(g_wind_diag_ph),
+			 "rr=-EINVAL mm=%px pp=%px inited=%d orig=%llx",
+			 mm, pp, pp ? pp->inited : -1,
+			 pp ? (unsigned long long)pp->orig_pte : 0ULL);
 		return -EINVAL;
+	}
 	ptep = ph_pte_get(mm, pp->va_page);
-	if (!ptep)
+	if (!ptep) {
+		snprintf(g_wind_diag_ph, sizeof(g_wind_diag_ph),
+			 "rr=-EFAULT va=%llx pte_get NULL",
+			 (unsigned long long)pp->va_page);
 		return -EFAULT;
+	}
 	old = pte_val(READ_ONCE(*ptep));
 	local_irq_save(flags);
 	WRITE_ONCE(*ptep, __pte(pp->orig_pte));
 	local_irq_restore(flags);
 	atomic_set(&pp->state, PH_STATE_ORIG);
 	ph_flush_page_local(mm, pp->va_page);
-	if (printk_ratelimit())
-		pr_info("[pagehook] restore va=%llx cur=%llx -> orig=%llx\n",
-			(unsigned long long)pp->va_page,
-			(unsigned long long)old,
-			(unsigned long long)pp->orig_pte);
+	after = pte_val(READ_ONCE(*ptep));
+	snprintf(g_wind_diag_ph, sizeof(g_wind_diag_ph),
+		 "rr=0 va=%llx cur=%llx orig=%llx after=%llx match=%d",
+		 (unsigned long long)pp->va_page,
+		 (unsigned long long)old,
+		 (unsigned long long)pp->orig_pte,
+		 (unsigned long long)after,
+		 after == pp->orig_pte);
 	return 0;
 }
 
@@ -928,8 +942,12 @@ int pagehook_remove(struct mm_struct *mm, u64 addr)
 	{
 		int rr = ph_restore_pte(mm, pp);
 
-		pr_info("[pagehook] remove va=%llx mm=%px restore=%d\n",
-			(unsigned long long)pp->va_page, mm, rr);
+		if (rr) {
+			pr_err("[pagehook] remove va=%llx restore 失败 %d\n",
+			       (unsigned long long)pp->va_page, rr);
+			mutex_unlock(&g_ph_lock);
+			return rr;
+		}
 	}
 	if (pp->shadow_page)
 		put_page(pp->shadow_page);
