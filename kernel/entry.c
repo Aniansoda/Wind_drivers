@@ -86,12 +86,17 @@ MODULE_PARM_DESC(hook_level, "0=off 1=fops redirect only 2=redirect+ioctl/mmap 3
  * /sys/module/wind/parameters/diag 读出来 (0444, 不需要 dmesg 权限)。 */
 char g_wind_diag_cb[192] = "-";
 char g_wind_diag_ph[192] = "-";
+char g_wind_diag_sm[192] = "-";
 
 static int wind_diag_get(char *buf, const struct kernel_param *kp)
 {
 	(void)kp;
-	return sysfs_emit(buf, "clonebp: %s\npagehook: %s\n",
-			  g_wind_diag_cb, g_wind_diag_ph);
+	extern u64 g_wind_hide_hits;
+	extern int g_wind_hide_probes;
+
+	return sysfs_emit(buf, "clonebp: %s\npagehook: %s\nsharemem: %s\nhide: probes=%d hits=%llu\n",
+			  g_wind_diag_cb, g_wind_diag_ph, g_wind_diag_sm,
+			  g_wind_hide_probes, g_wind_hide_hits);
 }
 
 static const struct kernel_param_ops wind_diag_ops = {

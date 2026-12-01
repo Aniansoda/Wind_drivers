@@ -34,6 +34,42 @@ extern bool g_wind_unloading;
 #include "sym.h"
 #include "sharemem.h"
 #include "comm.h"
+#include <linux/pgtable.h>
+
+extern char g_wind_diag_sm[192];
+
+/* 取某个 mm 里 va 的 PTE 物理页帧号, 失败返回 0 */
+static unsigned long sm_va_pfn(struct mm_struct *mm, unsigned long va)
+{
+	pgd_t *pgd;
+	p4d_t *p4d;
+	pud_t *pud;
+	pmd_t *pmd;
+	pte_t *ptep;
+
+	if (!mm)
+		return 0;
+	pgd = pgd_offset(mm, va);
+	if (pgd_none(*pgd) || pgd_bad(*pgd))
+		return 0;
+	p4d = p4d_offset(pgd, va);
+	if (p4d_none(*p4d) || p4d_bad(*p4d))
+		return 0;
+	pud = pud_offset(p4d, va);
+	if (pud_none(*pud) || pud_bad(*pud))
+		return 0;
+	pmd = pmd_offset(pud, va);
+	if (pmd_none(*pmd) || pmd_bad(*pmd))
+		return 0;
+#if (LINUX_VERSION_CODE >= KERNEL_VERSION(6, 5, 0))
+	ptep = (pte_t *)pmd_page_vaddr(*pmd) + pte_index(va);
+#else
+	ptep = pte_offset_kernel(pmd, va);
+#endif
+	if (!ptep || !pte_present(*ptep))
+		return 0;
+	return pte_pfn(*ptep);
+}
 
 #define SM_MAX_REGIONS   SHAREMEM_MAX_REGIONS
 
@@ -232,6 +268,16 @@ int sharemem_alloc(struct mm_struct *target_mm, struct mm_struct *caller_mm,
 	if (size_out)
 		*size_out = len;
 
+	{
+		unsigned long tp = sm_va_pfn(target_mm, tva);
+		unsigned long cp = sm_va_pfn(caller_mm, cva);
+
+		snprintf(g_wind_diag_sm, sizeof(g_wind_diag_sm),
+			 "alloc size=%lu tva=%llx cva=%llx t_pfn=%lx c_pfn=%lx want=%lx",
+			 len, (unsigned long long)tva,
+			 (unsigned long long)cva, tp, cp,
+			 (unsigned long)page_to_pfn(pages[0]));
+	}
 	pr_info("[sharemem] alloc target=%llx caller=%llx size=%lu\n",
 		(unsigned long long)tva, (unsigned long long)cva, len);
 	return 0;
