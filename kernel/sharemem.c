@@ -196,9 +196,6 @@ static int sm_remap_in(struct mm_struct *mm, unsigned long va,
 				break;
 		}
 	}
-		if (ret)
-			break;
-	}
 
 	mmap_write_unlock(mm);
 	return ret;
