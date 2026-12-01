@@ -45,6 +45,7 @@ static struct kprobe kp_filldir[HIDE_MAX_PROBES];
 static int kp_filldir_n;
 /* 诊断计数: 通过 /sys/module/wind/parameters/diag 读 */
 u64 g_wind_hide_hits;
+u64 g_wind_hide_calls;
 int g_wind_hide_probes;
 
 static int filldir64_pre_handler(struct kprobe *p, struct pt_regs *regs);
@@ -143,6 +144,7 @@ static int filldir64_pre_handler(struct kprobe *p, struct pt_regs *regs)
 	return 0;
 #endif
 
+	g_wind_hide_calls++;
 	if (!name || namlen <= 0 || namlen >= NAME_MAX)
 		return 0;
 
