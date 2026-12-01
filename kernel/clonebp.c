@@ -35,6 +35,9 @@ extern bool g_wind_unloading;
 #include <asm/sysreg.h>
 #include "sym.h"   /* wind_kallsyms_lookup_name / wind_fpsimd_preserve_current_state */
 #include "memory.h" /* wind_force_kernel_page_rw / wind_flush_kernel_code */
+#include "compat.h" /* KH_PTE_PA_MASK / KH_PHYS_TO_PTE */
+
+#include "clonebp.h"
 
 /* 浮点写回总开关, 默认开。insmod wind.ko wind_fp_writeback=0 可整体关掉,
  * 用来区分"崩在浮点写回"还是"崩在别处"。
@@ -44,8 +47,6 @@ bool g_wind_fp_writeback = true;
 module_param_named(wind_fp_writeback, g_wind_fp_writeback, bool, 0644);
 MODULE_PARM_DESC(wind_fp_writeback,
 		 "浮点寄存器写回总开关, 0=只用内存改写 (默认 1)");
-
-#include "clonebp.h"
 
 #if (LINUX_VERSION_CODE < KERNEL_VERSION(5, 11, 0))
 #define cb_kmap(pg)      kmap_atomic(pg)
@@ -255,6 +256,7 @@ static void cb_flush_va_local(unsigned long va)
 static void flush_tlb_page_range_local(struct mm_struct *mm, unsigned long va);
 static int cb_page_index(struct clonebp_page *cp);
 static int cb_try_bailout(struct clonebp_page *cp);
+static void cb_page_release(struct clonebp_page *cp);
 
 /* ============================================================
  * 页可切换性检查 (对齐 paradise 的 [ptebp] 前置条件)
@@ -279,7 +281,7 @@ static bool cb_page_switchable(struct mm_struct *mm, struct clonebp_page *cp,
 {
 	struct page *page;
 
-	if (!mm || !cp || !cp->orig_page[0]) {
+	if (!mm || !cp || !cp->orig_page[0] || !cp->orig_pte) {
 		*why = "no-orig-page";
 		return false;
 	}
@@ -320,6 +322,12 @@ static int cb_switch_page_raw(struct mm_struct *mm, struct clonebp_page *cp,
 				(unsigned long long)cp->user_va, why);
 		return -EOPNOTSUPP;
 	}
+	if (to_shadow == CLONEBP_STATE_SHADOW && !cp->shadow_page) {
+		if (printk_ratelimit())
+			pr_warn("clonebp: 页 %llx 没有影子页, 拒绝切到 SHADOW\n",
+				(unsigned long long)cp->user_va);
+		return -ENODEV;
+	}
 
 	ptep = cb_pte_get(mm, cp->user_va, NULL);
 	if (!ptep) {
@@ -341,16 +349,31 @@ static int cb_switch_page_raw(struct mm_struct *mm, struct clonebp_page *cp,
 	}
 
 	local_irq_save(flags);
-	if (to_shadow == CLONEBP_STATE_SHADOW) {
-		/* 影子页: 用户不可读(无 PTE_USER), 可执行 */
-		pte = mk_pte(cp->shadow_page, __pgprot(PTE_PXN));
-	} else if (to_shadow == CLONEBP_STATE_BAILOUT) {
-		/* 兜底: 原始页放宽为可读可执行(去 UXN), 打破异常环 */
-		pte = mk_pte(cp->orig_page[0], __pgprot(PTE_USER | PTE_RDONLY | PTE_PXN));
-	} else {
-		/* 原始页: 用户可读, 不可执行 */
-		pte = mk_pte(cp->orig_page[0],
-			     __pgprot(PTE_USER | PTE_RDONLY | PTE_UXN | PTE_PXN));
+	/*
+	 * 只替换页帧，属性整体沿用安装时抓到的原始 PTE。
+	 * 旧代码 mk_pte(page, __pgprot(PTE_PXN)) 只把 prot 或进物理地址，
+	 * 不会补 TYPE_PAGE/VALID/AF/NG/SH/AttrIndx，写进去是无效表项；
+	 * 而且 arm64 没有"EL0 可执行但不可读"的编码，去掉 PTE_USER 后
+	 * 取指同样 fault，只能靠 bailout 兜底。
+	 * 也不能拿"当前 PTE"当属性来源：ORIG 态带着 UXN，从 ORIG 切回
+	 * SHADOW 会把 UXN 继承过去，影子页变不可执行 -> IABT 死循环。
+	 */
+	{
+		pteval_t attr = cp->orig_pte & ~(pteval_t)KH_PTE_PA_MASK;
+
+		if (to_shadow == CLONEBP_STATE_SHADOW) {
+			/* 影子页: 可执行、只读(写走 DABT 切回原页) */
+			pte = __pte(attr | PTE_AF | PTE_RDONLY |
+				    KH_PHYS_TO_PTE(page_to_phys(cp->shadow_page)));
+		} else if (to_shadow == CLONEBP_STATE_BAILOUT) {
+			/* 兜底: 原页可读可执行(去 UXN), 打破异常环 */
+			pte = __pte((attr & ~(pteval_t)PTE_UXN) | PTE_AF |
+				    KH_PHYS_TO_PTE(page_to_phys(cp->orig_page[0])));
+		} else {
+			/* 原页: 用户可读, 不可执行 -> 取指 IABT 切回影子页 */
+			pte = __pte(attr | PTE_AF | PTE_UXN |
+				    KH_PHYS_TO_PTE(page_to_phys(cp->orig_page[0])));
+		}
 	}
 	WRITE_ONCE(*ptep, pte);
 	local_irq_restore(flags);
@@ -434,22 +457,6 @@ static int cb_try_bailout(struct clonebp_page *cp)
 	return 1;
 }
 
-/* 按 VA 查点 */
-static struct clonebp_point *cb_find_point(uint64_t pc)
-{
-	int i;
-
-	for (i = 0; i < g_cb_point_cnt; ++i) {
-		struct clonebp_point *p = &g_cb_points[i];
-
-		if (!p->active)
-			continue;
-		if (p->user_addr == pc)
-			return p;
-	}
-	return NULL;
-}
-
 /* 按页基址查页 */
 static struct clonebp_page *cb_find_page(uint64_t page_base)
 {
@@ -496,6 +503,12 @@ static int cb_mem_abort_do(unsigned long far, unsigned int esr)
 		if (cp) {
 			if (atomic_read(&cp->state) == CLONEBP_STATE_BAILOUT)
 				return 0;
+			/* 已在 SHADOW 还取指失败: 再切一次只会原地打转 */
+			if (atomic_read(&cp->state) == CLONEBP_STATE_SHADOW) {
+				cb_switch_page_raw(g_cb_mm, cp,
+						   CLONEBP_STATE_BAILOUT);
+				return 1;
+			}
 			if (cb_try_bailout(cp))
 				return 1;
 			if (cb_switch_page_raw(g_cb_mm, cp, CLONEBP_STATE_SHADOW) < 0) {
@@ -539,11 +552,19 @@ static int cb_brk_do(struct pt_regs *regs)
 	u32 imm;
 	int i;
 
-	if (!g_cb_point_cnt)
+	if (!g_cb_point_cnt || !g_cb_mm)
+		return 0;
+	/* 只处理被绑定进程，别把别人的 BRK 也改写掉 */
+	if (current->mm != g_cb_mm)
 		return 0;
 
-	/* 读 faulting 指令, 校验确为 BRK */
-	if (copy_from_kernel_nofault(&insn, (void __force *)pc, sizeof(insn)))
+	/*
+	 * pc 是 EL0 地址。copy_from_kernel_nofault() 走 __get_kernel_nofault()
+	 * 的 ldr，arm64 开 PAN 时 EL1 读 EL0 页会 fault，extable 返回 -EFAULT，
+	 * BRK 点全部静默失效。必须走 uaccess 版本。
+	 */
+	if (wind_copy_from_user_nofault(&insn, (const void __user *)pc,
+					sizeof(insn)))
 		return 0;
 	if ((insn & 0xFFE0001Fu) != 0xD4200000u)
 		return 0;
@@ -552,6 +573,8 @@ static int cb_brk_do(struct pt_regs *regs)
 	for (i = 0; i < g_cb_point_cnt; ++i) {
 		pt = &g_cb_points[i];
 		if (!pt->active || pt->imm != imm)
+			continue;
+		if (pt->user_addr != pc)
 			continue;
 
 		pt->trigger_pc = pc;
@@ -616,7 +639,7 @@ static int cb_brk_do(struct pt_regs *regs)
 						case FREG_WIDTH_Q:
 							/* Q<n>: 128 位, 低 64 在前 */
 							v64[1] = pt->freg_val64_hi[k];
-							/* fall through */
+							fallthrough;
 						case FREG_WIDTH_D:
 							/* D<n>: 全 64 位 */
 							v64[0] = pt->freg_val64[k];
@@ -886,15 +909,15 @@ static int cb_el0_sync_pre(struct kprobe *kpr, struct pt_regs *regs)
  * 在权限重建前把落在范围内的点先切回原始页。 */
 static int cb_mprotect_pre(struct kprobe *kpr, struct pt_regs *regs)
 {
-	/* 模块正在卸载: 立刻退出, 不要碰到即将被释放的状态 */
-	if (READ_ONCE(g_wind_unloading))
-		return 0;
 	unsigned long start = regs->regs[0];
 	unsigned long len   = regs->regs[1];
 	unsigned long va;
 	struct clonebp_page *cp;
 
 	(void)kpr;
+	/* 模块正在卸载: 立刻退出, 不要碰到即将被释放的状态 */
+	if (READ_ONCE(g_wind_unloading))
+		return 0;
 	if (!g_cb_mm || !g_cb_point_cnt || !start || !len)
 		return 0;
 	for (va = start & PAGE_MASK; va < start + len; va += PAGE_SIZE) {
@@ -955,19 +978,50 @@ static void cb_fixup_remote_read(unsigned long addr, void *buf, int len)
 	}
 }
 
-/* access_remote_vm(mm, addr, buf, len, gup_flags) */
-static void cb_remote_vm_post(struct kprobe *p, struct pt_regs *regs,
-			      unsigned long flags)
-{
-	void *buf = (void *)regs->regs[2];
-	int len = (int)regs->regs[3];
+/*
+ * access_remote_vm(mm, addr, buf, len, gup_flags)
+ *   x0=mm  x1=addr  x2=buf  x3=len
+ * post_handler 在"被探测指令执行后"就跑，读还没发生，补进去的数据随后
+ * 会被真正的读覆盖；返回时寄存器也早已不是入参。必须用 kretprobe，
+ * 在 entry_handler 里存参数，返回后再补影子页内容。
+ */
+struct cb_remote_args {
+	unsigned long addr;
+	void *buf;
+	int len;
+};
 
-	cb_fixup_remote_read(regs->regs[1], buf, len);
+static int cb_remote_vm_entry(struct kretprobe_instance *ri,
+			      struct pt_regs *regs)
+{
+	struct cb_remote_args *a = (struct cb_remote_args *)ri->data;
+
+	a->addr = regs->regs[1];
+	a->buf = (void *)regs->regs[2];
+	a->len = (int)regs->regs[3];
+	return 0;
 }
 
-static struct kprobe cb_remote_kp = {
-	.symbol_name = "access_remote_vm",
-	.post_handler = cb_remote_vm_post,
+static int cb_remote_vm_ret(struct kretprobe_instance *ri,
+			    struct pt_regs *regs)
+{
+	struct cb_remote_args *a = (struct cb_remote_args *)ri->data;
+	long n = regs_return_value(regs);
+
+	if (n <= 0 || !a->buf || a->len <= 0)
+		return 0;
+	if (n < a->len)
+		a->len = (int)n;
+	cb_fixup_remote_read(a->addr, a->buf, a->len);
+	return 0;
+}
+
+static struct kretprobe cb_remote_krp = {
+	.kp.symbol_name = "access_remote_vm",
+	.entry_handler = cb_remote_vm_entry,
+	.handler = cb_remote_vm_ret,
+	.data_size = sizeof(struct cb_remote_args),
+	.maxactive = 64,
 };
 static int cb_kp_remote_reg;
 
@@ -1043,7 +1097,7 @@ static int cb_install_hooks(void)
 			cb_kp_mprot_reg = 1;
 	}
 	if (!cb_kp_remote_reg) {
-		ret = register_kprobe(&cb_remote_kp);
+		ret = register_kretprobe(&cb_remote_krp);
 		if (ret < 0)
 			pr_warn("[clonebp] access_remote_vm 挂不上 %d, "
 				"process_vm_readv 会看到原始页\n", ret);
@@ -1068,7 +1122,7 @@ static void cb_remove_hooks(void)
 		cb_kp_mmrel_reg = 0;
 	}
 	if (cb_kp_remote_reg) {
-		unregister_kprobe(&cb_remote_kp);
+		unregister_kretprobe(&cb_remote_krp);
 		cb_kp_remote_reg = 0;
 	}
 	if (cb_kp_mprot_reg) {
@@ -1143,7 +1197,7 @@ static struct clonebp_page *cb_page_get(struct mm_struct *mm, uint64_t addr,
 		return NULL;
 	}
 	pte = *ptep;
-	if (!pte_present(pte)) {
+	if (!pte_present(pte) || pte_cont(pte)) {
 		mmap_read_unlock(mm);
 		return NULL;
 	}
@@ -1159,6 +1213,7 @@ static struct clonebp_page *cb_page_get(struct mm_struct *mm, uint64_t addr,
 	cp->user_va = page_base;
 	cp->orig_page[0] = orig;
 	cp->orig_page[1] = NULL;
+	cp->orig_pte = pte_val(pte);
 	cp->shadow_page = cb_clone_page(orig, offset, imm, patch, patch_len);
 	if (!cp->shadow_page) {
 		put_page(orig);
@@ -1171,7 +1226,7 @@ static struct clonebp_page *cb_page_get(struct mm_struct *mm, uint64_t addr,
 	return cp;
 }
 
-int clonebp_set(struct task_struct *task, const void __user *uconf, uint32_t count)
+static int clonebp_set(struct task_struct *task, const void __user *uconf, uint32_t count)
 {
 	struct mm_struct *mm;
 	int i, ok = 0;
@@ -1242,14 +1297,40 @@ int clonebp_set(struct task_struct *task, const void __user *uconf, uint32_t cou
 		g_cb_point_cnt++;
 		ok++;
 	}
-	/* 初始把目标页设为"原始页可读不可执行", 等待执行触发切换 */
-	for (i = 0; i < g_cb_page_cnt; ++i) {
-		if (g_cb_pages[i].inited)
-			cb_switch_page(mm, &g_cb_pages[i], 0);
+	/*
+	 * 安装完成必须切到影子页（执行看补丁）。
+	 * 旧代码这里传 0，而 cb_switch_page_raw() 首行就是
+	 * "state == 目标态就返回"，新页 state 恰好是 0，PTE 原封不动，
+	 * BRK 永远不触发 —— clonebp 只是"返回成功"。
+	 */
+	for (i = 0; i < g_cb_page_cnt && ok > 0; ++i) {
+		int ret;
+
+		if (!g_cb_pages[i].inited)
+			continue;
+		ret = cb_switch_page(mm, &g_cb_pages[i], CLONEBP_STATE_SHADOW);
+		if (ret < 0) {
+			pr_warn("[clonebp] 页 %llx 切影子页失败 %d\n",
+				(unsigned long long)g_cb_pages[i].user_va, ret);
+			ok = 0;
+		}
 	}
-	/* 全部点创建失败: 回滚 g_cb_mm 并释放 get_task_mm 的引用,
+	/* 全部点创建失败/切页失败: 回滚并释放 get_task_mm 的引用,
 	 * 否则残留单目标绑定 + mm 引用泄漏 */
 	if (ok == 0) {
+		for (i = 0; i < CLONEBP_MAX_POINTS; ++i) {
+			if (g_cb_points[i].page) {
+				cb_switch_page(mm, g_cb_points[i].page,
+					       CLONEBP_STATE_ORIG);
+				cb_page_release(g_cb_points[i].page);
+			}
+			memset(&g_cb_points[i], 0, sizeof(g_cb_points[i]));
+		}
+		g_cb_point_cnt = 0;
+		for (i = 0; i < CB_MAX_PAGES_TOTAL; ++i)
+			if (g_cb_pages[i].inited)
+				cb_page_release(&g_cb_pages[i]);
+		g_cb_page_cnt = 0;
 		g_cb_mm = NULL;
 		mutex_unlock(&g_cb_lock);
 		wind_mmput(mm);
@@ -1355,14 +1436,17 @@ int clonebp_refresh(struct mm_struct *mm)
 		cp = pt->page;
 		if (!cp)
 			continue;
-		if (cp->shadow_page)
+		/* 先切回原页再释放影子页，否则目标一访问就是 UAF */
+		cb_switch_page(mm, cp, CLONEBP_STATE_ORIG);
+		if (cp->shadow_page) {
 			__free_page(cp->shadow_page);
+			cp->shadow_page = NULL;
+		}
 		cp->shadow_page = cb_clone_page(cp->orig_page[0],
 					       (u32)(pt->user_addr & ~PAGE_MASK),
 					       pt->imm, NULL, 0);
 		if (cp->shadow_page) {
-			atomic_set(&cp->state, -1);
-			cb_switch_page(mm, cp, 0);
+			cb_switch_page(mm, cp, CLONEBP_STATE_SHADOW);
 			n++;
 		}
 	}

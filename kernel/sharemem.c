@@ -248,7 +248,6 @@ free_pages:
 int sharemem_free(struct mm_struct *target_mm, u64 target_va)
 {
 	struct sm_region *r = NULL;
-	struct mm_struct *tmm = NULL;
 	unsigned long tva = 0;
 	unsigned int nr = 0, i;
 	struct page **pages = NULL;
@@ -269,7 +268,6 @@ int sharemem_free(struct mm_struct *target_mm, u64 target_va)
 		return -ENOENT;
 	}
 	/* 复制出来再释放, 避免持锁做 munmap */
-	tmm = r->target_mm;
 	tva = r->target_va;
 	pages = r->pages;
 	nr = r->nr_pages;

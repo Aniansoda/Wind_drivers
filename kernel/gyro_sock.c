@@ -87,7 +87,6 @@ static int g_gyro_kp_cnt;
 static bool g_gyro_sock_on;
 static bool g_gyro_sock_enabled;                     /* 由 gyro_set_enabled 控制 */
 static pid_t g_gyro_tgid;
-static bool g_gyro_tgid_warned;
 static atomic64_t g_gyro_msgs = ATOMIC64_INIT(0);
 static atomic64_t g_gyro_rewrites = ATOMIC64_INIT(0);
 

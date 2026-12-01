@@ -279,7 +279,7 @@ static void wrpbp_apply_fregs(int slot)
 		switch (v->freg_width) {
 		case FREG_WIDTH_Q:
 			v64[1] = v->freg_val64_hi[k];
-			/* fall through */
+			fallthrough;
 		case FREG_WIDTH_D:
 			v64[0] = v->freg_val64[k];
 			break;
@@ -464,7 +464,7 @@ static int wrpbp_addr_probe(struct mm_struct *mm, uint64_t addr, u32 len,
 	return 0;
 }
 
-int wrpbp_set(struct task_struct *task, const WRPBP_POINT_CONFIG *points,
+static int wrpbp_set(struct task_struct *task, const WRPBP_POINT_CONFIG *points,
 	      uint32_t point_count)
 {
 	struct mm_struct *mm = NULL;

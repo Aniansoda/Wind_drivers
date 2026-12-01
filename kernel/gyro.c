@@ -399,8 +399,9 @@ static void gyro_wrp_handler(struct perf_event *bp, struct perf_sample_data *dat
 static int gyro_wrp_arm_one(int idx, struct task_struct *task)
 {
 	struct perf_event_attr attr;
-	void *ev;
-	bool wide = true;
+	struct perf_event *ev = NULL;
+	struct perf_event * __percpu *wev = NULL;
+	bool wide;
 
 	hw_breakpoint_init(&attr);
 	attr.bp_addr = gyro_wrp_addr[idx];
@@ -410,22 +411,25 @@ static int gyro_wrp_arm_one(int idx, struct task_struct *task)
 	/* 按任务优先: 用户地址用 wide 会在一堆无关进程的同 VA 写入上误命中,
 	 * 每次误命中都进一次异常, 帧率就是这么掉下去的。 */
 	ev = wind_register_user_hw_breakpoint(&attr, gyro_wrp_handler, NULL, task);
-	if (IS_ERR(ev) && PTR_ERR(ev) == -EOPNOTSUPP)
-	{
+	if (IS_ERR(ev) && PTR_ERR(ev) == -EOPNOTSUPP) {
 		wide = true;
-		ev = wind_register_wide_hw_breakpoint(&attr, gyro_wrp_handler, NULL);
-	}
-	else if (!IS_ERR(ev))
-	{
+		wev = wind_register_wide_hw_breakpoint(&attr, gyro_wrp_handler,
+						       NULL);
+		if (IS_ERR(wev)) {
+			printk(KERN_ERR "gyro-wrp: 观察点注册失败 %ld\n",
+			       PTR_ERR(wev));
+			return (int)PTR_ERR(wev);
+		}
+	} else {
+		if (IS_ERR(ev)) {
+			printk(KERN_ERR "gyro-wrp: 观察点注册失败 %ld\n",
+			       PTR_ERR(ev));
+			return (int)PTR_ERR(ev);
+		}
 		wide = false;
 	}
-	if (IS_ERR(ev))
-	{
-		printk(KERN_ERR "gyro-wrp: 观察点注册失败 %ld\n", PTR_ERR(ev));
-		return (int)PTR_ERR(ev);
-	}
 
-	gyro_wrp[idx] = wide ? ev : NULL;
+	gyro_wrp[idx] = wide ? wev : NULL;
 	gyro_wrp_single[idx] = wide ? NULL : ev;
 	gyro_wrp_wide[idx] = wide;
 	printk(KERN_INFO "gyro-wrp: 观察点 %d armed addr=%llx len=8 wide=%d\n",
@@ -801,11 +805,11 @@ EXPORT_SYMBOL(gyro_holds_breakpoints);
 
 void gyro_set_velocity(u32 rx, u32 ry, u32 rz)
 {
+	struct task_struct *task;
+
 	/* socket 路线只认 x/y; z 从不使用, 保持原样 */
 	if (gyro_sock_active())
 		gyro_sock_set(rx, ry);
-
-	struct task_struct *task;
 
 	gyro_rx = rx;
 	gyro_ry = ry;
@@ -817,8 +821,9 @@ void gyro_set_velocity(u32 rx, u32 ry, u32 rz)
 	 *   wrp_hits 是 0 而 exec_hits 不走 -> 已经转到观察点但一次没命中
 	 * 这行放在下面 task 判空之前, 目标进程没了也要能看见最后状态。 */
 	if (time_after(jiffies, gyro_diag_next)) {
-		gyro_diag_next = jiffies + 2 * HZ;
 		long long sm = 0, sr = 0;
+
+		gyro_diag_next = jiffies + 2 * HZ;
 
 		gyro_sock_stats(&sm, &sr);
 		printk(KERN_INFO "gyro-diag: sock_active=%d sock_msgs=%lld sock_rewrites=%lld "

@@ -43,6 +43,7 @@ extern bool g_wind_unloading;
 #include "comm.h"
 #include "sym.h"    /* wind_kallsyms_lookup_name */
 #include "memory.h" /* wind_force_kernel_page_rw / wind_flush_kernel_code */
+#include "compat.h" /* KH_PTE_PA_MASK / KH_PHYS_TO_PTE */
 
 #if (LINUX_VERSION_CODE < KERNEL_VERSION(5, 11, 0))
 #define ph_kmap(pg)      kmap_atomic(pg)
@@ -64,6 +65,7 @@ struct ph_page {
 	u64     va_page;          /* 4KB 对齐的用户 VA */
 	struct page *orig_page;
 	struct page *shadow_page;
+	pteval_t orig_pte;        /* 首次安装时的原始 PTE, 属性重建唯一来源 */
 	int     inited;
 	atomic_t state;           /* PH_STATE_* */
 	atomic_t bailout_cnt;
@@ -178,8 +180,10 @@ static int ph_switch_raw(struct mm_struct *mm, struct ph_page *pp, int to_shadow
 		return -EINVAL;
 	if (atomic_read(&pp->state) == to_shadow)
 		return 0;
-	if (!pp->orig_page || PageCompound(pp->orig_page))
+	if (!pp->orig_page || !pp->orig_pte || PageCompound(pp->orig_page))
 		return -EOPNOTSUPP;
+	if (to_shadow == PH_STATE_SHADOW && !pp->shadow_page)
+		return -ENODEV;
 
 	ptep = ph_pte_get(mm, pp->va_page);
 	if (!ptep) {
@@ -198,17 +202,32 @@ static int ph_switch_raw(struct mm_struct *mm, struct ph_page *pp, int to_shadow
 	}
 
 	local_irq_save(flags);
-	if (to_shadow == PH_STATE_SHADOW) {
-		/* 影子页: 用户不可读(无 PTE_USER), 可执行(PX 放开) */
-		pte = mk_pte(pp->shadow_page, __pgprot(PTE_PXN));
-	} else if (to_shadow == PH_STATE_BAILOUT) {
-		/* 兜底: 原始页放宽为可读可执行, 打破异常环 */
-		pte = mk_pte(pp->orig_page,
-			     __pgprot(PTE_USER | PTE_RDONLY | PTE_PXN));
-	} else {
-		/* 原始页: 用户可读, 不可执行 */
-		pte = mk_pte(pp->orig_page,
-			     __pgprot(PTE_USER | PTE_RDONLY | PTE_UXN | PTE_PXN));
+	/*
+	 * 只替换页帧，属性整体沿用安装时抓到的原始 PTE。
+	 * - mk_pte(page, __pgprot(PTE_PXN)) 不会补 TYPE_PAGE/VALID/AF/NG/
+	 *   SH/AttrIndx，写进去是无效表项；
+	 * - arm64 没有"EL0 可执行但不可读"的编码，去掉 PTE_USER 后取指也
+	 *   fault，只能靠 bailout 兜底；
+	 * - 属性必须来自原始 PTE，不能来自"当前 PTE"：ORIG 态带着 UXN，
+	 *   从 ORIG 切回 SHADOW 会把 UXN 继承过去 -> 影子页不可执行 ->
+	 *   IABT 死循环。
+	 */
+	{
+		pteval_t attr = pp->orig_pte & ~(pteval_t)KH_PTE_PA_MASK;
+
+		if (to_shadow == PH_STATE_SHADOW) {
+			/* 影子页: 可执行、只读(写走 DABT 切回原页) */
+			pte = __pte(attr | PTE_AF | PTE_RDONLY |
+				    KH_PHYS_TO_PTE(page_to_phys(pp->shadow_page)));
+		} else if (to_shadow == PH_STATE_BAILOUT) {
+			/* 兜底: 原始页可读可执行(去 UXN), 打破异常环 */
+			pte = __pte((attr & ~(pteval_t)PTE_UXN) | PTE_AF |
+				    KH_PHYS_TO_PTE(page_to_phys(pp->orig_page)));
+		} else {
+			/* 原始页: 用户可读, 不可执行 -> 取指 IABT 切回影子页 */
+			pte = __pte(attr | PTE_AF | PTE_UXN |
+				    KH_PHYS_TO_PTE(page_to_phys(pp->orig_page)));
+		}
 	}
 	WRITE_ONCE(*ptep, pte);
 	local_irq_restore(flags);
@@ -268,6 +287,11 @@ static int ph_mem_abort_do(unsigned long far, unsigned int esr)
 		/* 取指命中原始页(UXN) -> 换影子页 -> 重试取指 */
 		if (atomic_read(&pp->state) == PH_STATE_BAILOUT)
 			return 0;
+		/* 已在 SHADOW 还取指失败: 再切一次只会原地打转 */
+		if (atomic_read(&pp->state) == PH_STATE_SHADOW) {
+			ph_switch_raw(g_ph_mm, pp, PH_STATE_BAILOUT);
+			return 1;
+		}
 		if (ph_try_bailout(pp))
 			return 1;
 		if (ph_switch_raw(g_ph_mm, pp, PH_STATE_SHADOW) < 0) {
@@ -782,6 +806,11 @@ int pagehook_install(struct mm_struct *mm, u64 addr, const u8 *patch, u32 patch_
 		goto out;
 	}
 	pte = *ptep;
+	if (pte_cont(pte)) {
+		mmap_read_unlock(mm);
+		ret = -EOPNOTSUPP;
+		goto out;
+	}
 	opage = pfn_to_page(pte_pfn(pte));
 	if (!opage || PageCompound(opage)) {
 		mmap_read_unlock(mm);
@@ -808,7 +837,9 @@ int pagehook_install(struct mm_struct *mm, u64 addr, const u8 *patch, u32 patch_
 	pp->va_page = page;
 	pp->orig_page = opage;
 	pp->shadow_page = spage;
+	pp->orig_pte = pte_val(pte);
 	pp->patch_len = patch_len;
+	/* PTE 此刻仍是原始映射，状态就是 ORIG */
 	atomic_set(&pp->state, PH_STATE_ORIG);
 	atomic_set(&pp->bailout_cnt, 0);
 	pp->bailout_last = 0;
@@ -821,10 +852,29 @@ int pagehook_install(struct mm_struct *mm, u64 addr, const u8 *patch, u32 patch_
 	if (i >= g_ph_page_cnt)
 		g_ph_page_cnt = i + 1;
 
-	ret = ph_switch(mm, pp, PH_STATE_ORIG);
+	/*
+	 * 安装完成必须切到 SHADOW（执行看补丁）。旧代码切 ORIG，而
+	 * ph_switch() 首行是 "state == 目标态就返回"，PTE 原封不动，
+	 * 补丁永远不生效。DABT 时再由异常处理切回 ORIG 看原值。
+	 */
+	ret = ph_switch(mm, pp, PH_STATE_SHADOW);
+	if (ret) {
+		put_page(spage);
+		put_page(opage);
+		memset(pp, 0, sizeof(*pp));
+		if (g_ph_page_cnt == i + 1)
+			g_ph_page_cnt = i;
+		if (g_ph_page_cnt <= 0) {
+			g_ph_page_cnt = 0;
+			g_ph_mm = NULL;
+		}
+		pr_err("[pagehook] install va=%llx 切影子页失败 %d\n",
+		       (unsigned long long)addr, ret);
+		goto out;
+	}
 
-	pr_err("[pagehook] install va=%llx len=%u switch=%d\n",
-		(unsigned long long)addr, patch_len, ret);
+	pr_err("[pagehook] install va=%llx len=%u switch=ok\n",
+		(unsigned long long)addr, patch_len);
 out:
 	mutex_unlock(&g_ph_lock);
 	return ret;

@@ -326,12 +326,14 @@ static long dispatch_ioctl(unsigned int cmd, unsigned long arg)
 			kfree(recs);
 			return -EINVAL;
 		}
-		if (cnt && copy_to_user(req.records, recs, cnt * sizeof(*recs))) {
+		if (cnt && copy_to_user((void __user *)req.records, recs,
+					cnt * sizeof(*recs))) {
 			kfree(recs);
 			return -EFAULT;
 		}
 		kfree(recs);
-		if (req.count_out && copy_to_user(req.count_out, &cnt, sizeof(cnt)))
+		if (req.count_out && copy_to_user((void __user *)req.count_out,
+						  &cnt, sizeof(cnt)))
 			return -EFAULT;
 		return 0;
 	}
@@ -481,12 +483,14 @@ static long dispatch_ioctl(unsigned int cmd, unsigned long arg)
 			kfree(recs);
 			return -EINVAL;
 		}
-		if (cnt && copy_to_user(req.records, recs, cnt * sizeof(*recs))) {
+		if (cnt && copy_to_user((void __user *)req.records, recs,
+					cnt * sizeof(*recs))) {
 			kfree(recs);
 			return -EFAULT;
 		}
 		kfree(recs);
-		if (req.count_out && copy_to_user(req.count_out, &cnt, sizeof(cnt)))
+		if (req.count_out && copy_to_user((void __user *)req.count_out,
+						  &cnt, sizeof(cnt)))
 			return -EFAULT;
 		return 0;
 	}

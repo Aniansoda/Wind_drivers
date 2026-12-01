@@ -438,7 +438,7 @@ struct perf_event * __percpu *wind_register_wide_hw_breakpoint(struct perf_event
 							       void *context)
 {
 	if (!g_register_wide_hw_breakpoint)
-		return ERR_PTR(-EOPNOTSUPP);
+		return (struct perf_event * __percpu *)ERR_PTR(-EOPNOTSUPP);
 	return g_register_wide_hw_breakpoint(attr, (perf_overflow_handler_t)triggered,
 					     context);
 }

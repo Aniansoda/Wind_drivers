@@ -3,6 +3,9 @@
 
 #include <linux/types.h>
 
+/* 模块卸载中标志，各文件统一从这里取声明 */
+extern bool g_wind_unloading;
+
 /*
  * Wind_driver 通讯协议 v2
  * 目标: 减少 ioctl 调用次数, 支持批量读写与会话缓存, 双模式读取

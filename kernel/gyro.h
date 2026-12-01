@@ -25,6 +25,8 @@
 #define GYRO_SENDOBJECTS_SYM  "_ZN7android7BitTube11sendObjectsERKNS_2spIS0_EEPKvmm"
 
 /* 安装/卸载陀螺仪 hook (pid = 读 sensor 的目标进程) */
+extern bool g_wind_gyro_enable;
+
 int  gyro_install(pid_t pid);
 void gyro_remove(void);
 
@@ -51,6 +53,9 @@ void gyro_sock_remove(void);
 void gyro_sock_set(u32 x_bits, u32 y_bits);
 void gyro_sock_set_enabled(bool enabled);
 bool gyro_sock_active(void);
+bool gyro_holds_breakpoints(void);
+void gyro_sock_dump(void);
+void gyro_sock_stats(long long *msgs, long long *rewrites);
 
 int  gyro_stop(void);
 int  gyro_resume(void);

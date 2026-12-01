@@ -29,6 +29,7 @@ struct clonebp_page {
 	struct page *orig_page[2];     /* 原始页(compat: 两槽) */
 	struct page *shadow_page;      /* 克隆出的影子页 */
 	pte_t *ptep;                   /* 页表项指针 */
+	pteval_t orig_pte;             /* 首次安装时的原始 PTE, 属性重建唯一来源 */
 	spinlock_t lock;               /* 该页状态切换锁 */
 	atomic_t state;                /* 0=orig 1=shadow */
 	unsigned int refcnt;           /* 引用该页的点数 */
@@ -63,6 +64,8 @@ struct clonebp_point {
 };
 
 /* ---- 生命周期 ---- */
+extern bool g_wind_fp_writeback;
+
 int  clonebp_module_init(void);
 void clonebp_module_exit(void);
 
@@ -93,6 +96,9 @@ void clonebp_fork_resume(struct mm_struct *mm);
 
 /* 卸载/进程退出清理钩子 */
 void clonebp_release_mm(struct mm_struct *mm);
+
+/* EL0 同步入口跳板调用的核心处理函数 */
+int cb_el0_sync_core(struct pt_regs *uregs);
 
 #endif /* __KERNEL__ */
 #endif /* _CLONEBP_H_ */

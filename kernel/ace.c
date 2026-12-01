@@ -113,14 +113,14 @@ static inline bool ace_cur_is_target(void)
 
 static noinline int ace_maps_pre(struct kprobe *kp, struct pt_regs *regs)
 {
-	/* 模块正在卸载: 立刻退出, 不要碰到即将被释放的状态 */
-	if (READ_ONCE(g_wind_unloading))
-		return 0;
 	struct vm_area_struct *vma = (struct vm_area_struct *)regs->regs[1];
 	char *buf, *p;
 	bool deny;
 
 	(void)kp;
+	/* 模块正在卸载: 立刻退出, 不要碰到即将被释放的状态 */
+	if (READ_ONCE(g_wind_unloading))
+		return 0;
 	if (!vma)
 		return 0;
 	if (!vma->vm_file)
@@ -151,12 +151,12 @@ static struct kprobe ace_maps_kp = {
 
 static noinline int ace_mods_pre(struct kprobe *kp, struct pt_regs *regs)
 {
-	/* 模块正在卸载: 立刻退出, 不要碰到即将被释放的状态 */
-	if (READ_ONCE(g_wind_unloading))
-		return 0;
 	struct module *mod = (struct module *)regs->regs[1];
 
 	(void)kp;
+	/* 模块正在卸载: 立刻退出, 不要碰到即将被释放的状态 */
+	if (READ_ONCE(g_wind_unloading))
+		return 0;
 	if (!mod || !mod->name[0])
 		return 0;
 	if (!ace_feat(ACE_F_MODS))
@@ -181,17 +181,40 @@ static struct kprobe ace_mods_kp = {
  * 权衡: 空名行比留 wind_* 安全, 逐行解析 kallsyms 的代价 ACE 通常不付。
  */
 
+/*
+ * kallsyms_expand_symbol(off, result, maxlen)
+ *   x0=off  x1=result  x2=maxlen
+ * 返回 handler 运行时 x1 早已不是入参，旧代码直接拿 regs->regs[1] 当
+ * 字符串指针再写 r[0]='\0'，等于往随机内核地址写 0。必须在 entry
+ * handler 里把 result 存进 ri->data。
+ */
+struct ace_ksym_arg {
+	char *name;
+};
+
+static noinline int ace_ksym_entry(struct kretprobe_instance *ri,
+				   struct pt_regs *regs)
+{
+	struct ace_ksym_arg *a = (struct ace_ksym_arg *)ri->data;
+
+	a->name = (char *)regs->regs[1];
+	return 0;
+}
+
 static noinline int ace_ksym_ret(struct kretprobe_instance *ri, struct pt_regs *regs)
 {
-	char *r;
+	struct ace_ksym_arg *a = (struct ace_ksym_arg *)ri->data;
+	char *r = a->name;
 
-	(void)ri;
+	(void)regs;
 	if (!READ_ONCE(g_ace_tgid))
 		return 0;
 	if (!ace_feat(ACE_F_KSYM))
 		return 0;
-	r = (char *)regs->regs[1];
-	if (!r || !*r)
+	/* 只接受内核地址，防 entry 阶段拿到脏参数 */
+	if (!r || (unsigned long)r < TASK_SIZE)
+		return 0;
+	if (!*r)
 		return 0;
 	if (!ace_deny_name(r))
 		return 0;
@@ -202,7 +225,9 @@ static noinline int ace_ksym_ret(struct kretprobe_instance *ri, struct pt_regs *
 
 static struct kretprobe ace_ksym_krp = {
 	.kp.symbol_name = "kallsyms_expand_symbol",
+	.entry_handler = ace_ksym_entry,
 	.handler = ace_ksym_ret,
+	.data_size = sizeof(struct ace_ksym_arg),
 	.maxactive = 32,
 };
 
@@ -225,13 +250,13 @@ static struct ace_tp_slot ace_tp_slots[NR_CPUS];
 
 static noinline int ace_status_pre(struct kprobe *kp, struct pt_regs *regs)
 {
-	/* 模块正在卸载: 立刻退出, 不要碰到即将被释放的状态 */
-	if (READ_ONCE(g_wind_unloading))
-		return 0;
 	struct task_struct *task = (struct task_struct *)regs->regs[3];
 	struct ace_tp_slot *s = ace_slot();
 
 	(void)kp;
+	/* 模块正在卸载: 立刻退出, 不要碰到即将被释放的状态 */
+	if (READ_ONCE(g_wind_unloading))
+		return 0;
 	s->task = NULL;
 	if (!task)
 		return 0;
@@ -283,14 +308,14 @@ static struct kretprobe ace_status_krp = {
 
 static noinline bool ace_fs_hit(const struct pt_regs *regs)
 {
-	char *p;
+	char __user *p;
 	bool hit;
 
 	if (!ace_feat(ACE_F_FS))
 		return false;
 	if (!ace_cur_is_target())
 		return false;
-	p = (char *)regs->regs[1];
+	p = (char __user *)regs->regs[1];
 	if (!p)
 		return false;
 	/* 只读前 128 字节, 避免用户给超长路径时白跑 */
@@ -371,14 +396,14 @@ static struct kprobe ace_statx_kp = {
 
 static noinline int ace_smaps_pre(struct kprobe *kp, struct pt_regs *regs)
 {
-	/* 模块正在卸载: 立刻退出, 不要碰到即将被释放的状态 */
-	if (READ_ONCE(g_wind_unloading))
-		return 0;
 	struct vm_area_struct *vma = (struct vm_area_struct *)regs->regs[1];
 	char *buf, *p;
 	bool deny;
 
 	(void)kp;
+	/* 模块正在卸载: 立刻退出, 不要碰到即将被释放的状态 */
+	if (READ_ONCE(g_wind_unloading))
+		return 0;
 	if (!vma)
 		return 0;
 	if (!vma->vm_file)
@@ -421,7 +446,8 @@ static noinline bool ace_fd_dir_hit(const struct pt_regs *regs)
 		return false;
 	if (!ace_cur_is_target())
 		return false;
-	n = strncpy_from_user(buf, (char *)regs->regs[1], sizeof(buf) - 1);
+	n = strncpy_from_user(buf, (const char __user *)regs->regs[1],
+			      sizeof(buf) - 1);
 	if (n <= 0)
 		return false;
 	buf[n] = '\0';
@@ -458,14 +484,14 @@ static struct kprobe ace_fd_kp = {
 
 static noinline int ace_prop_pre(struct kprobe *kp, struct pt_regs *regs)
 {
-	/* 模块正在卸载: 立刻退出, 不要碰到即将被释放的状态 */
-	if (READ_ONCE(g_wind_unloading))
-		return 0;
 	struct file *file = (struct file *)regs->regs[0];
 	char *buf, *p;
 	bool hit;
 
 	(void)kp;
+	/* 模块正在卸载: 立刻退出, 不要碰到即将被释放的状态 */
+	if (READ_ONCE(g_wind_unloading))
+		return 0;
 	if (!file)
 		return 0;
 	if (!ace_feat(ACE_F_PROP))
@@ -513,12 +539,18 @@ static bool ace_comm_hit(const char *comm)
 
 static noinline int ace_comm_pre(struct kprobe *kp, struct pt_regs *regs)
 {
+	/*
+	 * proc_task_name(struct seq_file *m, struct task_struct *p, bool escape)
+	 *   x0=m  x1=p  x2=escape
+	 * 旧代码取 regs[3]（未定义值）当 task 指针，目标读 /proc/<pid>/comm
+	 * 就会解引用随机地址 -> oops。
+	 */
+	struct task_struct *task = (struct task_struct *)regs->regs[1];
+
+	(void)kp;
 	/* 模块正在卸载: 立刻退出, 不要碰到即将被释放的状态 */
 	if (READ_ONCE(g_wind_unloading))
 		return 0;
-	struct task_struct *task = (struct task_struct *)regs->regs[3];
-
-	(void)kp;
 	if (!task || !ace_cur_is_target())
 		return 0;
 	if (!ace_feat(ACE_F_COMM))
@@ -547,15 +579,15 @@ static const unsigned short ace_deny_port[] = {
 
 static noinline int ace_connect_pre(struct kprobe *kp, struct pt_regs *regs)
 {
-	/* 模块正在卸载: 立刻退出, 不要碰到即将被释放的状态 */
-	if (READ_ONCE(g_wind_unloading))
-		return 0;
 	unsigned char buf[8];
 	const void __user *sa = (const void __user *)regs->regs[1];
 	unsigned short port;
 	int i;
 
 	(void)kp;
+	/* 模块正在卸载: 立刻退出, 不要碰到即将被释放的状态 */
+	if (READ_ONCE(g_wind_unloading))
+		return 0;
 	if (!sa || !ace_cur_is_target())
 		return 0;
 	if (!ace_feat(ACE_F_PORT))
