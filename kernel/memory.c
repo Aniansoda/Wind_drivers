@@ -1644,15 +1644,24 @@ void session_bind(struct driver_session *sess, pid_t pid)
 	pid_struct = find_get_pid(pid);
 	if (!pid_struct)
 		return;
+
+	/*
+	 * pid_task() 必须在 RCU 读锁内取, 且取到后立刻 get_task_struct()。
+	 * 旧代码 put_pid() 之后才用 task, 也没有 rcu_read_lock: 任务正在
+	 * 退出时 pid_task 可能返回 NULL(表现为 BIND 偶发 -ESRCH), 或者返回
+	 * 一个已经没人持有的 task(后续 task->mm 为 NULL, 会话变"死绑定")。
+	 */
+	rcu_read_lock();
 	task = pid_task(pid_struct, PIDTYPE_PID);
+	if (task && task->mm)
+		get_task_struct(task);
+	else
+		task = NULL;
+	rcu_read_unlock();
 	put_pid(pid_struct);
 	if (!task)
 		return;
 
-	if (!task->mm)
-		return;
-
-	get_task_struct(task);
 	sess->task = task;
 	sess->bound = true;
 }
