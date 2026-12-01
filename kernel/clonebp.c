@@ -426,21 +426,29 @@ static void flush_tlb_page_range_local(struct mm_struct *mm, unsigned long va)
  * -> 切影子页"的过渡。卸载/回滚/fork 暂停时必须写回原 PTE，否则目标页
  * 永久不可执行，下一次调用就 SIGSEGV。
  */
-static void cb_restore_pte(struct mm_struct *mm, struct clonebp_page *cp)
+static int cb_restore_pte(struct mm_struct *mm, struct clonebp_page *cp)
 {
 	pte_t *ptep;
 	unsigned long flags;
+	pteval_t old;
 
 	if (!mm || !cp || !cp->inited || !cp->orig_pte)
-		return;
+		return -EINVAL;
 	ptep = cb_pte_get(mm, cp->user_va, NULL);
 	if (!ptep)
-		return;
+		return -EFAULT;
+	old = pte_val(READ_ONCE(*ptep));
 	local_irq_save(flags);
 	WRITE_ONCE(*ptep, __pte(cp->orig_pte));
 	local_irq_restore(flags);
 	atomic_set(&cp->state, CLONEBP_STATE_ORIG);
 	flush_tlb_page_range_local(mm, cp->user_va);
+	if (printk_ratelimit())
+		pr_info("[clonebp] restore va=%llx cur=%llx -> orig=%llx\n",
+			(unsigned long long)cp->user_va,
+			(unsigned long long)old,
+			(unsigned long long)cp->orig_pte);
+	return 0;
 }
 
 static int cb_page_index(struct clonebp_page *cp)
@@ -1392,7 +1400,10 @@ int clonebp_remove_all(struct mm_struct *mm)
 	mutex_lock(&g_cb_lock);
 	for (i = 0; i < CLONEBP_MAX_POINTS; ++i) {
 		if (g_cb_points[i].page) {
-			cb_restore_pte(mm, g_cb_points[i].page);
+			int rr = cb_restore_pte(mm, g_cb_points[i].page);
+
+			pr_info("[clonebp] remove point %d mm=%px restore=%d\n",
+				i, mm, rr);
 			cb_page_release(g_cb_points[i].page);
 		}
 		memset(&g_cb_points[i], 0, sizeof(g_cb_points[i]));

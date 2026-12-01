@@ -259,21 +259,29 @@ static int ph_switch(struct mm_struct *mm, struct ph_page *pp, int to_shadow)
  * 恢复安装前的原始 PTE。ORIG 态带 UXN 只是"执行 -> IABT"的过渡态，
  * 卸载/回滚/暂停必须写回原 PTE，否则目标页永久不可执行。
  */
-static void ph_restore_pte(struct mm_struct *mm, struct ph_page *pp)
+static int ph_restore_pte(struct mm_struct *mm, struct ph_page *pp)
 {
 	pte_t *ptep;
 	unsigned long flags;
+	pteval_t old;
 
 	if (!mm || !pp || !pp->inited || !pp->orig_pte)
-		return;
+		return -EINVAL;
 	ptep = ph_pte_get(mm, pp->va_page);
 	if (!ptep)
-		return;
+		return -EFAULT;
+	old = pte_val(READ_ONCE(*ptep));
 	local_irq_save(flags);
 	WRITE_ONCE(*ptep, __pte(pp->orig_pte));
 	local_irq_restore(flags);
 	atomic_set(&pp->state, PH_STATE_ORIG);
 	ph_flush_page_local(mm, pp->va_page);
+	if (printk_ratelimit())
+		pr_info("[pagehook] restore va=%llx cur=%llx -> orig=%llx\n",
+			(unsigned long long)pp->va_page,
+			(unsigned long long)old,
+			(unsigned long long)pp->orig_pte);
+	return 0;
 }
 
 static int ph_try_bailout(struct ph_page *pp)
@@ -917,7 +925,12 @@ int pagehook_remove(struct mm_struct *mm, u64 addr)
 		return -ENOENT;
 	}
 
-	ph_restore_pte(mm, pp);
+	{
+		int rr = ph_restore_pte(mm, pp);
+
+		pr_info("[pagehook] remove va=%llx mm=%px restore=%d\n",
+			(unsigned long long)pp->va_page, mm, rr);
+	}
 	if (pp->shadow_page)
 		put_page(pp->shadow_page);
 	if (pp->orig_page)
