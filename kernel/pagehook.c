@@ -286,7 +286,10 @@ static int ph_restore_pte(struct mm_struct *mm, struct ph_page *pp)
 	WRITE_ONCE(*ptep, __pte(pp->orig_pte));
 	local_irq_restore(flags);
 	atomic_set(&pp->state, PH_STATE_ORIG);
+	/* 同 clonebp: per-VA 刷 + 本 CPU 全刷, 避免 TLB 里残留影子映射 */
 	ph_flush_page_local(mm, pp->va_page);
+	if (mm == current->mm)
+		local_flush_tlb_all();
 	after = pte_val(READ_ONCE(*ptep));
 	snprintf(g_wind_diag_ph, sizeof(g_wind_diag_ph),
 		 "rr=0 va=%llx cur=%llx orig=%llx after=%llx match=%d",

@@ -453,7 +453,16 @@ static int cb_restore_pte(struct mm_struct *mm, struct clonebp_page *cp)
 	WRITE_ONCE(*ptep, __pte(cp->orig_pte));
 	local_irq_restore(flags);
 	atomic_set(&cp->state, CLONEBP_STATE_ORIG);
+	/*
+	 * 进程上下文的卸载路径: 先按 VA 刷, 再对整个 TLB 来一次。
+	 * 单靠 mm_cpumask 判断的 per-VA 刷在"mm 不是 current->mm"或
+	 * mm_cpumask 没及时更新时会漏刷, 表现为: 页表已经改回原页,
+	 * 但用户态仍从 TLB 命中读到影子页(BRK), 一执行就 SIGTRAP。
+	 * 卸载是低频操作, 全刷的代价可以接受。
+	 */
 	flush_tlb_page_range_local(mm, cp->user_va);
+	if (mm == current->mm)
+		local_flush_tlb_all();
 	after = pte_val(READ_ONCE(*ptep));
 	snprintf(g_wind_diag_cb, sizeof(g_wind_diag_cb),
 		 "rr=0 va=%llx cur=%llx orig=%llx after=%llx match=%d",
