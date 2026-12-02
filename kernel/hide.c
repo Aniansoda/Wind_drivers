@@ -212,9 +212,20 @@ static struct kretprobe hide_gd_krp = {
 static int hide_gd_entry(struct kretprobe_instance *ri, struct pt_regs *regs)
 {
 	struct hide_gd_args *a = (void *)ri->data;
+	struct pt_regs *uregs;
 
-	a->buf = (void __user *)regs->regs[1];
-	a->count = (unsigned int)regs->regs[2];
+	/*
+	 * arm64 带 CONFIG_ARCH_HAS_SYSCALL_WRAPPER: 系统调用表里存的是
+	 * __arm64_sys_getdents64(const struct pt_regs *)，只有一个参数。
+	 * 所以 x0 是"用户态 pt_regs 指针"，真正的 fd/dirent/count 在
+	 * 它指向的 regs->regs[0..2] 里。直接读 kprobe 的 regs->regs[1]
+	 * 拿到的是垃圾，之前 calls=0 就是这个原因。
+	 */
+	uregs = (struct pt_regs *)regs->regs[0];
+	if (!uregs)
+		return 0;
+	a->buf = (void __user *)uregs->regs[1];
+	a->count = (unsigned int)uregs->regs[2];
 	return 0;
 }
 
