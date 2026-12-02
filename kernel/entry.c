@@ -745,7 +745,7 @@ static int __init driver_entry(void)
 	int ret;
 
 	printk("[+] wind driver_entry");
-	printk(KERN_INFO "wind: build by 川上富江Tomie | rev=p0fix-restore | transport=%d hook_level=%d install_hook=%d\n",
+	printk(KERN_INFO "wind: build by 川上富江Tomie | rev=p0fix-hide2 | transport=%d hook_level=%d install_hook=%d\n",
 	       transport, hook_level, (int)install_hook);
 	/* 编译期结构体偏移打点。
 	 * 厂商内核的 config 会改 struct task_struct / struct inode 的布局,
