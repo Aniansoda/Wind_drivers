@@ -321,6 +321,7 @@ static int hide_gd_install(void)
 
 	if (hide_gd_krp.kp.addr)
 		return 0;
+	hide_gd_krp.kp.symbol_name = "__arm64_sys_getdents64";
 	hide_gd_krp.entry_handler = hide_gd_entry;
 	hide_gd_krp.handler = hide_gd_ret;
 	ret = register_kretprobe(&hide_gd_krp);
@@ -388,7 +389,10 @@ int unhide_all(void)
 {
 	if (hide_gd_krp.kp.addr) {
 		unregister_kretprobe(&hide_gd_krp);
-		memset(&hide_gd_krp.kp, 0, sizeof(hide_gd_krp.kp));
+		/* 只清 addr, 保留 symbol_name: 否则下次 register_kretprobe
+		 * 会因为 symbol_name==NULL && addr==NULL 直接返回 -EINVAL
+		 * (UNHIDE_ALL 之后再 hide_* 就全失败)。 */
+		hide_gd_krp.kp.addr = NULL;
 	}
 	while (kp_filldir_n > 0)
 		unregister_kprobe(&kp_filldir[--kp_filldir_n]);
