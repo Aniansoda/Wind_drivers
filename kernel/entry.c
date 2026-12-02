@@ -1,8 +1,6 @@
 #include <linux/module.h>
 #include <linux/kernel.h>
 #include <linux/fs.h>
-#include <linux/cdev.h>
-#include <linux/miscdevice.h>
 #include <linux/namei.h>
 #include <linux/fcntl.h>
 #include <linux/set_memory.h>
@@ -35,53 +33,15 @@ bool g_wind_unloading;
 /*
  * entry.c — 通讯通道与 ioctl 分发 (作者: 川上富江Tomie)
  *
- * 三条通道, 由 module param transport 选择, 默认 3:
- *   3 netlink  —— 内核私有 AF_NETLINK 协议号 (nlcomm.c)。不建节点、不碰
- *                inode/fops/页表、不装 kprobe hook。默认走这条。
- *   2 misc     —— 私有字符设备, 需用户自己 mknod; /dev 下不留节点。
- *   1 i_fop    —— 把 /dev/null inode->i_fop 指向模块内一份 file_operations
- *                副本 (.open 置空阻断 chrdev_open)。该核实测装完约 10 秒
- *                卡死重启, 已降级为诊断用途, 由 hook_level 细分。
- *
- * 为什么不再改 rodata: null_fops 在 .rodata, 该核 rodata 是 2MB block 映射,
- *   改描述符 AP[2] 会让整块 2MB 短暂可写, 真机实测直接卡死重启。
+ * 通讯通道: 内核私有 AF_NETLINK 协议号 (nlcomm.c)。
+ *   不建节点、不碰 inode/fops/页表、不装 kprobe hook。
  *
  * 会话: 全局单例 g_sess。外挂驱动单用户态进程使用, 不额外加锁。
  */
 
-#define HOOK_PATH "/dev/null"
-
-static struct file_operations *g_null_fops;
-static long (*g_null_ioctl)(struct file *, unsigned int, unsigned long);
-static int  (*g_null_mmap)(struct file *, struct vm_area_struct *);
-
 static struct driver_session *g_sess; /* 全局单例会话 */
 
-/* insmod wind.ko install_hook=0 → 只解析符号, 不动 rodata, 不装 fops hook。
- * 用于设备上排障: 确认 insmod 本身是否安全。 */
-static bool install_hook = true;
-module_param(install_hook, bool, 0644);
-MODULE_PARM_DESC(install_hook, "install /dev/null fops hook at load time");
-
-/* 回退到 /dev/null i_fop 通道的总闸, 默认关。
- * 这是唯一"按编译期结构体偏移写内核对象指针"的通道: 厂商 config 与 GKI 不一致
- * (CONFIG_IMA / CONFIG_SECURITY_* 会改 struct inode 布局) 时, 按 GKI 偏移写
- * i_fop 是写到别的字段上, 下一次 open /dev/null 直接 panic 重启。 */
-static bool allow_fops_hook = false;
-module_param(allow_fops_hook, bool, 0644);
-MODULE_PARM_DESC(allow_fops_hook,
-	"1=允许在 netlink/misc 都失败时回退到改 /dev/null inode->i_fop; 默认 0");
-
-/* 二分定位用: 0=不装, 1=只把 inode->i_fop 指向副本 (handler 保持真 null_fops),
- * 2=额外覆盖 unlocked_ioctl/mmap (完整通道), 3=保留原 .open (纯诊断, 通道不生效)。 */
-static int hook_level = 2;
-module_param(hook_level, int, 0644);
-MODULE_PARM_DESC(hook_level, "0=off 1=fops redirect only 2=redirect+ioctl/mmap 3=keep orig .open");
-
-/* 通讯通道:
- *   3 = 内核 netlink 私有协议 (默认, 无节点, 无 hook)
- *   2 = 私有 misc 字符设备 (需 mknod)
- *   1 = 重定向 /dev/null 的 inode->i_fop (有卡死重启记录) */
+/* 通讯通道: 只保留 netlink 私有协议。transport=0 仅做符号解析(诊断档)。 */
 /* 最近一次卸载时 PTE 还原的诊断信息, 通过
  * /sys/module/wind/parameters/diag 读出来 (0444, 不需要 dmesg 权限)。 */
 char g_wind_diag_cb[192] = "-";
@@ -108,15 +68,9 @@ static const struct kernel_param_ops wind_diag_ops = {
 module_param_cb(diag, &wind_diag_ops, NULL, 0444);
 MODULE_PARM_DESC(diag, "最近一次 remove 的 PTE 还原诊断");
 
-static int transport = 3;
+static int transport = 1;
 module_param(transport, int, 0644);
-MODULE_PARM_DESC(transport, "3=netlink 2=misc chardev 1=/dev/null i_fop");
-
-/* 判断 ioctl cmd 是否属于独家操作码 (高 16 位 == 0x574E) */
-static inline bool is_wind_cmd(unsigned int cmd)
-{
-	return (cmd & 0xFFFF0000u) == (WIND_OP_BASE & 0xFFFF0000u);
-}
+MODULE_PARM_DESC(transport, "1=netlink(默认) 0=off(仅符号解析, 不建通道)");
 
 /* ---- 说明: null_fops 在 .rodata, 该核是 2MB block 映射, 改描述符 AP[2]
  * 会让整块短暂可写并实测触发卡死重启, 因此装载路径完全不碰 rodata。
@@ -158,7 +112,7 @@ out:
 	return ret;
 }
 
-/* netlink 通道与 ioctl 通道共用同一套分发逻辑 */
+/* netlink 通道唯一入口: 直接转 dispatch_ioctl */
 long wind_dispatch_ioctl(unsigned int cmd, unsigned long arg);
 
 static long dispatch_ioctl(unsigned int cmd, unsigned long arg)
@@ -545,199 +499,10 @@ static long dispatch_ioctl(unsigned int cmd, unsigned long arg)
 	}
 }
 
-/* netlink 通道入口: 协议号校验由 nlcomm.c 完成, 这里只做转发 */
+/* netlink 通道唯一入口 */
 long wind_dispatch_ioctl(unsigned int cmd, unsigned long arg)
 {
 	return dispatch_ioctl(cmd, arg);
-}
-
-/* hook 后的 ioctl: 独家 opcode 走 dispatch, 其余走 null 原行为 */
-static long hooked_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
-{
-	if (!is_wind_cmd(cmd)) {
-		if (g_null_ioctl)
-			return g_null_ioctl(file, cmd, arg);
-		return -ENOTTY;
-	}
-	return dispatch_ioctl(cmd, arg);
-}
-
-static int hooked_mmap(struct file *file, struct vm_area_struct *vma)
-{
-	uintptr_t target_va;
-
-	(void)file;
-	if (!g_sess || !g_sess->bound)
-		return -ESRCH;
-
-	target_va = (uintptr_t)(vma->vm_pgoff << PAGE_SHIFT);
-	return mmap_process_memory(g_sess, vma, target_va, vma->vm_end - vma->vm_start);
-}
-
-/* ---- transport=2: 私有 misc 字符设备, 不碰 /dev/null 也不碰 rodata ---- */
-static const struct file_operations g_wind_dev_fops = {
-	.owner = THIS_MODULE,
-	.unlocked_ioctl = hooked_ioctl,
-	.mmap = hooked_mmap,
-};
-
-static struct miscdevice g_wind_misc = {
-	.minor = MISC_DYNAMIC_MINOR,
-	.name = "windc",
-	.fops = &g_wind_dev_fops,
-	.mode = 0600,
-};
-
-static int wind_misc_install(void)
-{
-	int ret = wind_misc_register(&g_wind_misc);
-
-	if (ret) {
-		printk(KERN_ERR "wind: misc_register 失败 %d\n", ret);
-		return ret;
-	}
-	printk(KERN_INFO "wind: misc 设备已注册 name=%s minor=%u, 用户态 mknod PATH c 10 %u\n",
-	       g_wind_misc.name, g_wind_misc.minor, g_wind_misc.minor);
-	return 0;
-}
-
-static void wind_misc_remove(void)
-{
-	if (!g_wind_misc.this_device)
-		return;
-	wind_misc_deregister(&g_wind_misc);
-	printk(KERN_INFO "wind: misc 设备已注销\n");
-}
-
-/* ------------------------------------------------------------------
- * 通讯通道: 改 /dev/null 的 inode->i_fop 指向本模块内的 fops 副本。
- *
- * 为什么不改 null_fops 本身: null_fops 在 .rodata, 该核 rodata 是 2MB
- * block 映射, 改 block 描述符 AP[2] 会让整块 2MB 短暂可写, 实测触发
- * 卡死重启。inode 与 struct cdev 都是 kmalloc 对象, 字段本就可写。
- *
- * 字符设备 inode->i_fop 本来是 def_chr_fops (只有 .open = chrdev_open),
- * open 时 chrdev_open 用 inode->i_cdev->ops (= memory_fops) 的 .open
- * 调 memory_open, 再 replace_fops 换成真正的 null_fops。
- * 所以副本必须:
- *   1. 内容取 filp_open 之后的 f->f_op (此时已是真 null_fops 的 read/write/llseek)
- *   2. .open 置 NULL → chrdev_open 不被调用, 不会被换回真 null_fops
- *   3. 只覆盖 unlocked_ioctl / mmap
- * 全程只写 inode->i_fop 一个指针与本模块 .data, 不碰页表、不碰 rodata。
- * ------------------------------------------------------------------ */
-static struct file_operations g_wind_fops;
-static const struct file_operations *g_inode_fop_orig; /* 原 inode->i_fop, 卸载恢复 */
-static struct inode *g_null_inode;
-
-static void hook_remove(void);
-
-static int hook_install(void)
-{
-	const struct file_operations *real_fops;
-	struct inode *inode;
-	struct file *f;
-	int ret = 0;
-
-	f = wind_filp_open(HOOK_PATH, O_RDONLY, 0);
-	if (IS_ERR(f)) {
-		ret = PTR_ERR(f);
-		printk(KERN_ERR "wind: filp_open %s failed %d\n", HOOK_PATH, ret);
-		return ret;
-	}
-
-	inode = f->f_inode;
-	/* 打开过的 /dev/null: f_op 已经过 memory_open 换成真正的 null_fops */
-	real_fops = f->f_op;
-	if (!inode || !real_fops) {
-		printk(KERN_ERR "wind: 取不到 %s 的 fops/inode\n", HOOK_PATH);
-		filp_close(f, NULL);
-		return 0;
-	}
-
-	g_null_fops = (struct file_operations *)real_fops;
-	g_null_ioctl = real_fops->unlocked_ioctl;
-	g_null_mmap  = real_fops->mmap;
-
-	memcpy(&g_wind_fops, real_fops, sizeof(g_wind_fops));
-	/* hook_level 3 = 纯诊断档: 保留原 .open, 让 chrdev_open 照常跑
-	 * (fops 会被换回真 null_fops, 通道不生效), 只留 inode 指向我们的副本。
-	 * 用来判断 '卡死重启' 是 .open 被跳过造成的, 还是重定向本身造成的。 */
-	if (hook_level != 3)
-		g_wind_fops.open = NULL; /* 阻断 chrdev_open, 保住本 fops */
-	if (hook_level >= 2) {
-		g_wind_fops.unlocked_ioctl = hooked_ioctl;
-		g_wind_fops.mmap = hooked_mmap;
-	} else if (hook_level == 1) {
-		printk(KERN_INFO "wind: hook_level=1, 只重定向 fops, 不覆盖 ioctl/mmap\n");
-	} else if (hook_level == 3) {
-		printk(KERN_INFO "wind: hook_level=3, 保留原 .open, 通道不生效(仅诊断)\n");
-	}
-	/* owner 必须为 NULL: 置 THIS_MODULE 的话, 系统里任何 exec 到 /dev/null
-	 * 的进程都会持一个模块引用, rmmod 永远 EBUSY。
-	 * 代价: 卸载后, 已存在的 /dev/null fd 若再发 ioctl 会跳进已释放内存。
-	 * read/write 指向内核真函数, 不受影响; 实际只有本 loader 会发 ioctl,
-	 * 卸载即退出, 不触发。 */
-	g_wind_fops.owner = NULL;
-
-	g_inode_fop_orig = inode->i_fop;
-	g_null_inode = inode;
-
-	/* 单指针赋值, arm64 8 字节对齐写原子 */
-	WRITE_ONCE(inode->i_fop, &g_wind_fops);
-
-	printk(KERN_INFO "wind: i_fop hooked inode=%px orig=%px real=%px new=%px\n",
-	       inode, g_inode_fop_orig, real_fops, &g_wind_fops);
-
-	filp_close(f, NULL);
-
-	if (hook_level == 3) {
-		printk(KERN_INFO "wind: hook_level=3 诊断档, 跳过自检 (通道本就不生效)\n");
-		return 0;
-	}
-
-	/* 自检: 重新打开 /dev/null, 必须落到我们的 fops 上; 否则立刻回滚,
-	 * 绝不把错误状态留在系统里 (这是上一轮留下野 f_op 的教训)。 */
-	f = wind_filp_open(HOOK_PATH, O_RDONLY, 0);
-	if (IS_ERR(f)) {
-		printk(KERN_ERR "wind: 自检 filp_open 失败 %ld, 回滚\n", PTR_ERR(f));
-		hook_remove();
-		return 0;
-	}
-	if (f->f_op != &g_wind_fops) {
-		printk(KERN_ERR "wind: 自检未命中 (f_op=%px), 回滚\n",
-		       (void *)f->f_op);
-		filp_close(f, NULL);
-		hook_remove();
-		return 0;
-	}
-	filp_close(f, NULL);
-	printk(KERN_INFO "wind: 自检通过, /dev/null 已指向 wind fops\n");
-	return 0;
-}
-
-static void hook_remove(void)
-{
-	struct file *f;
-
-	if (!g_null_fops || !g_inode_fop_orig)
-		return;
-
-	/* 重新打开取当前 inode, 不依赖保存的 inode 指针 (可能被回收) */
-	f = wind_filp_open(HOOK_PATH, O_RDONLY, 0);
-	if (IS_ERR(f)) {
-		printk(KERN_ERR "wind: 恢复失败 filp_open %ld —— 卸载前必须重启\n",
-		       PTR_ERR(f));
-		return; /* 保留 g_inode_fop_orig, 不置空, 让下次卸载再试 */
-	}
-
-	if (f->f_inode)
-		WRITE_ONCE(f->f_inode->i_fop, g_inode_fop_orig);
-	filp_close(f, NULL);
-
-	printk(KERN_INFO "wind: i_fop restored\n");
-	g_null_inode = NULL;
-	g_inode_fop_orig = NULL;
-	g_null_fops = NULL;
 }
 
 static int __init driver_entry(void)
@@ -745,8 +510,8 @@ static int __init driver_entry(void)
 	int ret;
 
 	printk("[+] wind driver_entry");
-	printk(KERN_INFO "wind: build by 川上富江Tomie | rev=p0fix-hide2 | transport=%d hook_level=%d install_hook=%d\n",
-	       transport, hook_level, (int)install_hook);
+	printk(KERN_INFO "wind: build by 川上富江Tomie | rev=p0fix-netlink-only | transport=%d\n",
+	       transport);
 	/* 编译期结构体偏移打点。
 	 * 厂商内核的 config 会改 struct task_struct / struct inode 的布局,
 	 * 而本模块里 task->mm、current->mm->task_size、inode->i_fop 都是按
@@ -783,52 +548,19 @@ static int __init driver_entry(void)
 	wrpbp_module_init();
 	printk("[+] wind: -wrpbp\n");
 
-	/* 通道建立只由 transport 决定, 与 install_hook / hook_level 无关。
-	 * 以前这里把 install_hook=0 也当成"什么都不建", 结果用户按建议关 hook 做对照,
-	 * 连 netlink 通道一起没了, 用户态永远连不上。 */
 	if (transport == 0) {
 		printk(KERN_INFO "wind: transport=0, 只做符号解析, 不建通道\n");
 		if (ace_init() != 0)
 			pr_warn("[wind] ace init failed\n");
 		return 0;
 	}
-	if (!install_hook || hook_level <= 0)
-		printk(KERN_INFO "wind: install_hook=%d hook_level=%d → 只跳过 hook, 通道照建\n",
-		       (int)install_hook, hook_level);
 
-	if (transport == 3) {
-		ret = wind_nl_install();
-		if (!ret)
-			return 0;
-		printk(KERN_WARNING "wind: netlink 通道失败 %d, 回退 transport=2 (misc)\n", ret);
-		transport = 2;
+	ret = wind_nl_install();
+	if (ret) {
+		printk(KERN_ERR "wind: netlink 通道失败 %d\n", ret);
+		wind_sym_exit();
+		return ret;
 	}
-
-	if (transport == 2) {
-		ret = wind_misc_install();
-		if (!ret)
-			return 0;
-		if (!allow_fops_hook) {
-			/* 不默认回退到 fops hook: 那是唯一会按编译期结构体偏移
-			 * 写内核对象指针的通道, 厂商 config 一改偏移就写飞。 */
-			printk(KERN_WARNING "wind: misc 通道失败 %d, 且 allow_fops_hook=0, "
-			       "不回退 transport=1 (模块已加载但无通道)\n", ret);
-			return 0;
-		}
-		printk(KERN_WARNING "wind: misc 通道失败 %d, 回退 transport=1 (/dev/null)\n", ret);
-		transport = 1;
-	}
-
-	if (transport == 1) {
-		ret = hook_install();
-		if (ret) {
-			wind_sym_exit();
-			return ret;
-		}
-		if (!g_null_fops)
-			printk(KERN_WARNING "wind: 已加载但通讯通道未建立, 见上方报错\n");
-	}
-
 	return 0;
 }
 
@@ -870,10 +602,6 @@ static void __exit driver_unload(void)
 	printk("[+] wind: -nl\n");
 	wind_map_cache_purge();
 	printk("[+] wind: -maps\n");
-	wind_misc_remove();
-	printk("[+] wind: -misc\n");
-	hook_remove();
-	printk("[+] wind: -hook\n");
 	if (g_sess) {
 		session_destroy(g_sess);
 		g_sess = NULL;
