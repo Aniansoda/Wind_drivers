@@ -156,8 +156,12 @@ static int sm_remap_in(struct mm_struct *mm, unsigned long va,
 	unsigned int i;
 	int ret = 0;
 
-	if (mmap_write_lock_killable(mm))
-		return -EINTR;
+	/* Android GKI 的导出符号表(KMI 白名单)里没有 down_write_killable,
+	 * 用 mmap_write_lock_killable 会在 insmod 时报
+	 *   Unknown symbol down_write_killable (err -2)
+	 * 这里临界区很短(就几页 PTE 重写), 直接用可阻塞的 down_write 即可,
+	 * 不必 killable。 */
+	mmap_write_lock(mm);
 
 	vma = wind_find_vma(mm, va);
 	if (!vma || vma->vm_start > va || vma->vm_end < va + nr * PAGE_SIZE) {
