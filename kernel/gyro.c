@@ -485,8 +485,10 @@ static void gyro_try_switch(void)
 		/* 占不到观察点寄存器就继续用执行断点, 至少还有一条路 */
 		printk(KERN_WARNING "gyro: 转 WRP 失败(%d), 继续用执行断点\n", ret);
 		gyro_wrp_pending = 0;
+		put_task_struct(task);
 		return;
 	}
+	put_task_struct(task);
 
 	gyro_wrp_count = 1;
 	gyro_wrp_ready = true;
@@ -594,7 +596,14 @@ static void gyro_breakpoint_handler(struct perf_event *bp,
 	}
 }
 
-/* 取目标进程 task (不持引用, 与 install 时一致) */
+/*
+ * 取目标进程 task, 返回时持有一个 task_struct 引用, 调用方用完必须
+ * put_task_struct()。
+ *
+ * 旧实现直接 pid_task() 且不持引用就返回: pid_task 必须在 RCU 读锁内调用,
+ * 否则并发 exit 时拿到的 task_struct 可能已经被释放 (use-after-free),
+ * 后续读 task->mm / task->comm 就是野指针 —— 表现为偶发 OOPS。
+ */
 static struct task_struct *gyro_get_task(void)
 {
 	struct pid *pid_struct;
@@ -607,7 +616,12 @@ static struct task_struct *gyro_get_task(void)
 	if (!pid_struct)
 		return NULL;
 
+	rcu_read_lock();
 	task = pid_task(pid_struct, PIDTYPE_PID);
+	if (task)
+		get_task_struct(task);
+	rcu_read_unlock();
+
 	put_pid(pid_struct);
 	return task;
 }
@@ -859,6 +873,8 @@ void gyro_set_velocity(u32 rx, u32 ry, u32 rz)
 		if (!gyro_bp && !gyro_single_bp)
 			gyro_bind(task);
 	}
+
+	put_task_struct(task);
 }
 
 void gyro_set_enabled(bool enabled)
@@ -897,12 +913,15 @@ int gyro_resume(void)
 	if (!gyro_bp && !gyro_single_bp && !gyro_wrp_ready)
 	{
 		ret = gyro_bind(task);
-		if (ret)
+		if (ret) {
+			put_task_struct(task);
 			return ret;
+		}
 	}
 	if (gyro_wrp_ready)
 		gyro_wrp_last_seen = jiffies;
 
+	put_task_struct(task);
 	gyro_set_enabled(true);
 	printk(KERN_INFO "gyro: resumed (pid=%d addr=0x%lx)\n", gyro_pid, gyro_addr);
 	return 0;

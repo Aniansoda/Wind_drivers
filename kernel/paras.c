@@ -33,6 +33,7 @@
 #include <linux/uio.h>
 #include <linux/sched.h>
 #include <linux/percpu.h>
+#include <linux/preempt.h>
 #include <linux/version.h>
 #include <linux/syscalls.h>
 
@@ -147,6 +148,7 @@ struct paras_cpu {
 	u64 hits;
 	u64 reqs;
 	u64 bad;
+	u64 noctx;	/* 因上下文不可睡眠而跳过的次数 */
 };
 /*
  * 不用模块 per-cpu: 模块的 .data..percpu 段要在装载时单独分配, Android GKI
@@ -188,6 +190,18 @@ static noinline int paras_try(void __user *buf, unsigned long len)
 	/* 递归保护: dispatch 里会再次走 syscall, 直接放行 */
 	if (c->depth)
 		return 0;
+
+	/*
+	 * dispatch 内部会 mutex_lock / kmalloc(GFP_KERNEL), 必须有可睡眠上下文。
+	 * kretprobe handler 继承被探测函数的上下文: __arm64_sys_* 是普通系统
+	 * 调用, preemptible 为真; 但若哪天挂到 softirq/中断里的函数, 在这里
+	 * 睡下去就是 "BUG: sleeping function called from invalid context"。
+	 * 宁可跳过本次请求, 也不要把内核搞崩。
+	 */
+	if (!preemptible()) {
+		c->noctx++;
+		return 0;
+	}
 
 	if (copy_from_user(&h, buf, sizeof(h)))
 		return 0;
@@ -240,7 +254,7 @@ static int paras_rdv_entry(struct kretprobe_instance *ri, struct pt_regs *regs)
 	u64 *save = (u64 *)ri->data;
 
 	if (!ur)
-		return 0;	/* 跳过本次返回 */
+		return 0;
 	/* x1 = local_iov, x2 = liovcnt */
 	save[0] = ur->regs[1];
 	save[1] = ur->regs[2];
