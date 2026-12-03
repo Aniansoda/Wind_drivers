@@ -406,15 +406,65 @@ static struct kretprobe paras_recvfrom_krp = {
 	.maxactive = 32,
 };
 
+/* ---------------- uring: io_uring_enter 寄生 ---------------- */
+/*
+ * 借用 io_uring_enter() 的扩展参数缓冲 (argp/argsz) 做载荷载体:
+ * 用户把 paras_hdr 放进 argp, 调一次 io_uring_enter 即可。内核不关心这次
+ * enter 是否成功 —— 我们在返回处读 argp, 魔数不匹配就当普通调用放行。
+ *
+ * 隐蔽性: 没有任何独立 socket/协议号/设备节点; 只在 io_uring 的既有
+ * 调用里夹带。延迟 ~100ns 级, 不产生额外 syscall。
+ *
+ * 前提: 内核必须开着 CONFIG_IO_URING (Android GKI 默认经常关闭, 或由
+ * kernel.io_uring_disabled 运行时禁用)。没开时 kprobe 挂不上, 下面会
+ * 明确报 -ENOENT, 刷入器据此回退到 netlink。
+ */
+static int paras_uring_entry(struct kretprobe_instance *ri, struct pt_regs *regs)
+{
+	struct pt_regs *ur = paras_uregs(regs);
+	u64 *save = (u64 *)ri->data;
+
+	if (!ur)
+		return 0;
+	/* io_uring_enter(fd, to_submit, min_complete, flags, argp, argsz)
+	 * arm64 wrapper 的 x4 = argp, x5 = argsz */
+	save[0] = ur->regs[4];
+	save[1] = ur->regs[5];
+	return 0;
+}
+
+static int paras_uring_ret(struct kretprobe_instance *ri, struct pt_regs *regs)
+{
+	u64 *save = (u64 *)ri->data;
+
+	(void)regs_return_value(regs);   /* 不关心 enter 是否成功 */
+	if (!save[0] || save[1] < PARAS_HDR_LEN)
+		return 0;
+	(void)paras_try((void __user *)save[0], (unsigned long)save[1]);
+	return 0;
+}
+
+static struct kretprobe paras_uring_krp = {
+	.kp.symbol_name = "__arm64_sys_io_uring_enter",
+	.entry_handler = paras_uring_entry,
+	.handler = paras_uring_ret,
+	.data_size = 2 * sizeof(u64),
+	.maxactive = 32,
+};
+
 /* ---------------- 挂载/卸载 ---------------- */
-static int paras_reg[4];
+#define PARAS_REG_MAX 5
+static int paras_reg[PARAS_REG_MAX];
 
 static void paras_try_reg(int idx, struct kretprobe *krp, const char *what)
 {
 	int r = register_kretprobe(krp);
 
 	if (r) {
-		pr_info("[wind-paras] %s 挂不上 %d\n", what, r);
+		if (r == -ENOENT || r == -EINVAL)
+			pr_info("[wind-paras] %s 挂不上 %d (符号不存在, 可能 CONFIG 未开)\n", what, r);
+		else
+			pr_info("[wind-paras] %s 挂不上 %d\n", what, r);
 		krp->kp.addr = NULL;
 		return;
 	}
@@ -426,7 +476,7 @@ static int paras_nreg(void)
 {
 	int i, n = 0;
 
-	for (i = 0; i < 4; i++)
+	for (i = 0; i < PARAS_REG_MAX; i++)
 		n += paras_reg[i] ? 1 : 0;
 	return n;
 }
@@ -449,6 +499,18 @@ int paras_init(const char *host)
 		strscpy(g_paras_host, "netd", sizeof(g_paras_host));
 		paras_try_reg(2, &paras_sendto_krp, "sendto");
 		paras_try_reg(3, &paras_recvfrom_krp, "recvfrom");
+	} else if (!strncmp(host, "uring", 5)) {
+		g_paras_host_id = 4;
+		strscpy(g_paras_host, "uring", sizeof(g_paras_host));
+		paras_try_reg(4, &paras_uring_krp, "io_uring_enter");
+	} else if (!strncmp(host, "all", 3)) {
+		g_paras_host_id = 5;
+		strscpy(g_paras_host, "all", sizeof(g_paras_host));
+		paras_try_reg(0, &paras_rdv_krp, "process_vm_readv");
+		paras_try_reg(1, &paras_wrv_krp, "process_vm_writev");
+		paras_try_reg(2, &paras_sendto_krp, "sendto");
+		paras_try_reg(3, &paras_recvfrom_krp, "recvfrom");
+		paras_try_reg(4, &paras_uring_krp, "io_uring_enter");
 	} else if (!strncmp(host, "both", 4)) {
 		g_paras_host_id = 3;
 		strscpy(g_paras_host, "both", sizeof(g_paras_host));
@@ -478,6 +540,7 @@ void paras_exit(void)
 	if (paras_reg[1]) { unregister_kretprobe(&paras_wrv_krp);    paras_wrv_krp.kp.addr = NULL;    paras_reg[1] = 0; }
 	if (paras_reg[2]) { unregister_kretprobe(&paras_sendto_krp); paras_sendto_krp.kp.addr = NULL; paras_reg[2] = 0; }
 	if (paras_reg[3]) { unregister_kretprobe(&paras_recvfrom_krp); paras_recvfrom_krp.kp.addr = NULL; paras_reg[3] = 0; }
+	if (paras_reg[4]) { unregister_kretprobe(&paras_uring_krp);   paras_uring_krp.kp.addr = NULL;   paras_reg[4] = 0; }
 	strscpy(g_paras_host, "off", sizeof(g_paras_host));
 	g_paras_host_id = 0;
 }

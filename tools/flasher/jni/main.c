@@ -164,11 +164,13 @@ static int ask_yn(const char *title, int def)
  * 2 zygote   —— 寄生 process_vm_readv/writev
  * 3 netd     —— 寄生 sendto/recvfrom
  */
-static const char *kParasArg[]  = { "off", "zygote", "netd" };
+static const char *kParasArg[]  = { "off", "zygote", "netd", "uring", "all" };
 static const char *kParasName[] = {
 	"netlink（默认，独立私有协议号）",
 	"zygote 寄生（process_vm_readv/writev）",
 	"netd 寄生（sendto/recvfrom）",
+	"io_uring 寄生（io_uring_enter argp）",
+	"all（全部寄生都挂）",
 };
 #define PARAS_CNT ((int)(sizeof(kParasArg) / sizeof(kParasArg[0])))
 

@@ -44,6 +44,7 @@ enum WIND_PARAS_MODE
 	WIND_PARAS_OFF    = 0,
 	WIND_PARAS_ZYGOTE = 1,
 	WIND_PARAS_NETD   = 2,
+	WIND_PARAS_URING  = 4,
 };
 
 typedef struct _WIND_PARAS_HDR
@@ -737,6 +738,8 @@ public:
 			return WIND_PARAS_ZYGOTE;
 		if (!strncmp(b, "netd", 4))
 			return WIND_PARAS_NETD;
+		if (!strncmp(b, "uring", 5) || !strncmp(b, "all", 3))
+			return WIND_PARAS_URING;
 		return WIND_PARAS_OFF;
 	}
 
@@ -799,6 +802,26 @@ public:
 		             (struct sockaddr *)&sa, sizeof(sa));
 		if (ret != (long)sizeof(h))
 			return -errno;
+		return (long)h.arg;
+	}
+
+	/* io_uring 寄生: 借用 io_uring_enter 的 argp 扩展缓冲做载荷。
+	 * 内核在返回处读 argp, 不关心 enter 是否成功。没有 io_uring fd 也能
+	 * 触发(fd 传 0, 返回 -EBADF, 但 kretprobe 已经拦到)。要更"像真的",
+	 * 可以先 io_uring_setup 拿个真 fd。 */
+	long xfer_paras_uring(unsigned int op, uintptr_t arg)
+	{
+		WIND_PARAS_HDR h;
+		long ret;
+
+		wind_paras_fill(h, ++paras_seq, op, (uint64_t)arg);
+		/* IORING_ENTER_EXT_ARG = 1U << 3: 让内核走 argp/argsz 读取路径 */
+		ret = syscall(__NR_io_uring_enter, 0, 0UL, 0UL,
+		              1UL << 3, &h, (size_t)sizeof(h));
+		if (ret == (long)sizeof(h))
+			return (long)h.arg;
+		/* enter 失败不代表通道失败: 内核 kretprobe 在返回处已经把结果
+		 * 回写进 h.arg 了。 */
 		return (long)h.arg;
 	}
 
