@@ -79,6 +79,7 @@ struct cfg {
 	int  oppo_backdoor;
 	int  force_load;
 	int  gyro;
+	int  paras;                 /* 0=off 1=zygote 2=netd 3=both */
 	char proc_name[64];
 };
 
@@ -113,6 +114,7 @@ static void cfg_defaults(struct cfg *c)
 	c->oppo_backdoor = 1;
 	c->force_load    = 1;
 	c->gyro          = 1;
+	c->paras         = 0;
 	strcpy(c->proc_name, "");
 }
 
@@ -171,6 +173,33 @@ static const char *kProcNames[] = {
 };
 #define PROC_NAME_CNT ((int)(sizeof(kProcNames) / sizeof(kProcNames[0])))
 
+/* 通讯方式: 与内核 module param paras= 一一对应 */
+static const char *kParasArg[]  = { "off", "zygote", "netd", "both" };
+static const char *kParasName[] = {
+	"netlink（默认，独立私有协议号）",
+	"zygote 寄生（process_vm_readv/writev）",
+	"netd 寄生（sendto/recvfrom）",
+	"both（两条寄生都挂）",
+};
+
+static void choose_comm(struct cfg *c)
+{
+	char line[32];
+	int i, v;
+
+	printf(TAG " " K_YEL "通讯方式" K_RST "\n");
+	for (i = 0; i < 4; i++)
+		printf(TAG "  %d  %s\n", i + 1, kParasName[i]);
+	printf(TAG " 请选择 [1-4] 默认:%d: ", c->paras + 1);
+	fflush(stdout);
+
+	if (read_line(line, sizeof(line)) < 0 || !line[0])
+		return;
+	v = atoi(line);
+	if (v >= 1 && v <= 4)
+		c->paras = v - 1;
+}
+
 static void choose_proc_name(struct cfg *c)
 {
 	char line[64];
@@ -228,6 +257,7 @@ static void load_cfg(struct cfg *c)
 		else if (!strcmp(line, "oppo_backdoor")) c->oppo_backdoor = atoi(v) != 0;
 		else if (!strcmp(line, "force_load"))    c->force_load    = atoi(v) != 0;
 		else if (!strcmp(line, "gyro"))          c->gyro          = atoi(v) != 0;
+		else if (!strcmp(line, "paras"))         c->paras         = atoi(v);
 		else if (!strcmp(line, "proc_name"))     snprintf(c->proc_name, sizeof(c->proc_name), "%s", v);
 	}
 	fclose(f);
@@ -247,6 +277,7 @@ static void save_cfg(const struct cfg *c)
 	fprintf(f, "oppo_backdoor=%d\n", c->oppo_backdoor);
 	fprintf(f, "force_load=%d\n",    c->force_load);
 	fprintf(f, "gyro=%d\n",          c->gyro);
+	fprintf(f, "paras=%d\n",         c->paras);
 	fprintf(f, "proc_name=%s\n",     c->proc_name);
 	fclose(f);
 	k_ok("配置已存 %s", CFG_PATH);
@@ -415,6 +446,9 @@ int main(int argc, char **argv)
 	c.hide_pid = ask01("pid 隐藏", 1);
 	c.hide_gpu = ask01("GPU 隐藏", 1);
 
+	/* 通讯方式 */
+	choose_comm(&c);
+
 	/* 进程名伪装 */
 	choose_proc_name(&c);
 
@@ -461,8 +495,8 @@ do_load:
 	/* 加载 */
 	{
 		char a_hd[32], a_hp[32], a_hg[32], a_ob[32], a_fl[32], a_gy[32];
-		char a_kp[320];
-		char *ins[10];
+		char a_ps[32], a_kp[320];
+		char *ins[11];
 		int rc;
 
 		snprintf(a_hd, sizeof(a_hd), "hide_driver=%d",   c.hide_driver);
@@ -471,6 +505,8 @@ do_load:
 		snprintf(a_ob, sizeof(a_ob), "oppo_backdoor=%d", c.oppo_backdoor);
 		snprintf(a_fl, sizeof(a_fl), "force_load=%d",    c.force_load);
 		snprintf(a_gy, sizeof(a_gy), "gyro=%d",          c.gyro);
+		snprintf(a_ps, sizeof(a_ps), "paras=%s",
+			 kParasArg[(c.paras >= 0 && c.paras <= 3) ? c.paras : 0]);
 		snprintf(a_kp, sizeof(a_kp), "ko_path=%s",       ko);
 
 		ins[0]  = "insmod";
@@ -481,10 +517,11 @@ do_load:
 		ins[5]  = a_ob;
 		ins[6]  = a_fl;
 		ins[7]  = a_gy;
-		ins[8]  = a_kp;
-		ins[9]  = NULL;
+		ins[8]  = a_ps;
+		ins[9]  = a_kp;
+		ins[10] = NULL;
 
-		k_dim("参数: %s %s %s %s %s %s", a_hd, a_hp, a_hg, a_ob, a_fl, a_gy);
+		k_dim("参数: %s %s %s %s %s %s %s", a_hd, a_hp, a_hg, a_ob, a_fl, a_gy, a_ps);
 		k_info("insmod 中 ...");
 		rc = run(ins);
 		if (rc != 0) {
