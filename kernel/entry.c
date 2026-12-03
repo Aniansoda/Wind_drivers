@@ -1,8 +1,6 @@
 #include <linux/module.h>
 #include <linux/kernel.h>
 #include <linux/fs.h>
-#include <linux/cdev.h>
-#include <linux/miscdevice.h>
 #include <linux/namei.h>
 #include <linux/fcntl.h>
 #include <linux/set_memory.h>
@@ -22,44 +20,89 @@
 #include "gyro.h"
 #include "sym.h"
 #include "nlcomm.h"
+#include "paras.h"
 #include "clonebp.h"
 #include "pagehook.h"
 #include "sharemem.h"
 #include "wrpbp.h"
 #include <linux/rcupdate.h>
 
+/* 卸载中标志: 所有 kprobe / perf 回调看到它立刻返回。
+ * 定义必须放在 include 之后: 前面用到 bool 会缺类型。 */
 bool g_wind_unloading;
 
-#define HOOK_PATH "/dev/null"
+/*
+ * entry.c — 通讯通道与 ioctl 分发 (作者: 川上富江Tomie)
+ *
+ * 通讯通道: 内核私有 AF_NETLINK 协议号 (nlcomm.c)。
+ *   不建节点、不碰 inode/fops/页表、不装 kprobe hook。
+ *
+ * 会话: 全局单例 g_sess。外挂驱动单用户态进程使用, 不额外加锁。
+ */
 
-static struct file_operations *g_null_fops;
-static long (*g_null_ioctl)(struct file *, unsigned int, unsigned long);
-static int  (*g_null_mmap)(struct file *, struct vm_area_struct *);
+static struct driver_session *g_sess; /* 全局单例会话 */
 
-static struct driver_session *g_sess;
+/* 通讯通道: 只保留 netlink 私有协议。transport=0 仅做符号解析(诊断档)。 */
+/* 最近一次卸载时 PTE 还原的诊断信息, 通过
+ * /sys/module/wind/parameters/diag 读出来 (0444, 不需要 dmesg 权限)。 */
+char g_wind_diag_cb[192] = "-";
+char g_wind_diag_ph[192] = "-";
+char g_wind_diag_sm[192] = "-";
 
-static bool install_hook = true;
-module_param(install_hook, bool, 0644);
-MODULE_PARM_DESC(install_hook, "install /dev/null fops hook at load time");
-
-static bool allow_fops_hook = false;
-module_param(allow_fops_hook, bool, 0644);
-MODULE_PARM_DESC(allow_fops_hook,
-	"1=允许在 netlink/misc 都失败时回退到改 /dev/null inode->i_fop; 默认 0");
-
-static int hook_level = 2;
-module_param(hook_level, int, 0644);
-MODULE_PARM_DESC(hook_level, "0=off 1=fops redirect only 2=redirect+ioctl/mmap 3=keep orig .open");
-
-static int transport = 3;
-module_param(transport, int, 0644);
-MODULE_PARM_DESC(transport, "3=netlink 2=misc chardev 1=/dev/null i_fop");
-
-static inline bool is_wind_cmd(unsigned int cmd)
+static int wind_diag_get(char *buf, const struct kernel_param *kp)
 {
-	return (cmd & 0xFFFF0000u) == (WIND_OP_BASE & 0xFFFF0000u);
+	(void)kp;
+	extern u64 g_wind_hide_hits;
+	extern void paras_stats(u64 *reqs, u64 *bad);
+	extern const char *paras_host_name(void);
+	extern int paras_host_id(void);
+	extern int paras_hooks(void);
+	u64 pr = 0, pb = 0;
+	extern u64 g_wind_hide_calls;
+	extern u64 g_wind_hide_entry;
+	extern int g_wind_hide_probes;
+	extern int wind_hide_mode_get(void);
+
+	paras_stats(&pr, &pb);
+
+	return sysfs_emit(buf, "clonebp: %s\npagehook: %s\nsharemem: %s\nhide: mode=%d probes=%d calls=%llu hits=%llu\nparas: host=%s(%d) reqs=%llu bad=%llu\n",
+			  g_wind_diag_cb, g_wind_diag_ph, g_wind_diag_sm,
+			  wind_hide_mode_get(), g_wind_hide_probes,
+			  g_wind_hide_entry, g_wind_hide_calls, g_wind_hide_hits,
+			  paras_host_name(), paras_host_id(), paras_hooks(), pr, pb);
 }
 
+static const struct kernel_param_ops wind_diag_ops = {
+	.get = wind_diag_get,
+};
+module_param_cb(diag, &wind_diag_ops, NULL, 0444);
+MODULE_PARM_DESC(diag, "最近一次 remove 的 PTE 还原诊断");
+
+static int transport = 1;
+module_param(transport, int, 0644);
+MODULE_PARM_DESC(transport, "1=netlink(默认) 0=off(仅符号解析, 不建通道)");
+
+/*
+ * 寄生通讯: 不注册独立 socket/协议号/设备节点, 在系统既有 syscall 上
+ * 识别魔数载荷。刷入器里的通讯方式选择映射到这里。
+ *   off    只走 netlink (默认)
+ *   zygote 寄生 process_vm_readv/writev
+ *   netd   寄生 sendto/recvfrom
+ *   both   两者都挂
+ */
+static char paras_host[16] = "off";
+module_param_string(paras, paras_host, sizeof(paras_host), 0644);
+MODULE_PARM_DESC(paras, "off|zygote|netd|both");
+
+/* ---- 说明: null_fops 在 .rodata, 该核是 2MB block 映射, 改描述符 AP[2]
+ * 会让整块短暂可写并实测触发卡死重启, 因此装载路径完全不碰 rodata。
+ * 通讯通道改为写 /dev/null 的 inode->i_fop (kmalloc 对象, 本就可写)。
+ */
+
+/*
+ * 批量请求: 用户态传 BATCH_REQUEST 头 + count 个 BATCH_ITEM。
+ * 先读头取 count, 再整体复制到内核缓冲后处理。
+ */
 static long handle_batch(struct driver_session *sess, unsigned long arg, bool is_write)
 {
 	BATCH_REQUEST head;
@@ -91,6 +134,7 @@ out:
 	return ret;
 }
 
+/* netlink 通道唯一入口: 直接转 dispatch_ioctl */
 long wind_dispatch_ioctl(unsigned int cmd, unsigned long arg);
 
 static long dispatch_ioctl(unsigned int cmd, unsigned long arg)
@@ -100,6 +144,9 @@ static long dispatch_ioctl(unsigned int cmd, unsigned long arg)
 	MODE_REQUEST mode_req;
 	char name[0x100] = {0};
 
+	/* 需要"已绑定目标会话"的操作。旧代码在未绑定时直接拿 g_sess->task 去取 mm,
+	 * 只要用户态先发一条 READ/MODULE_BASE 就是 NULL deref → 内核 panic。
+	 * 这里统一挡在 -ENOTCONN, 不再往下面走。 */
 	switch (cmd)
 	{
 	case OP_READ_MEM: case OP_WRITE_MEM:
@@ -118,8 +165,12 @@ static long dispatch_ioctl(unsigned int cmd, unsigned long arg)
 	case OP_BIND:
 	{
 		pid_t pid = (pid_t)arg;
+		/* 0/1 与负数都不是合法用户进程: 0 会撞到内核线程, 1 是 init。
+		 * 绑定失败就返回 -ESRCH, 绝不把一个没有 mm 的 task 缓存进会话。 */
 		if (pid <= 1)
 			return -EINVAL;
+		/* 打点: BIND 是用户态连接后第一条 op, 一旦它在驱动里炸,
+		 * pstore 里能看到这条就知道死在 session_bind 之前还是之后。 */
 		pr_info("wind: BIND pid=%d\n", pid);
 		if (!g_sess) {
 			g_sess = session_create();
@@ -128,10 +179,12 @@ static long dispatch_ioctl(unsigned int cmd, unsigned long arg)
 		}
 		session_bind(g_sess, pid);
 		if (!g_sess->bound) {
-			pr_warn("wind: BIND pid=%d 失败\n", pid);
+			pr_warn("wind: BIND pid=%d 失败(无 mm 或已退出)\n", pid);
 			return -ESRCH;
 		}
 		pr_info("wind: BIND pid=%d ok\n", pid);
+		/* 绑上之后按刷入器配置做反检测/隐藏。
+		 * pid 是用户态传进来的, 驱动不自己找游戏。 */
 		windcfg_bind_pid(pid);
 		return 0;
 	}
@@ -219,6 +272,7 @@ static long dispatch_ioctl(unsigned int cmd, unsigned long arg)
 	case OP_KGSL_HOOK:
 		return kgsl_hook_install();
 	case OP_GYRO_INSTALL:
+		/* 刷入器装了 gyro=0: 陀螺仪控制整体关闭, 用户态再调也不放行 */
 		if (!windcfg_gyro_on())
 			return -EOPNOTSUPP;
 		return gyro_install((pid_t)arg);
@@ -241,6 +295,7 @@ static long dispatch_ioctl(unsigned int cmd, unsigned long arg)
 	case OP_GYRO_RESUME:
 		return gyro_resume();
 
+	/* ---- 克隆页断点 (同 VA 双物理页, 不占 BRP/WRP) ---- */
 	case OP_CLONEBP_SET:
 		return clonebp_set_pid((uint32_t)0, (const void __user *)arg);
 	case OP_CLONEBP_REMOVE:
@@ -397,6 +452,7 @@ static long dispatch_ioctl(unsigned int cmd, unsigned long arg)
 		return 0;
 	}
 
+	/* ---- WRP 数据断点 (观察点 + 命中即写回 + 浮点寄存器) ---- */
 	case OP_WRPBP_SET:
 		return wrpbp_set_pid((uint32_t)0, (const void __user *)arg);
 	case OP_WRPBP_REMOVE:
@@ -465,175 +521,10 @@ static long dispatch_ioctl(unsigned int cmd, unsigned long arg)
 	}
 }
 
+/* netlink 通道唯一入口 */
 long wind_dispatch_ioctl(unsigned int cmd, unsigned long arg)
 {
 	return dispatch_ioctl(cmd, arg);
-}
-
-static long hooked_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
-{
-	if (!is_wind_cmd(cmd)) {
-		if (g_null_ioctl)
-			return g_null_ioctl(file, cmd, arg);
-		return -ENOTTY;
-	}
-	return dispatch_ioctl(cmd, arg);
-}
-
-static int hooked_mmap(struct file *file, struct vm_area_struct *vma)
-{
-	uintptr_t target_va;
-	u64 pgoff;
-
-	(void)file;
-	if (!vma || !vma->vm_file)
-		return -EINVAL;
-	if (!g_sess || !g_sess->bound)
-		return -ESRCH;
-
-	pgoff = (u64)vma->vm_pgoff << PAGE_SHIFT;
-	target_va = (uintptr_t)pgoff;
-	return mmap_process_memory(g_sess, vma, target_va, vma->vm_end - vma->vm_start);
-}
-
-static const struct file_operations g_wind_dev_fops = {
-	.owner = THIS_MODULE,
-	.unlocked_ioctl = hooked_ioctl,
-	.mmap = hooked_mmap,
-};
-
-static struct miscdevice g_wind_misc = {
-	.minor = MISC_DYNAMIC_MINOR,
-	.name = "windc",
-	.fops = &g_wind_dev_fops,
-	.mode = 0600,
-};
-
-static bool g_misc_registered;
-
-static int wind_misc_install(void)
-{
-	int ret = wind_misc_register(&g_wind_misc);
-
-	if (ret) {
-		printk(KERN_ERR "wind: misc_register 失败 %d\n", ret);
-		return ret;
-	}
-	g_misc_registered = true;
-	printk(KERN_INFO "wind: misc 设备已注册 name=%s minor=%u, 用户态 mknod PATH c 10 %u\n",
-	       g_wind_misc.name, g_wind_misc.minor, g_wind_misc.minor);
-	return 0;
-}
-
-static void wind_misc_remove(void)
-{
-	if (!g_misc_registered)
-		return;
-	wind_misc_deregister(&g_wind_misc);
-	g_misc_registered = false;
-	printk(KERN_INFO "wind: misc 设备已注销\n");
-}
-
-static struct file_operations g_wind_fops;
-static const struct file_operations *g_inode_fop_orig;
-static struct inode *g_null_inode;
-
-static void hook_remove(void);
-
-static int hook_install(void)
-{
-	const struct file_operations *real_fops;
-	struct inode *inode;
-	struct file *f;
-	int ret = 0;
-
-	f = wind_filp_open(HOOK_PATH, O_RDONLY, 0);
-	if (IS_ERR(f)) {
-		ret = PTR_ERR(f);
-		printk(KERN_ERR "wind: filp_open %s failed %d\n", HOOK_PATH, ret);
-		return ret;
-	}
-
-	inode = f->f_inode;
-	real_fops = f->f_op;
-	if (!inode || !real_fops) {
-		printk(KERN_ERR "wind: 取不到 %s 的 fops/inode\n", HOOK_PATH);
-		filp_close(f, NULL);
-		return -EIO;
-	}
-
-	g_null_fops = (struct file_operations *)real_fops;
-	g_null_ioctl = real_fops->unlocked_ioctl;
-	g_null_mmap  = real_fops->mmap;
-
-	memcpy(&g_wind_fops, real_fops, sizeof(g_wind_fops));
-	if (hook_level != 3)
-		g_wind_fops.open = NULL;
-	if (hook_level >= 2) {
-		g_wind_fops.unlocked_ioctl = hooked_ioctl;
-		g_wind_fops.mmap = hooked_mmap;
-	} else if (hook_level == 1) {
-		printk(KERN_INFO "wind: hook_level=1, 只重定向 fops, 不覆盖 ioctl/mmap\n");
-	} else if (hook_level == 3) {
-		printk(KERN_INFO "wind: hook_level=3, 保留原 .open, 通道不生效(仅诊断)\n");
-	}
-	g_wind_fops.owner = NULL;
-
-	g_inode_fop_orig = inode->i_fop;
-	g_null_inode = inode;
-
-	WRITE_ONCE(inode->i_fop, &g_wind_fops);
-
-	printk(KERN_INFO "wind: i_fop hooked inode=%px orig=%px real=%px new=%px\n",
-	       inode, g_inode_fop_orig, real_fops, &g_wind_fops);
-
-	filp_close(f, NULL);
-
-	if (hook_level == 3) {
-		printk(KERN_INFO "wind: hook_level=3 诊断档, 跳过自检\n");
-		return 0;
-	}
-
-	f = wind_filp_open(HOOK_PATH, O_RDONLY, 0);
-	if (IS_ERR(f)) {
-		printk(KERN_ERR "wind: 自检 filp_open 失败 %ld, 回滚\n", PTR_ERR(f));
-		hook_remove();
-		return 0;
-	}
-	if (f->f_op != &g_wind_fops) {
-		printk(KERN_ERR "wind: 自检未命中 (f_op=%px), 回滚\n",
-		       (void *)f->f_op);
-		filp_close(f, NULL);
-		hook_remove();
-		return 0;
-	}
-	filp_close(f, NULL);
-	printk(KERN_INFO "wind: 自检通过, /dev/null 已指向 wind fops\n");
-	return 0;
-}
-
-static void hook_remove(void)
-{
-	struct file *f;
-
-	if (!g_null_fops || !g_inode_fop_orig)
-		return;
-
-	f = wind_filp_open(HOOK_PATH, O_RDONLY, 0);
-	if (IS_ERR(f)) {
-		printk(KERN_ERR "wind: 恢复失败 filp_open %ld —— 卸载前必须重启\n",
-		       PTR_ERR(f));
-		return;
-	}
-
-	if (f->f_inode && f->f_inode == g_null_inode)
-		WRITE_ONCE(f->f_inode->i_fop, g_inode_fop_orig);
-	filp_close(f, NULL);
-
-	printk(KERN_INFO "wind: i_fop restored\n");
-	g_null_inode = NULL;
-	g_inode_fop_orig = NULL;
-	g_null_fops = NULL;
 }
 
 static int __init driver_entry(void)
@@ -641,8 +532,14 @@ static int __init driver_entry(void)
 	int ret;
 
 	printk("[+] wind driver_entry");
-	printk(KERN_INFO "wind: build by 阿念Tomie | transport=%d hook_level=%d install_hook=%d\n",
-	       transport, hook_level, (int)install_hook);
+	printk(KERN_INFO "wind: build by 川上富江Tomie | rev=p0fix-paras | transport=%d\n",
+	       transport);
+	/* 编译期结构体偏移打点。
+	 * 厂商内核的 config 会改 struct task_struct / struct inode 的布局,
+	 * 而本模块里 task->mm、current->mm->task_size、inode->i_fop 都是按
+	 * 编译期偏移直接取字段的。这两个数一比就知道偏移对不对:
+	 *   task_struct.mm 在设备 BTF 里的值  vs  这里打出来的值
+	 * 不一致就必须改成走导出函数(get_task_mm / get_pid_task), 不能再碰字段。 */
 	printk(KERN_INFO "wind: layout task_struct={size=%zu mm=%zu usage=%zu pid=%zu comm=%zu} inode={size=%zu i_fop=%zu} mm_struct={size=%zu task_size=%zu}\n",
 	       sizeof(struct task_struct),
 	       offsetof(struct task_struct, mm),
@@ -653,14 +550,19 @@ static int __init driver_entry(void)
 	       offsetof(struct inode, i_fop),
 	       sizeof(struct mm_struct),
 	       offsetof(struct mm_struct, task_size));
-	printk(KERN_INFO "wind: layout2 mm_struct.pgd=%zu\n",
+	printk(KERN_INFO "wind: layout2 mm_struct.pgd=%zu  (编译期值; 设备侧真值用 tools/btf_offsets.py 量)\n",
 	       offsetof(struct mm_struct, pgd));
 	ret = wind_sym_init();
 	if (ret)
 		return ret;
 
+	/* 刷入器配置: 反 ACE 各项默认全开, 目标进程由内核自己扫 task 绑定。
+	 * 放在 sym_init 之后 —— 它要用 kallsyms 和 ace/kgsl 的入口。 */
 	windcfg_init();
 
+	/* clonebp 的 g_cb_points 必须无条件初始化: transport 默认 3 时
+	 * 不走 transport==0 分支, 若只在分支里 init, g_cb_points 保持 NULL,
+	 * clonebp_set -> cb_alloc_point 解引用 NULL -> OOPS/看门狗重启。 */
 	sharemem_module_init();
 	pagehook_module_init();
 	if (clonebp_module_init() != 0)
@@ -669,60 +571,41 @@ static int __init driver_entry(void)
 	printk("[+] wind: -wrpbp\n");
 
 	if (transport == 0) {
+		printk(KERN_INFO "wind: transport=0, 只做符号解析, 不建通道\n");
 		if (ace_init() != 0)
 			pr_warn("[wind] ace init failed\n");
 		return 0;
 	}
-	if (!install_hook || hook_level <= 0)
-		printk(KERN_INFO "wind: install_hook=%d hook_level=%d\n",
-		       (int)install_hook, hook_level);
 
-	if (transport == 3) {
-		ret = wind_nl_install();
-		if (!ret)
-			return 0;
-		printk(KERN_WARNING "wind: netlink 通道失败 %d\n", ret);
-		transport = 2;
+	/* 寄生通道在 netlink 之后挂: dispatch 是同一个入口, 两条通道可共存 */
+	if (paras_host[0] && strcmp(paras_host, "off"))
+		paras_init(paras_host);
+
+	ret = wind_nl_install();
+	if (ret) {
+		printk(KERN_ERR "wind: netlink 通道失败 %d\n", ret);
+		wind_sym_exit();
+		return ret;
 	}
-
-	if (transport == 2) {
-		ret = wind_misc_install();
-		if (!ret)
-			return 0;
-		if (!allow_fops_hook) {
-			printk(KERN_WARNING "wind: misc 通道失败 %d, 且 allow_fops_hook=0, "
-			       "不回退 transport=1\n", ret);
-			return 0;
-		}
-		printk(KERN_WARNING "wind: misc 通道失败 %d\n", ret);
-		transport = 1;
-	}
-
-	if (transport == 1) {
-		if (!install_hook || hook_level <= 0) {
-			printk(KERN_INFO "wind: install_hook=%d hook_level=%d, 跳过 /dev/null fops hook\n",
-			       (int)install_hook, hook_level);
-			return 0;
-		}
-		ret = hook_install();
-		if (ret) {
-			wind_sym_exit();
-			return ret;
-		}
-		if (!g_null_fops)
-			printk(KERN_WARNING "wind: 已加载但通讯通道未建立, 见上方报错\n");
-	}
-
 	return 0;
 }
 
 static void __exit driver_unload(void)
 {
+	/* 卸载一开始就把所有探针关掉: 探针只要还在跑, 就会在别的 CPU 上
+	 * 进到本模块的函数里, 而这些函数马上要被 unregister/free 掉。
+	 * 这是 rmmod 卡死 (等 RCU 等到看门狗) 和重启 (探针跳到已释放
+	 * 的 text) 的直接来源。 */
 	WRITE_ONCE(g_wind_unloading, true);
 	synchronize_rcu();
 	printk("[+] wind: unload start\n");
 	windcfg_exit();
 	printk("[+] wind: -cfg\n");
+	/* hide.c 的 kp_filldir 在 windcfg_init 里因 hide_driver/oppo 后门被注册,
+	 * windcfg_exit 只清 g_bound_tgid 不摘它。这里必须 unregister, 否则模块
+	 * text 释放后 filldir64 的 kprobe 还指向已释放的 handler, 下一次任何进程
+	 * 列目录(getdents64)即 OOPS 重启。hide_driver/hide_pid 默认全开,
+	 * 每次 insmod 必注册, 所以 rmmod 是必现的。 */
 	unhide_all();
 	printk("[+] wind: -hide\n");
 	ace_exit();
@@ -741,14 +624,12 @@ static void __exit driver_unload(void)
 	printk("[+] wind: -kgsl\n");
 	printk("[+] wind: wait rcu\n");
 	synchronize_rcu();
+	paras_exit();
+	printk("[+] wind: -paras\n");
 	wind_nl_remove();
 	printk("[+] wind: -nl\n");
 	wind_map_cache_purge();
 	printk("[+] wind: -maps\n");
-	wind_misc_remove();
-	printk("[+] wind: -misc\n");
-	hook_remove();
-	printk("[+] wind: -hook\n");
 	if (g_sess) {
 		session_destroy(g_sess);
 		g_sess = NULL;
@@ -762,5 +643,6 @@ module_exit(driver_unload);
 
 MODULE_DESCRIPTION("Wind Linux driver - kernel driver for all devices.");
 MODULE_LICENSE("GPL");
-MODULE_AUTHOR("阿念Tomie");
-MODULE_VERSION("2026.12");
+MODULE_AUTHOR("川上富江Tomie");
+MODULE_AUTHOR("TomieNian-阿念");
+MODULE_VERSION("2026.11");

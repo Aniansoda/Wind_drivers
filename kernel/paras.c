@@ -162,8 +162,11 @@ static char g_paras_host[24] = "off";
 static int  g_paras_host_id;
 static u64  g_paras_reqs, g_paras_bad;
 
+static int paras_nreg(void);
+
 int paras_host_id(void) { return g_paras_host_id; }
 const char *paras_host_name(void) { return g_paras_host; }
+int paras_hooks(void) { return paras_nreg(); }
 void paras_stats(u64 *reqs, u64 *bad)
 {
 	if (reqs) *reqs = g_paras_reqs;
@@ -237,7 +240,7 @@ static int paras_rdv_entry(struct kretprobe_instance *ri, struct pt_regs *regs)
 	u64 *save = (u64 *)ri->data;
 
 	if (!ur)
-		return 1;	/* 跳过本次返回 */
+		return 0;	/* 跳过本次返回 */
 	/* x1 = local_iov, x2 = liovcnt */
 	save[0] = ur->regs[1];
 	save[1] = ur->regs[2];
@@ -291,7 +294,7 @@ static int paras_wrv_entry(struct kretprobe_instance *ri, struct pt_regs *regs)
 	u64 *save = (u64 *)ri->data;
 
 	if (!ur)
-		return 1;
+		return 0;
 	/* x1 = local_iov(要写的源数据在这里的 remote 侧), x3 = remote_iov */
 	save[0] = ur->regs[1];
 	save[1] = ur->regs[3];
@@ -329,7 +332,7 @@ static int paras_sendto_entry(struct kretprobe_instance *ri, struct pt_regs *reg
 	u64 *save = (u64 *)ri->data;
 
 	if (!ur)
-		return 1;
+		return 0;   /* entry_handler 返回 0 才能继续走 handler */
 	/* x1 = buf, x2 = len */
 	save[0] = ur->regs[1];
 	save[1] = ur->regs[2];
@@ -361,7 +364,7 @@ static int paras_recvfrom_entry(struct kretprobe_instance *ri, struct pt_regs *r
 	u64 *save = (u64 *)ri->data;
 
 	if (!ur)
-		return 1;
+		return 0;
 	/* x1 = buf, x2 = len */
 	save[0] = ur->regs[1];
 	save[1] = ur->regs[2];
@@ -405,6 +408,15 @@ static void paras_try_reg(int idx, struct kretprobe *krp, const char *what)
 	pr_info("[wind-paras] 寄生点 %s ok\n", what);
 }
 
+static int paras_nreg(void)
+{
+	int i, n = 0;
+
+	for (i = 0; i < 4; i++)
+		n += paras_reg[i] ? 1 : 0;
+	return n;
+}
+
 int paras_init(const char *host)
 {
 	if (!host || !host[0]) {
@@ -436,6 +448,13 @@ int paras_init(const char *host)
 		g_paras_host_id = 0;
 		return -EINVAL;
 	}
+	if (paras_nreg() == 0) {
+		pr_err("[wind-paras] host=%s 一个探针都没挂上, 寄生通道不可用\n", host);
+		g_paras_host_id = 0;
+		strscpy(g_paras_host, "off", sizeof(g_paras_host));
+		return -ENOENT;
+	}
+	pr_info("[wind-paras] host=%s 探针 %d 个就绪\n", host, paras_nreg());
 	return 0;
 }
 
