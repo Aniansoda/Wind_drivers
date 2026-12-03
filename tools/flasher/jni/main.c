@@ -159,6 +159,38 @@ static int ask_yn(const char *title, int def)
 	return line[0] == '1';
 }
 
+/* 通讯方式: 与内核 module param paras= 一一对应
+ * 1 netlink  —— 私有 AF_NETLINK 协议号(默认)
+ * 2 zygote   —— 寄生 process_vm_readv/writev
+ * 3 netd     —— 寄生 sendto/recvfrom
+ */
+static const char *kParasArg[]  = { "off", "zygote", "netd" };
+static const char *kParasName[] = {
+	"netlink（默认，独立私有协议号）",
+	"zygote 寄生（process_vm_readv/writev）",
+	"netd 寄生（sendto/recvfrom）",
+};
+#define PARAS_CNT ((int)(sizeof(kParasArg) / sizeof(kParasArg[0])))
+
+static void choose_comm(struct cfg *c)
+{
+	char line[32];
+	int i, v;
+
+	printf(TAG " " K_YEL "通讯方式" K_RST "\n");
+	for (i = 0; i < PARAS_CNT; i++)
+		printf(TAG "  %d  %s\n", i + 1, kParasName[i]);
+	printf(TAG " 请选择 [1-%d] 默认:%d: ", PARAS_CNT,
+	       (c->paras >= 0 && c->paras < PARAS_CNT) ? c->paras + 1 : 1);
+	fflush(stdout);
+
+	if (read_line(line, sizeof(line)) < 0 || !line[0])
+		return;
+	v = atoi(line);
+	if (v >= 1 && v <= PARAS_CNT)
+		c->paras = v - 1;
+}
+
 static void load_cfg(struct cfg *c)
 {
 	FILE *f = fopen(CFG_PATH, "r");
