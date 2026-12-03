@@ -65,7 +65,12 @@ static int wind_diag_get(char *buf, const struct kernel_param *kp)
 
 	paras_stats(&pr, &pb);
 
-	return sysfs_emit(buf, "clonebp: %s\npagehook: %s\nsharemem: %s\nhide: mode=%d probes=%d calls=%llu hits=%llu\nparas: host=%s(%d) reqs=%llu bad=%llu\n",
+	/* 注意: 格式字符串的占位符数量必须和下面参数一一对应。
+	 * 之前 hide 段少了 entry= 字段, 导致后面 paras 的 host/reqs/bad
+	 * 全部错位, diag 打出 host=(null) 和一堆垃圾数。 */
+	return sysfs_emit(buf, "clonebp: %s\npagehook: %s\nsharemem: %s\n"
+			  "hide: mode=%d probes=%d entry=%llu calls=%llu hits=%llu\n"
+			  "paras: host=%s(%d) hooks=%d reqs=%llu bad=%llu\n",
 			  g_wind_diag_cb, g_wind_diag_ph, g_wind_diag_sm,
 			  wind_hide_mode_get(), g_wind_hide_probes,
 			  g_wind_hide_entry, g_wind_hide_calls, g_wind_hide_hits,
