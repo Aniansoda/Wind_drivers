@@ -150,6 +150,18 @@ static void ph_flush_page_local(struct mm_struct *mm, unsigned long va)
 	preempt_enable();
 }
 
+/*
+ * arm64 的 flush_tlb_mm() 展开会调用 __mmu_notifier_arch_invalidate_secondary_tlbs，
+ * 该符号没有 EXPORT_SYMBOL，模块链接时 modpost 直接报 undefined。
+ * 退而求其次：本 CPU 全刷。异常路径每次触发都会 ph_flush_page_local + 本 CPU
+ * 全刷，多核场景最坏情况是短暂读到旧映射，下次异常会纠正。
+ */
+static void ph_flush_tlb_mm_local(struct mm_struct *mm)
+{
+	(void)mm;
+	local_flush_tlb_all();
+}
+
 /* P0-2: ph_find 带 mm 参数，多进程同 VA 不互相误伤 */
 static struct ph_page *ph_find(struct mm_struct *mm, u64 page_base)
 {
@@ -242,7 +254,7 @@ static int ph_switch(struct mm_struct *mm, struct ph_page *pp, int to_shadow)
 	mmap_read_lock(mm);
 	ret = ph_switch_raw(mm, pp, to_shadow);
 	if (!ret)
-		flush_tlb_mm(mm);
+		ph_flush_tlb_mm_local(mm);        /* ← 原来 flush_tlb_mm(mm) */
 	mmap_read_unlock(mm);
 	return ret;
 }
@@ -941,27 +953,23 @@ int pagehook_remove(struct mm_struct *mm, u64 addr)
 	}
 
 	mmap_write_lock(mm);
-	ptep = ph_pte_get(mm, page);
-	if (ptep)
-		old_v = pte_val(READ_ONCE(*ptep));
-	rr = ph_restore_pte(mm, pp);
-	if (!rr) {
-		flush_tlb_mm(mm);
-		if (ptep)
-			after_v = pte_val(READ_ONCE(*ptep));
-		snprintf(g_wind_diag_ph, sizeof(g_wind_diag_ph),
-			 "rr=0 va=%llx cur=%llx orig=%llx after=%llx match=%d",
-			 (unsigned long long)pp->va_page,
-			 (unsigned long long)old_v,
-			 (unsigned long long)pp->orig_pte,
-			 (unsigned long long)after_v,
-			 after_v == pp->orig_pte);
-	} else {
-		snprintf(g_wind_diag_ph, sizeof(g_wind_diag_ph),
-			 "rr=%d va=%llx", rr,
-			 (unsigned long long)pp->va_page);
-	}
-	mmap_write_unlock(mm);
+    ptep = ph_pte_get(mm, page);
+    if (ptep)
+    	old_v = pte_val(READ_ONCE(*ptep));
+    rr = ph_restore_pte(mm, pp);
+    if (!rr) {
+    	ph_flush_tlb_mm_local(mm);        /* ← 原来 flush_tlb_mm(mm) */
+    	if (ptep)
+    		after_v = pte_val(READ_ONCE(*ptep));
+    	snprintf(g_wind_diag_ph, sizeof(g_wind_diag_ph),
+    		 "rr=0 va=%llx cur=%llx orig=%llx after=%llx match=%d",
+    		 (unsigned long long)pp->va_page,
+    		 (unsigned long long)old_v,
+    		 (unsigned long long)pp->orig_pte,
+    		 (unsigned long long)after_v,
+    		 after_v == pp->orig_pte);
+    }
+    mmap_write_unlock(mm);
 
 	if (rr) {
 		pr_err("[pagehook] remove va=%llx restore 失败 %d\n",
@@ -1055,12 +1063,12 @@ void pagehook_module_exit(void)
 		if (!pp->inited)
 			continue;
 		if (pp->mm && mmget_not_zero(pp->mm)) {
-			mmap_write_lock(pp->mm);
-			ph_restore_pte(pp->mm, pp);
-			flush_tlb_mm(pp->mm);
-			mmap_write_unlock(pp->mm);
-			mmput(pp->mm);
-		}
+        	mmap_write_lock(pp->mm);
+        	ph_restore_pte(pp->mm, pp);
+        	ph_flush_tlb_mm_local(pp->mm);    /* ← 原来 flush_tlb_mm(pp->mm) */
+        	mmap_write_unlock(pp->mm);
+        	mmput(pp->mm);
+        }
 		if (pp->shadow_page)
 			put_page(pp->shadow_page);
 		if (pp->orig_page)

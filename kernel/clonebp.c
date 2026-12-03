@@ -947,16 +947,17 @@ static int cb_dup_mmap_pre(struct kprobe *p, struct pt_regs *regs)
 	return 0;
 }
 
-static int cb_dup_mmap_post(struct kprobe *p, struct pt_regs *regs)
+static void cb_dup_mmap_post(struct kprobe *p, struct pt_regs *regs,
+			     unsigned long flags)
 {
 	struct mm_struct *oldmm = (struct mm_struct *)regs->regs[1];
 
 	(void)p;
+	(void)flags;
 	if (READ_ONCE(g_wind_unloading))
-		return 0;
+		return;
 	if (oldmm && oldmm == READ_ONCE(g_cb_mm))
 		clonebp_fork_resume(oldmm);
-	return 0;
 }
 
 static struct kprobe cb_dup_mmap_kp = {
@@ -1395,8 +1396,10 @@ void clonebp_fork_pause(struct mm_struct *mm)
 {
 	int i;
 
+	/* 单目标 mm 设计：g_cb_pages 里所有 inited 页都属于 g_cb_mm，
+	 * 调用方已保证 mm == g_cb_mm，无需逐页比较 mm。 */
 	for (i = 0; i < CB_MAX_PAGES_TOTAL; ++i) {
-		if (g_cb_pages[i].inited && g_cb_pages[i].mm == mm)
+		if (g_cb_pages[i].inited)
 			cb_restore_pte(mm, &g_cb_pages[i]);
 	}
 }
@@ -1405,9 +1408,9 @@ void clonebp_fork_resume(struct mm_struct *mm)
 {
 	int i;
 
+	/* 同上：单目标 mm，无需逐页比较 mm */
 	for (i = 0; i < CB_MAX_PAGES_TOTAL; ++i) {
-		if (g_cb_pages[i].inited && g_cb_pages[i].mm == mm &&
-		    g_cb_pages[i].shadow_page) {
+		if (g_cb_pages[i].inited && g_cb_pages[i].shadow_page) {
 			atomic_set(&g_cb_pages[i].state, -1);
 			cb_switch_page(mm, &g_cb_pages[i], 1);
 		}
