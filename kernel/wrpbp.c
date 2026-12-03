@@ -13,9 +13,13 @@
  *   2) 12 字节向量一个 WRP 覆盖不全 (arm64 WRP 最大 LEN_8) -> 每个点
  *      只铺 8 字节主事件 (覆盖 x/y), 写回时整段 12 字节一起改。
  *
+ * arm64 WRP sync trap 语义（关键）:
+ *   watchpoint 在 store **提交前** trap, ELR 指向 store 本身。handler
+ *   返回后 CPU 会**重试**这条 store。所以只要命中就必须把 PC +4 跳过,
+ *   否则 store 永远提交不了 -> 死循环 -> 目标线程卡死。这一条和
+ *   enabled / wrote 都无关，必须无条件执行。
+ *
  * 依赖: CONFIG_HAVE_HW_BREAKPOINT + CONFIG_PERF_EVENTS (GKI 默认开)。
- * 白名单外符号 (register_user_hw_breakpoint / unregister_hw_breakpoint /
- * fpsimd_preserve_current_state / copy_*_user_nofault) 全走 sym.c 运行时解析。
  */
 #include <linux/kernel.h>
 #include <linux/module.h>
@@ -36,6 +40,7 @@
 #include <linux/thread_info.h>
 #include <linux/compat.h>
 #include <asm/ptrace.h>
+#include <asm/page.h>
 #include <asm/fpsimd.h>
 #include <asm/sysreg.h>
 
@@ -43,12 +48,8 @@
 #include "sym.h"
 #include "wrpbp.h"
 
-/* 由 entry.c 定义: 卸载中标志 */
 extern bool g_wind_unloading;
-/* gyro.c 导出: 陀螺仪是否占着硬件断点寄存器 */
 extern bool gyro_holds_breakpoints(void);
-/* 浮点写回总开关: 定义在 clonebp.c (任务②把 breakpoint.c 的浮点写回迁过去时
- * 一起迁过去了), 这里只引用, 不能重复定义。 */
 extern bool g_wind_fp_writeback;
 
 #define BP_SLOT_MAX       16
@@ -59,22 +60,14 @@ extern bool g_wind_fp_writeback;
 #define HWBP_MASK_ALL     0x7U
 #define WRPBP_RATE_MAX    800
 
-/* ---- 卡写修复开关 ----
- * arm64 的 WRP 在 store 提交前 trap。handler 写完目标地址后返回, CPU 会
- * 重新执行那条 store, 把我们写的值覆盖掉, 并再次触发同一 watchpoint ->
- * store 永远执行不完, 目标线程卡死, 后续 netlink 命令(含 bind)再也下发不出去。
- * 修法: 写回成功后把 pc 推进到下一条指令, 由驱动独占这次写入, 不让 CPU 重试。
- * insmod wind.ko wind_wrp_skip_store=0 可关掉(回到旧的覆盖行为)。
- */
 static bool g_wrp_skip_store = true;
 module_param_named(wind_wrp_skip_store, g_wrp_skip_store, bool, 0644);
 MODULE_PARM_DESC(wind_wrp_skip_store,
 		 "WRP 写回后跳过触发的 store 指令, 默认 1 (修复卡写)");
 
-#define WRPBP_SKIP_MAX    800   /* 每秒最多跳过这么多 store, 超了退回旧行为 */
+#define WRPBP_SKIP_MAX    800
 
-/* 跳过节流: 页面被当寄存器狂写时, 无节制跳过会把指令流跳乱 */
-static unsigned long wrpbp_skip_pc[BP_SLOT_MAX];   /* 最近一次的 store pc, 诊断用 */
+static unsigned long wrpbp_skip_pc[BP_SLOT_MAX];
 static unsigned long wrpbp_skip_last[BP_SLOT_MAX];
 static bool wrpbp_skip_warned[BP_SLOT_MAX];
 static u32 wrpbp_skip_cnt[BP_SLOT_MAX];
@@ -113,7 +106,6 @@ static u32 bp_rec_read(const void *recs, size_t rec_size, u32 head, u32 count,
 	return n;
 }
 
-/* 类型/长度映射 */
 static int bp_type_to_hw(int type)
 {
 	switch (type) {
@@ -141,29 +133,29 @@ struct wrpbp_slot {
 	uint32_t watch_len;
 	uint32_t type;
 	uint32_t components;
-	uint32_t freg_base;         /* 起始 S 寄存器号 */
-	uint32_t freg_mask;         /* bit0..bit7 -> freg_base+0..7 */
-	struct perf_event *ev[3];   /* 覆盖 12 字节: 8 + 4 */
+	uint32_t freg_base;
+	uint32_t freg_mask;
+	struct perf_event *ev[3];
 	uint64_t ev_addr[3];
 	uint32_t ev_len[3];
 	bool wide[3];
 	bool active;
-	bool ro;            /* 目标地址所在 VMA 不可写: 只观察, 不回写内存 */
+	bool ro;
 };
 
 struct wrpbp_vecmod {
 	bool enabled;
 	u32 mask;
 	u32 x, y, z;
-	u32 freg_mask;                     /* 本次要不要写浮点寄存器 */
-	u32 freg_width;                    /* FREG_WIDTH_S/D/Q */
-	u32 freg_val[CLONEBP_FREG_MAX];    /* float 位模式 */
-	u64 freg_val64[CLONEBP_FREG_MAX];  /* D 值 / Q 低 64 */
-	u64 freg_val64_hi[CLONEBP_FREG_MAX];/* Q 高 64 */
-	u32 fpcr_mask;                     /* 0=不写 FPCR */
-	u32 fpcr_val;                      /* FPCR 目标位 */
-	u64 tpidrro_val;                   /* TPIDRRO_EL0 目标位 */
-	u64 tpidrro_mask;                  /* 0=不写 */
+	u32 freg_mask;
+	u32 freg_width;
+	u32 freg_val[CLONEBP_FREG_MAX];
+	u64 freg_val64[CLONEBP_FREG_MAX];
+	u64 freg_val64_hi[CLONEBP_FREG_MAX];
+	u32 fpcr_mask;
+	u32 fpcr_val;
+	u64 tpidrro_val;
+	u64 tpidrro_mask;
 };
 
 static struct wrpbp_slot wrpbp_slots[BP_SLOT_MAX];
@@ -172,12 +164,14 @@ static HWBP_RECORD wrpbp_recs[BP_SLOT_MAX][BP_REC_PER_SLOT];
 static u32 wrpbp_head[BP_SLOT_MAX];
 static u32 wrpbp_count[BP_SLOT_MAX];
 static pid_t wrpbp_tgid;
-static struct task_struct *wrpbp_task;   /* 持有引用, 观察点存活期有效 */
+static struct task_struct *wrpbp_task;
 static DEFINE_PER_CPU(int, wrpbp_busy);
 
-/* 诊断计数 (只读诊断, 竞态无害) */
+/* P0-3: 全局互斥锁，保护所有 install/remove/配置变更 */
+static DEFINE_MUTEX(wrpbp_lock);
+
 static u32 g_wrpbp_hits, g_wrpbp_writes, g_wrpbp_skips, g_wrpbp_fails;
-static u32 g_wrpbp_skipped;   /* 因卡写修复被跳过的 store 条数 */
+static u32 g_wrpbp_skipped;
 static u64 g_wrpbp_last_hit_pc;
 static u32 g_wrpbp_last_rx, g_wrpbp_last_ry, g_wrpbp_last_rz;
 
@@ -188,10 +182,6 @@ static void bpc_note_regs(u32 x, u32 y, u32 z)
 	g_wrpbp_last_rz = z;
 }
 
-/* 命中后把目标向量写回: 只走 nofault uaccess, 断点上下文里不能睡眠。
- * 返回 1 表示本次确实向目标地址写入了新值(调用方据此决定是否跳过 store),
- * 返回 0 表示没写(只读 VMA / 读失败 / 已是目标值)。
- */
 static int wrpbp_apply_vec(int slot)
 {
 	struct wrpbp_vecmod *v = &wrpbp_vec[slot];
@@ -202,7 +192,6 @@ static int wrpbp_apply_vec(int slot)
 
 	if (!mask)
 		return 0;
-	/* 只读 VMA: 写回去必然失败, 直接跳过内存通道(寄存器通道仍可用) */
 	if (sl->ro)
 		return 0;
 
@@ -210,7 +199,6 @@ static int wrpbp_apply_vec(int slot)
 					WRPBP_VEC_BYTES) != 0)
 		goto out;
 
-	/* 已经是目标值就不写: 少一次写回就少一次被观察点抓到的机会 */
 	if ((!(mask & 0x1) || buf[0] == v->x) &&
 	    (!(mask & 0x2) || buf[1] == v->y) &&
 	    (!(mask & 0x4) || buf[2] == v->z)) {
@@ -237,10 +225,6 @@ out:
 	return 0;
 }
 
-/* 浮点寄存器写回: 内存改写对"先搬进 S 寄存器再算"的代码无效, 这里补一条
- * 寄存器通道。与 clonebp 走同一套 fpsimd 机制:
- *   先 preserve 把硬件状态落到 thread.uw.fpsimd_state,
- *   再改 vregs[n] 低 32 位, 最后置 TIF_FOREIGN_FPSTATE 让返回用户态时重载。 */
 static void wrpbp_apply_fregs(int slot)
 {
 	struct wrpbp_vecmod *v = &wrpbp_vec[slot];
@@ -248,16 +232,11 @@ static void wrpbp_apply_fregs(int slot)
 	unsigned long fl;
 	int k;
 
-	/* 只认运行时的 v->freg_mask: 安装期的 sl->freg_mask 只是"允许有这个通道",
-	 * 真正写哪些槽位必须以每次 set_fregs 传的为准。 */
 	if (!v->freg_mask)
 		return;
 	if (!g_wind_fp_writeback)
 		return;
 
-	/* perf 溢出回调里 fpsimd_preserve_current_state() 内部有
-	 * WARN_ON(preemptible()), Android 默认 panic_on_warn, 一命中就重启。
-	 * 先把抢占关掉再进。 */
 	preempt_disable();
 	if (!test_thread_flag(TIF_FOREIGN_FPSTATE)) {
 		if (!wind_fpsimd_preserve_current_state()) {
@@ -292,14 +271,12 @@ static void wrpbp_apply_fregs(int slot)
 	}
 	set_thread_flag(TIF_FOREIGN_FPSTATE);
 
-	/* FPCR 隐蔽通道 */
 	if (v->fpcr_mask) {
 		current->thread.uw.fpsimd_state.fpcr =
 			(current->thread.uw.fpsimd_state.fpcr & ~v->fpcr_mask) |
 			(v->fpcr_val & v->fpcr_mask);
 	}
 
-	/* TPIDRRO_EL0 隐蔽通道 (只读 TLS, 不碰 Bionic 的 TPIDR_EL0) */
 	if (v->tpidrro_mask) {
 		u64 old = read_sysreg(tpidrro_el0);
 		u64 newv = (old & ~v->tpidrro_mask) |
@@ -312,11 +289,19 @@ static void wrpbp_apply_fregs(int slot)
 	preempt_enable();
 }
 
-/* 每秒最多写回这么多次, 超了就暂停该槽位的写回 */
 static unsigned long wrpbp_rate_last[BP_SLOT_MAX];
 static atomic_t wrpbp_rate_cnt[BP_SLOT_MAX];
 static bool wrpbp_rate_warned[BP_SLOT_MAX];
 
+/*
+ * P0-1 + P0-2: skip 逻辑从 if (enabled) 提出，改为"命中即 skip"。
+ * arm64 WRP sync trap 下：
+ *   - 写回成功       → skip 避免被原 store 覆盖 + 避免重试
+ *   - 写回失败/未写  → 必须 skip 否则 CPU 重试 store 再次命中 → 死循环
+ *   - 频率超限关写回 → 必须 skip，否则死循环
+ *   - 用户主动关闭   → 也必须 skip（arm64 现实：WRP 无法"只观察"）
+ * 所以不能按 wrote 或 enabled 决定是否 skip。
+ */
 static void wrpbp_triggered(struct perf_event *bp, struct perf_sample_data *data,
 			    struct pt_regs *regs)
 {
@@ -327,7 +312,6 @@ static void wrpbp_triggered(struct perf_event *bp, struct perf_sample_data *data
 		return;
 	if (wrpbp_tgid && current->tgid != wrpbp_tgid)
 		return;
-	/* 内核上下文里的写基本就是我们自己的写回, 直接放过, 不递归 */
 	if (!user_mode(regs))
 		return;
 	if (this_cpu_read(wrpbp_busy))
@@ -343,7 +327,7 @@ static void wrpbp_triggered(struct perf_event *bp, struct perf_sample_data *data
 			memset(&rec, 0, sizeof(rec));
 			rec.trigger_pc = instruction_pointer(regs);
 			rec.hit_addr = data ? data->addr : wrpbp_slots[i].watch_addr;
-			rec.op_mask = 0x2; /* 写命中 */
+			rec.op_mask = 0x2;
 			bp_rec_push(wrpbp_recs[i], sizeof(HWBP_RECORD),
 				    &wrpbp_head[i], &wrpbp_count[i], &rec);
 			g_wrpbp_hits++;
@@ -365,7 +349,8 @@ static void wrpbp_triggered(struct perf_event *bp, struct perf_sample_data *data
 					if (!wrpbp_rate_warned[i]) {
 						wrpbp_rate_warned[i] = true;
 						pr_warn("wrpbp: slot %d 命中频率超限(%d/s), "
-							"已关闭该槽写回 地址=%llx\n",
+							"已关闭写回, 仍会跳过 store 以免死循环 "
+							"地址=%llx\n",
 							i, WRPBP_RATE_MAX,
 							(unsigned long long)
 							wrpbp_slots[i].watch_addr);
@@ -376,38 +361,32 @@ static void wrpbp_triggered(struct perf_event *bp, struct perf_sample_data *data
 					wrpbp_apply_fregs(i);
 					this_cpu_dec(wrpbp_busy);
 				}
-
-				/*
-				 * 只要命中过就必须跳过这条 store。
-				 * arm64 的 watchpoint 异常 ELR 指向触发指令本身，内核
-				 * 返回后会重试这条 store -> 再次命中，不推进 PC 就是
-				 * 死循环。注意与是否写回成功无关：写回失败、或者因为
-				 * 命中过密把 vec 关掉，都必须继续跳过。
-				 */
 				(void)wrote;
-				if (g_wrp_skip_store && !is_compat_task()) {
-					unsigned long pc = instruction_pointer(regs);
+			}
 
-					if (!wrpbp_skip_last[i] ||
-					    time_after(jiffies,
-						       wrpbp_skip_last[i] + HZ)) {
-						wrpbp_skip_last[i] = jiffies;
-						wrpbp_skip_cnt[i] = 0;
-					}
-					wrpbp_skip_cnt[i]++;
+			/* P0-1/P0-2: 命中即 skip，与 enabled / wrote 无关 */
+			if (g_wrp_skip_store && !is_compat_task()) {
+				unsigned long pc = instruction_pointer(regs);
 
-					wrpbp_skip_pc[i] = pc;
-					instruction_pointer_set(regs, pc + 4);
-					g_wrpbp_skipped++;
+				if (!wrpbp_skip_last[i] ||
+				    time_after(jiffies,
+					       wrpbp_skip_last[i] + HZ)) {
+					wrpbp_skip_last[i] = jiffies;
+					wrpbp_skip_cnt[i] = 0;
+				}
+				wrpbp_skip_cnt[i]++;
 
-					if (wrpbp_skip_cnt[i] > WRPBP_SKIP_MAX &&
-					    !wrpbp_skip_warned[i]) {
-						wrpbp_skip_warned[i] = true;
-						pr_warn("wrpbp: slot %d 跳过率 >%d/s, 地址=%llx\n",
-							i, WRPBP_SKIP_MAX,
-							(unsigned long long)
-							wrpbp_slots[i].watch_addr);
-					}
+				wrpbp_skip_pc[i] = pc;
+				instruction_pointer_set(regs, pc + 4);
+				g_wrpbp_skipped++;
+
+				if (wrpbp_skip_cnt[i] > WRPBP_SKIP_MAX &&
+				    !wrpbp_skip_warned[i]) {
+					wrpbp_skip_warned[i] = true;
+					pr_warn("wrpbp: slot %d 跳过率 >%d/s, 地址=%llx\n",
+						i, WRPBP_SKIP_MAX,
+						(unsigned long long)
+						wrpbp_slots[i].watch_addr);
 				}
 			}
 			return;
@@ -433,8 +412,7 @@ static void wrpbp_clear_slot(int i)
 	wrpbp_slots[i].ro = false;
 }
 
-/* 返回 1 = 地址整段落在某个 VMA 里, 0 = 根本没映射。
- * writable 带回该 VMA 是否可写 —— 不可写时只能观察不能回写。 */
+/* P2-1: 用 TASK_SIZE_MAX 替代硬编码 0x0001000000000000ULL */
 static int wrpbp_addr_probe(struct mm_struct *mm, uint64_t addr, u32 len,
 			    bool *writable, unsigned long *vstart,
 			    unsigned long *vend, unsigned long *vflags)
@@ -446,7 +424,7 @@ static int wrpbp_addr_probe(struct mm_struct *mm, uint64_t addr, u32 len,
 
 	if (!mm || !len)
 		return 0;
-	if (addr < 0x1000ULL || addr >= 0x0001000000000000ULL)
+	if (addr < PAGE_SIZE || addr >= TASK_SIZE_MAX)
 		return 0;
 	if (addr + len < addr)
 		return 0;
@@ -466,30 +444,60 @@ static int wrpbp_addr_probe(struct mm_struct *mm, uint64_t addr, u32 len,
 	return 0;
 }
 
+/* 调用方持 wrpbp_lock */
+static void __wrpbp_remove_locked(void)
+{
+	int i;
+
+	for (i = 0; i < BP_SLOT_MAX; i++) {
+		wrpbp_clear_slot(i);
+		memset(&wrpbp_vec[i], 0, sizeof(wrpbp_vec[i]));
+		wrpbp_rate_warned[i] = false;
+		wrpbp_rate_last[i] = 0;
+		atomic_set(&wrpbp_rate_cnt[i], 0);
+		wrpbp_skip_pc[i] = 0;
+		wrpbp_skip_last[i] = 0;
+		wrpbp_skip_cnt[i] = 0;
+		wrpbp_skip_warned[i] = false;
+	}
+	wrpbp_tgid = 0;
+	if (wrpbp_task) {
+		put_task_struct(wrpbp_task);
+		wrpbp_task = NULL;
+	}
+}
+
 static int wrpbp_set(struct task_struct *task, const WRPBP_POINT_CONFIG *points,
-	      uint32_t point_count)
+		     uint32_t point_count)
 {
 	struct mm_struct *mm = NULL;
 	int i, ret = 0;
 
 	if (!task || !points || point_count == 0 || point_count > BP_SLOT_MAX)
 		return -EINVAL;
+	/* P2-2: 不再静默裁剪，明确拒绝 */
 	if (point_count > WRPBP_MAX_POINTS) {
 		pr_err("wrpbp: 一次最多 %d 个观察点 (arm64 只有 4 个断点寄存器), "
-		       "本次请求 %u 个, 只装前 %d 个\n",
-		       WRPBP_MAX_POINTS, point_count, WRPBP_MAX_POINTS);
-		point_count = WRPBP_MAX_POINTS;
+		       "本次请求 %u 个\n", WRPBP_MAX_POINTS, point_count);
+		return -E2BIG;
 	}
 
-	/* 陀螺仪占着调试寄存器时就别再装追踪点 */
 	if (gyro_holds_breakpoints()) {
 		pr_err("wrpbp: 陀螺仪已占用硬件断点, 拒绝安装追踪点 (先关陀螺仪自瞄)\n");
 		return -EBUSY;
 	}
 
-	wrpbp_remove();
+	/*
+	 * P1-2: 先 get_task_struct 加引用，再 __wrpbp_remove_locked。
+	 * 若 task == 旧的 wrpbp_task，旧引用被 put 后新引用已就位，
+	 * 不会短暂归零。
+	 */
+	get_task_struct(task);
+
+	mutex_lock(&wrpbp_lock);
+	__wrpbp_remove_locked();
 	wrpbp_tgid = task->tgid;
-	wrpbp_task = get_task_struct(task);
+	wrpbp_task = task;
 
 	mm = get_task_mm(task);
 	if (!mm) {
@@ -558,8 +566,6 @@ static int wrpbp_set(struct task_struct *task, const WRPBP_POINT_CONFIG *points,
 			attr.bp_len = bp_len_to_hw(cur_len);
 			attr.bp_type = hwtype;
 
-			/* 必须按任务注册, 不退回 wide 版 (wide 是每核每任务
-			 * 都进异常, 用户地址会拖死整机)。 */
 			ev = wind_register_user_hw_breakpoint(&attr,
 							      wrpbp_triggered,
 							      NULL, task);
@@ -585,7 +591,8 @@ static int wrpbp_set(struct task_struct *task, const WRPBP_POINT_CONFIG *points,
 		sl->watch_addr = points[i].watch_addr;
 		sl->watch_len = len;
 		sl->type = points[i].type ? points[i].type : BP_TYPE_WRITE;
-		sl->components = points[i].components ? points[i].components : HWBP_MASK_ALL;
+		sl->components = points[i].components ? points[i].components
+						      : HWBP_MASK_ALL;
 		sl->freg_base = points[i].freg_base;
 		sl->freg_mask = points[i].freg_mask;
 		sl->active = true;
@@ -596,12 +603,14 @@ static int wrpbp_set(struct task_struct *task, const WRPBP_POINT_CONFIG *points,
 		       (int)wrpbp_tgid);
 	}
 	wind_mmput(mm);
+	mutex_unlock(&wrpbp_lock);
 	return 0;
 
 fail:
 	if (mm)
 		wind_mmput(mm);
-	wrpbp_remove();
+	__wrpbp_remove_locked();
+	mutex_unlock(&wrpbp_lock);
 	return ret;
 }
 
@@ -614,6 +623,7 @@ int wrpbp_set_vec(int32_t point_index, u32 enable, u32 x, u32 y, u32 z, u32 mask
 	if (point_index >= 0)
 		lo = hi = point_index;
 
+	mutex_lock(&wrpbp_lock);
 	for (i = lo; i <= hi; i++) {
 		wrpbp_vec[i].enabled = enable != 0;
 		wrpbp_vec[i].mask = mask ? mask : HWBP_MASK_ALL;
@@ -625,6 +635,7 @@ int wrpbp_set_vec(int32_t point_index, u32 enable, u32 x, u32 y, u32 z, u32 mask
 		wrpbp_skip_pc[i] = 0;
 		atomic_set(&wrpbp_rate_cnt[i], 0);
 	}
+	mutex_unlock(&wrpbp_lock);
 	return 0;
 }
 
@@ -653,6 +664,7 @@ int wrpbp_set_fregs(const WRPBP_FREGS_REQUEST *req)
 	if (point_index >= 0)
 		lo = hi = point_index;
 
+	mutex_lock(&wrpbp_lock);
 	for (i = lo; i <= hi; i++) {
 		u32 k;
 
@@ -670,6 +682,7 @@ int wrpbp_set_fregs(const WRPBP_FREGS_REQUEST *req)
 				vals64_hi ? vals64_hi[k] : 0;
 		}
 	}
+	mutex_unlock(&wrpbp_lock);
 	return 0;
 }
 
@@ -680,6 +693,7 @@ int wrpbp_get_config(WRPBP_CONFIG *out)
 
 	if (!out)
 		return -EINVAL;
+	mutex_lock(&wrpbp_lock);
 	for (i = 0; i < BP_SLOT_MAX; i++)
 		if (wrpbp_slots[i].active)
 			active++;
@@ -696,6 +710,7 @@ int wrpbp_get_config(WRPBP_CONFIG *out)
 	out->skipped = g_wrpbp_skipped;
 	out->writes  = g_wrpbp_writes;
 	out->fails   = g_wrpbp_fails;
+	mutex_unlock(&wrpbp_lock);
 	return 0;
 }
 
@@ -722,29 +737,20 @@ int wrpbp_clear_records(int32_t point_index)
 	if (point_index >= 0)
 		lo = hi = point_index;
 
+	mutex_lock(&wrpbp_lock);
 	for (i = lo; i <= hi; i++) {
 		wrpbp_head[i] = 0;
 		wrpbp_count[i] = 0;
 	}
+	mutex_unlock(&wrpbp_lock);
 	return 0;
 }
 
 int wrpbp_remove(void)
 {
-	int i;
-
-	for (i = 0; i < BP_SLOT_MAX; i++) {
-		wrpbp_clear_slot(i);
-		memset(&wrpbp_vec[i], 0, sizeof(wrpbp_vec[i]));
-		wrpbp_rate_warned[i] = false;
-		wrpbp_rate_last[i] = 0;
-		atomic_set(&wrpbp_rate_cnt[i], 0);
-	}
-	wrpbp_tgid = 0;
-	if (wrpbp_task) {
-		put_task_struct(wrpbp_task);
-		wrpbp_task = NULL;
-	}
+	mutex_lock(&wrpbp_lock);
+	__wrpbp_remove_locked();
+	mutex_unlock(&wrpbp_lock);
 	return 0;
 }
 
