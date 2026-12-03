@@ -100,7 +100,16 @@ static u32 g_gyro_x_bits;
 static u32 g_gyro_y_bits;
 
 /* 保留 incoming 的尾数, 只换成 target 的指数。
- * 直接写固定值会让上报序列的方差突变; 这样量级还是原读数的量级。 */
+ * 直接写固定值会让上报序列的方差突变; 这样量级还是原读数的量级。
+ *
+ * 但旧实现在 incoming 远小于 target 时会把尾数左移放大, 并保留 incoming
+ * 的符号位 —— 手机静止时陀螺仪读数只剩 ±噪声, 符号随机翻转, 放大后就是
+ * ±target 量级的大幅正负抖动(自瞄乱抖的直接来源)。
+ *
+ * 修复: 加死区。当 incoming 的幅值比 target 小 GYRO_DEADBAND_EXP 个二进制
+ * 指数以上(即手机基本静止, 只剩噪声), 直接输出 target, 不再保留噪声符号。 */
+#define GYRO_DEADBAND_EXP 6   /* incoming < target/64 时视为静止 */
+
 static u32 gyro_rescale(u32 incoming, u32 target)
 {
 	int e_in, e_tgt, d;
@@ -120,8 +129,8 @@ static u32 gyro_rescale(u32 incoming, u32 target)
 		mant >>= d;
 	} else {
 		d = e_tgt - e_in;
-		if (d > 24)
-			return target;
+		if (d > 24 || d >= GYRO_DEADBAND_EXP)
+			return target;   /* 静止噪声: 直接 target, 不带符号 */
 		mant <<= d;
 	}
 
