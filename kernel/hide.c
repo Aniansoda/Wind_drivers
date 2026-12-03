@@ -69,6 +69,7 @@ static int kp_filldir_n;
 /* 诊断计数: 通过 /sys/module/wind/parameters/diag 读 */
 u64 g_wind_hide_hits;
 u64 g_wind_hide_calls;
+u64 g_wind_hide_entry;   /* kretprobe entry 命中次数: 判断探针到底有没有触发 */
 int g_wind_hide_probes;
 
 static int filldir64_pre_handler(struct kprobe *p, struct pt_regs *regs);
@@ -203,11 +204,9 @@ struct hide_gd_args {
 	unsigned int count;
 };
 
-static struct kretprobe hide_gd_krp = {
-	.kp.symbol_name = "__arm64_sys_getdents64",
-	.data_size = sizeof(struct hide_gd_args),
-	.maxactive = 32,
-};
+#define HIDE_GD_MAX 3
+static struct kretprobe hide_gd_krp[HIDE_GD_MAX];
+static int hide_gd_n;
 
 static int hide_gd_entry(struct kretprobe_instance *ri, struct pt_regs *regs)
 {
@@ -222,6 +221,7 @@ static int hide_gd_entry(struct kretprobe_instance *ri, struct pt_regs *regs)
 	 * 拿到的是垃圾，之前 calls=0 就是这个原因。
 	 */
 	uregs = (struct pt_regs *)regs->regs[0];
+	g_wind_hide_entry++;
 	if (!uregs)
 		return 0;
 	a->buf = (void __user *)uregs->regs[1];
@@ -277,6 +277,7 @@ static int hide_gd_ret(struct kretprobe_instance *ri, struct pt_regs *regs)
 	bool valid = false;
 	int hidden;
 
+	g_wind_hide_calls++;
 	if (n <= 0 || !a->buf)
 		return 0;
 	if (!READ_ONCE(hidden_file_count) && !READ_ONCE(hidden_pid_count))
@@ -284,8 +285,6 @@ static int hide_gd_ret(struct kretprobe_instance *ri, struct pt_regs *regs)
 	/* 开机早期(init)的目录枚举一律不碰: 即使过滤逻辑有 bug 也伤不到开机 */
 	if (current->tgid <= 1)
 		return 0;
-
-	g_wind_hide_calls++;
 	hidden = hide_gd_validate(a->buf, n, &valid);
 	if (!valid || hidden == 0)
 		return 0;
@@ -326,24 +325,51 @@ static int hide_gd_ret(struct kretprobe_instance *ri, struct pt_regs *regs)
 	return 0;
 }
 
+/*
+ * 候选符号表: 不同内核/配置下真正被调用的那个不一样。
+ *   __arm64_sys_*  syscall wrapper (CONFIG_ARCH_HAS_SYSCALL_WRAPPER)
+ *   __se_sys_*     老一点的 seccomp 包装层
+ *   ksys_*         无 wrapper 的内核直接调用
+ * 三个都挂上, 谁触发谁干活; 重复处理不会发生(每个 syscall 只走一条路径)。
+ */
+static const char *const hide_gd_syms[HIDE_GD_MAX] = {
+	"__arm64_sys_getdents64",
+	"ksys_getdents64",
+	"__se_sys_getdents64",
+};
+
 static int hide_gd_install(void)
 {
-	int ret;
+	int i;
 
-	if (hide_gd_krp.kp.addr)
+	if (hide_gd_n)
 		return 0;
-	hide_gd_krp.kp.symbol_name = "__arm64_sys_getdents64";
-	hide_gd_krp.entry_handler = hide_gd_entry;
-	hide_gd_krp.handler = hide_gd_ret;
-	ret = register_kretprobe(&hide_gd_krp);
-	if (ret) {
-		pr_info("[wind-hide] getdents64 kretprobe 失败 %d\n", ret);
-		memset(&hide_gd_krp.kp, 0, sizeof(hide_gd_krp.kp));
-		return ret;
+
+	for (i = 0; i < HIDE_GD_MAX; i++) {
+		struct kretprobe *krp;
+		int ret;
+
+		if (hide_gd_n >= HIDE_GD_MAX)
+			break;
+		krp = &hide_gd_krp[hide_gd_n];
+		memset(krp, 0, sizeof(*krp));
+		krp->kp.symbol_name = hide_gd_syms[i];
+		krp->entry_handler = hide_gd_entry;
+		krp->handler = hide_gd_ret;
+		krp->data_size = sizeof(struct hide_gd_args);
+		krp->maxactive = 32;
+		ret = register_kretprobe(krp);
+		if (ret == 0) {
+			pr_info("[wind-hide] kretprobe 挂在 %s\n", hide_gd_syms[i]);
+			hide_gd_n++;
+		} else {
+			pr_info("[wind-hide] kretprobe 挂 %s 失败 %d\n",
+				hide_gd_syms[i], ret);
+			krp->kp.addr = NULL;
+		}
 	}
-	g_wind_hide_probes = 1;
-	pr_info("[wind-hide] kretprobe 挂在 __arm64_sys_getdents64\n");
-	return 0;
+	g_wind_hide_probes = hide_gd_n;
+	return hide_gd_n ? 0 : -ENOENT;
 }
 
 int wind_hide_mode_get(void)

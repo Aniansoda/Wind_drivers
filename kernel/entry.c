@@ -58,6 +58,7 @@ static int wind_diag_get(char *buf, const struct kernel_param *kp)
 	extern int paras_host_id(void);
 	u64 pr = 0, pb = 0;
 	extern u64 g_wind_hide_calls;
+	extern u64 g_wind_hide_entry;
 	extern int g_wind_hide_probes;
 	extern int wind_hide_mode_get(void);
 
@@ -66,7 +67,7 @@ static int wind_diag_get(char *buf, const struct kernel_param *kp)
 	return sysfs_emit(buf, "clonebp: %s\npagehook: %s\nsharemem: %s\nhide: mode=%d probes=%d calls=%llu hits=%llu\nparas: host=%s(%d) reqs=%llu bad=%llu\n",
 			  g_wind_diag_cb, g_wind_diag_ph, g_wind_diag_sm,
 			  wind_hide_mode_get(), g_wind_hide_probes,
-			  g_wind_hide_calls, g_wind_hide_hits,
+			  g_wind_hide_entry, g_wind_hide_calls, g_wind_hide_hits,
 			  paras_host_name(), paras_host_id(), pr, pb);
 }
 
