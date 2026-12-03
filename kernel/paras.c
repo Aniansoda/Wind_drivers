@@ -148,7 +148,15 @@ struct paras_cpu {
 	u64 reqs;
 	u64 bad;
 };
-static DEFINE_PER_CPU(struct paras_cpu, paras_cpu_state);
+/*
+ * 不用模块 per-cpu: 模块的 .data..percpu 段要在装载时单独分配, Android GKI
+ * 上这一步经常直接失败 —— dmesg 里就是
+ *   wind: Could not allocate 36 bytes percpu data
+ * 整个驱动装不上 (insmod: Out of memory)。
+ * 改成 NR_CPUS 大小的普通数组 + 原始 CPU 号索引, 语义一样, 不占 per-cpu 段。
+ */
+static struct paras_cpu paras_cpu_state[NR_CPUS];
+#define paras_slot() (&paras_cpu_state[raw_smp_processor_id()])
 
 static char g_paras_host[24] = "off";
 static int  g_paras_host_id;
@@ -165,7 +173,7 @@ void paras_stats(u64 *reqs, u64 *bad)
 /* ---------------- 核心: 识别并处理 ---------------- */
 static noinline int paras_try(void __user *buf, unsigned long len)
 {
-	struct paras_cpu *c = this_cpu_ptr(&paras_cpu_state);
+	struct paras_cpu *c = paras_slot();
 	struct paras_hdr h;
 	long ret;
 

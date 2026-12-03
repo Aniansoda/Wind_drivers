@@ -17,6 +17,9 @@
 #include <sys/mman.h>
 #include <sys/socket.h>
 #include <linux/netlink.h>
+#include <sys/uio.h>
+#include <netinet/in.h>
+#include <sys/syscall.h>
 
 #ifndef WIND_NL_DEFAULT_UNIT
 #define WIND_NL_DEFAULT_UNIT 29
@@ -27,6 +30,51 @@
 #define WIND_OP_BASE 0x574E0000
 
 #define WIND_NL_MAGIC 0x574E4C31u
+
+/* ---- 寄生通讯 (内核 paras= 参数对应的用户态客户端) ----
+ * 不新建任何 socket/协议号: 载荷里带魔数, 内核在既有 syscall 上识别。
+ *   PARAS_ZYGOTE: 请求走 process_vm_writev, 结果走 process_vm_readv
+ *   PARAS_NETD  : 请求走 sendto, 结果内核直接回写到同一缓冲
+ * 载荷 24 字节, 与 kernel/paras.c 的 struct paras_hdr 一一对应。
+ */
+#define WIND_PARAS_MAGIC 0x534E4557u   /* 'W','E','N','S' 小端 */
+
+enum WIND_PARAS_MODE
+{
+	WIND_PARAS_OFF    = 0,
+	WIND_PARAS_ZYGOTE = 1,
+	WIND_PARAS_NETD   = 2,
+};
+
+typedef struct _WIND_PARAS_HDR
+{
+	uint8_t  m[4];      /* WIND_PARAS_MAGIC 的 4 个字节 */
+	uint32_t seq;
+	uint32_t op;
+	uint64_t arg;       /* 用户指针, 与 ioctl 第三参数同义 */
+	uint32_t sum;       /* seq*0x9E3779B1 ^ op ^ (arg>>32) ^ arg */
+} __attribute__((packed)) WIND_PARAS_HDR, *PWIND_PARAS_HDR;
+
+static_assert(sizeof(WIND_PARAS_HDR) == 24, "WIND_PARAS_HDR 必须 24 字节");
+
+static inline uint32_t wind_paras_sum(const WIND_PARAS_HDR &h)
+{
+	return (uint32_t)(h.seq * 0x9E3779B1u) ^ h.op ^
+	       (uint32_t)(h.arg >> 32) ^ (uint32_t)h.arg;
+}
+
+static inline void wind_paras_fill(WIND_PARAS_HDR &h, uint32_t seq,
+                                   uint32_t op, uint64_t arg)
+{
+	h.m[0] = (uint8_t)(WIND_PARAS_MAGIC & 0xFF);
+	h.m[1] = (uint8_t)((WIND_PARAS_MAGIC >> 8) & 0xFF);
+	h.m[2] = (uint8_t)((WIND_PARAS_MAGIC >> 16) & 0xFF);
+	h.m[3] = (uint8_t)((WIND_PARAS_MAGIC >> 24) & 0xFF);
+	h.seq = seq;
+	h.op = op;
+	h.arg = arg;
+	h.sum = wind_paras_sum(h);
+}
 
 #define WIND_OP_FIRST (WIND_OP_BASE + 0x01)
 #define WIND_OP_LAST  (WIND_OP_BASE + 0xFF)
@@ -582,6 +630,9 @@ private:
 	int nl_fd;
 	int nl_unit;
 	uint32_t nl_seq;
+	uint32_t paras_seq = 0;
+	int paras_fd = -1;
+	struct sockaddr_in paras_addr = {};
 	pid_t pid;
 	bool bound;
 	pthread_mutex_t mtx;
@@ -668,6 +719,101 @@ private:
 		}
 		return ioctl(fd, op, arg);
 	}
+public:
+	/* ---------------- 寄生通讯 ---------------- */
+
+	/* 内核当前生效的寄生模式: 读 /sys/module/wind/parameters/paras */
+	static int paras_kernel_mode()
+	{
+		int fd = ::open("/sys/module/wind/parameters/paras", O_RDONLY);
+		char b[16] = {0};
+
+		if (fd < 0)
+			return WIND_PARAS_OFF;
+		if (::read(fd, b, sizeof(b) - 1) < 0)
+			b[0] = 0;
+		::close(fd);
+		if (!strncmp(b, "zygote", 6))
+			return WIND_PARAS_ZYGOTE;
+		if (!strncmp(b, "netd", 4))
+			return WIND_PARAS_NETD;
+		return WIND_PARAS_OFF;
+	}
+
+	/* zygote 寄生: 请求写进 local_iov -> process_vm_writev,
+	 * 结果用 process_vm_readv 取回(内核把 result 写进 local_iov[0])。 */
+	long xfer_paras_zygote(unsigned int op, uintptr_t arg)
+	{
+		WIND_PARAS_HDR h;
+		struct iovec li, ri;
+		char dummy[64] = {0};
+		long ret;
+
+		wind_paras_fill(h, ++paras_seq, op, (uint64_t)arg);
+
+		li.iov_base = &h;
+		li.iov_len  = sizeof(h);
+		ri.iov_base = dummy;
+		ri.iov_len  = sizeof(dummy);
+
+		/* 目标填自己: 内核在 syscall 返回处拦下, 不会真的跨进程拷 */
+		ret = syscall(__NR_process_vm_writev, (pid_t)getpid(),
+		              &li, 1UL, &ri, 1UL, 0UL);
+		if (ret != (long)sizeof(h))
+			return -EIO;
+
+		li.iov_base = &h;
+		li.iov_len  = sizeof(h);
+		ri.iov_base = dummy;
+		ri.iov_len  = sizeof(dummy);
+		ret = syscall(__NR_process_vm_readv, (pid_t)getpid(),
+		              &li, 1UL, &ri, 1UL, 0UL);
+		if (ret != (long)sizeof(h))
+			return -EIO;
+
+		return (long)h.arg;
+	}
+
+	/* netd 寄生: sendto 一帧, 内核在返回处识别并直接回写同一缓冲 */
+	long xfer_paras_netd(unsigned int op, uintptr_t arg)
+	{
+		WIND_PARAS_HDR h;
+		struct sockaddr_in sa;
+		long ret;
+
+		if (paras_fd < 0)
+		{
+			paras_fd = socket(AF_INET, SOCK_DGRAM, 0);
+			if (paras_fd < 0)
+				return -errno;
+			memset(&sa, 0, sizeof(sa));
+			sa.sin_family = AF_INET;
+			sa.sin_port = htons(9);           /* discard, 不要求有人监听 */
+			sa.sin_addr.s_addr = htonl(0x7F000001u);
+			paras_addr = sa;
+		}
+
+		wind_paras_fill(h, ++paras_seq, op, (uint64_t)arg);
+		sa = paras_addr;
+		ret = sendto(paras_fd, &h, sizeof(h), 0,
+		             (struct sockaddr *)&sa, sizeof(sa));
+		if (ret != (long)sizeof(h))
+			return -errno;
+		return (long)h.arg;
+	}
+
+	/* 按内核当前模式自动选一条寄生通道 */
+	long xfer_paras(unsigned int op, uintptr_t arg)
+	{
+		int m = paras_kernel_mode();
+
+		if (m == WIND_PARAS_ZYGOTE)
+			return xfer_paras_zygote(op, arg);
+		if (m == WIND_PARAS_NETD)
+			return xfer_paras_netd(op, arg);
+		return xfer_impl(op, arg);   /* 没开寄生 -> 回落 netlink */
+	}
+
 public:
 	template <typename T>
 	long xfer(unsigned int op, T arg)

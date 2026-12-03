@@ -268,13 +268,19 @@ static int module_loaded(void)
 	FILE *p;
 	char line[256];
 	int found = 0;
+	size_t n = strlen(MOD_NAME);
 
-	/* lsmod 不一定有, 用 /proc/modules 更稳 */
+	/* 首选 /sys/module: 模块一旦加载, 这个目录必在, 且不受 lsmod 裁剪影响 */
+	if (access("/sys/module/" MOD_NAME, F_OK) == 0)
+		return 1;
+
+	/* 回退 /proc/modules: 必须整名匹配, 否则 "wind" 会误命中 "windfoo" */
 	p = fopen("/proc/modules", "r");
 	if (!p)
 		return 0;
 	while (fgets(line, (int)sizeof(line), p)) {
-		if (!strncmp(line, MOD_NAME " ", sizeof(MOD_NAME))) {
+		if (!strncmp(line, MOD_NAME, n) &&
+		    (line[n] == ' ' || line[n] == '\t' || line[n] == '\n')) {
 			found = 1;
 			break;
 		}
