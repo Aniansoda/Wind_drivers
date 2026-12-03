@@ -38,6 +38,7 @@
 
 #include "comm.h"
 #include "paras.h"
+#include "nlcomm.h"   /* wind_dispatch_ioctl */
 
 extern bool g_wind_unloading;
 
