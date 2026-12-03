@@ -76,30 +76,40 @@ static int filldir64_pre_handler(struct kprobe *p, struct pt_regs *regs)
 {
 	const char *name;
 	int namlen;
-	unsigned long *pname;
-	unsigned long *plen;
 
 	(void)p;
 
 #if defined(CONFIG_ARM64)
-	pname = &regs->regs[1];
-	plen  = &regs->regs[2];
+	{
+		unsigned long long addr = regs->regs[1];
+		unsigned long long len  = regs->regs[2];
+
+		name   = (const char *)(uintptr_t)addr;
+		namlen = (int)len;
+	}
 #elif defined(CONFIG_X86_64)
-	pname = &regs->si;
-	plen  = &regs->dx;
+	{
+		unsigned long addr = regs->si;
+		unsigned long len  = regs->dx;
+
+		name   = (const char *)(uintptr_t)addr;
+		namlen = (int)len;
+	}
 #else
 	return 0;
 #endif
-
-	name   = (const char *)*pname;
-	namlen = (int)*plen;
 
 	if (!name || namlen <= 0 || namlen >= NAME_MAX)
 		return 0;
 
 	if (name_is_hidden(name, namlen)) {
-		*pname = (unsigned long)dot_name;
-		*plen  = 1;
+#if defined(CONFIG_ARM64)
+		regs->regs[1] = (unsigned long long)(uintptr_t)dot_name;
+		regs->regs[2] = 1;
+#elif defined(CONFIG_X86_64)
+		regs->si = (unsigned long)(uintptr_t)dot_name;
+		regs->dx = 1;
+#endif
 	}
 	return 0;
 }
