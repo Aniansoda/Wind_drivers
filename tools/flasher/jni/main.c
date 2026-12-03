@@ -41,20 +41,29 @@
 #define K_BGBLU "\033[44m"
 #define K_UND "\033[4m"
 
-#define TAG K_CYA "[+]" K_RST
+#define TAG K_CYA "[ + ]" K_RST
 
 static void banner(void)
 {
+    fputs(K_CYA K_BLD
+	      "\n"
+	      "██╗    ██╗██╗███╗   ██╗██████╗ \n"
+	      "██║    ██║██║████╗  ██║██╔══██╗\n"
+	      "██║ █╗ ██║██║██╔██╗ ██║██║  ██║\n"
+	      "██║███╗██║██║██║╚██╗██║██║  ██║\n"
+	      "╚███╔███╔╝██║██║ ╚████║██████╔╝\n"
+	      " ╚══╝╚══╝ ╚═╝╚═╝  ╚═══╝╚═════╝ \n"
+	      K_RST, stdout);
 	fputs("\n", stdout);
 	fputs(K_BGCYA K_BLD K_WHT "  WIND DRIVERS  " K_RST "  " K_CYN K_BLD
-	      "内核驱动 · 刷入器" K_RST "\n", stdout);
+	      "内核驱动 · 加载器" K_RST "\n", stdout);
 	fputs(K_GRY "  ──────────────────────────────────────────────" K_RST "\n", stdout);
 	fputs("  " K_MAG "频道 @Winddrivers" K_RST "  ·  " K_GRY
 	      "Tomie 维护" K_RST "\n\n", stdout);
 	fflush(stdout);
 }
 
-/* 统一输出: 每行都以 [+] 开头, 颜色区分轻重 */
+/* 统一输出: 每行都以 [ + ] 开头, 颜色区分轻重 */
 static void klog(const char *color, const char *fmt, ...)
 {
 	va_list ap;
@@ -91,8 +100,6 @@ struct cfg {
 	int  paras;                 /* 0=netlink 1=zygote 2=netd */
 };
 
-/* 这台机器是不是 ColorOS/OPPO 系 (一加/真我)。只有那一系才有 oplus_* 的
- * proc 后门; vivo/iQOO 上强行去抹这些节点没有好处, 反而容易误伤。 */
 static int brand_is_oppo(void)
 {
 	FILE *pf = popen("getprop ro.product.brand 2>/dev/null; "
@@ -125,7 +132,6 @@ static void cfg_defaults(struct cfg *c)
 	c->paras         = 0;
 }
 
-/* 读一行, 去掉行尾空白。返回 0 表示读到内容 */
 static int read_line(char *buf, size_t cap)
 {
 	size_t n;
@@ -155,7 +161,6 @@ static int ask01(const char *title, int def)
 	return (v == 0 || v == 1) ? v : def;
 }
 
-/* 1-是 / 2-否, 回车取默认。ask01 的 0-关/1-开 文案套在"要不要卸载"上会误导 */
 static int ask_yn(const char *title, int def)
 {
 	char line[32];
@@ -169,11 +174,6 @@ static int ask_yn(const char *title, int def)
 	return line[0] == '1';
 }
 
-/* 通讯方式: 与内核 module param paras= 一一对应
- * 1 netlink  —— 私有 AF_NETLINK 协议号(默认)
- * 2 zygote   —— 寄生 process_vm_readv/writev
- * 3 netd     —— 寄生 sendto/recvfrom
- */
 static const char *kParasArg[]  = { "off", "zygote", "netd", "uring" };
 static const char *kParasName[] = {
 	"Netlink 私有协议",
@@ -182,10 +182,10 @@ static const char *kParasName[] = {
 	"io_uring 寄生",
 };
 static const char *kParasDesc[] = {
-	"独立 AF_NETLINK 协议号，最稳，可见性最高",
-	"寄生 process_vm_readv/writev，仅调试/注入工具会用",
+	"独立 AF_NETLINK 协议号，最稳定，可见性最高",
+	"寄生 process_vm_readv/writev",
 	"寄生 sendto/recvfrom，混在 DNS/UDP 流量里",
-	"借用 io_uring_enter 的 argp 缓冲，零额外 syscall",
+	"借用 io_uring_enter 的 argp 缓冲",
 };
 #define PARAS_CNT ((int)(sizeof(kParasArg) / sizeof(kParasArg[0])))
 
@@ -196,7 +196,7 @@ static void choose_comm(struct cfg *c)
 	int cur = (c->paras >= 0 && c->paras < PARAS_CNT) ? c->paras : 0;
 
 	section("通讯方式");
-	printf(K_GRY "  选择驱动与 App 之间的通讯通道\n\n" K_RST);
+	printf(K_GRY "  选择驱动与内核之间的通讯通道\n\n" K_RST);
 	for (i = 0; i < PARAS_CNT; i++) {
 		const char *mark = (i == cur) ? K_GRN "  ●" K_RST
 		                              : K_GRY "   " K_RST;
@@ -265,7 +265,6 @@ static void save_cfg(const struct cfg *c)
 	k_ok("配置已存 %s", CFG_PATH);
 }
 
-/* 跑一条命令, 返回退出码; 失败返回 -1 */
 static int run(char *const argv[])
 {
 	pid_t pid;
@@ -294,11 +293,9 @@ static int module_loaded(void)
 	int found = 0;
 	size_t n = strlen(MOD_NAME);
 
-	/* 首选 /sys/module: 模块一旦加载, 这个目录必在, 且不受 lsmod 裁剪影响 */
 	if (access("/sys/module/" MOD_NAME, F_OK) == 0)
 		return 1;
 
-	/* 回退 /proc/modules: 必须整名匹配, 否则 "wind" 会误命中 "windfoo" */
 	p = fopen("/proc/modules", "r");
 	if (!p)
 		return 0;
@@ -331,7 +328,6 @@ int main(int argc, char **argv)
 
 	banner();
 
-	/* 非 root 自举: 用 su -c 重新执行自己 */
 	if (getuid() != 0) {
 		char self[512];
 		char cmd[1024];
@@ -349,8 +345,6 @@ int main(int argc, char **argv)
 		return 1;
 	}
 
-	/* 没给 ko 路径: 先从内嵌载荷里解一个出来。
-	 * 表是空的 (仓库里的占位版) 就退回读文件。 */
 	if (argc <= 1 && wind_payload_cnt > 0) {
 		int prc = wind_payload_extract(ko);
 
@@ -366,7 +360,6 @@ int main(int argc, char **argv)
 
 	cfg_defaults(&c);
 
-	/* 上次配置 */
 	if (access(CFG_PATH, R_OK) == 0) {
 		struct cfg old;
 
@@ -391,7 +384,6 @@ int main(int argc, char **argv)
 		}
 	}
 
-	/* 是否加载 */
 	section("加载");
 	printf(K_GRY "  准备把驱动加载进当前内核\n\n" K_RST);
 	printf(K_YEL "  是否加载 Wind 驱动" K_RST " " K_DIM "[1-是/2-否]" K_RST ": ");
@@ -401,32 +393,29 @@ int main(int argc, char **argv)
 		return 0;
 	}
 
-	/* 通讯方式: 第一项, 决定后面所有功能走哪条通道 */
 	choose_comm(&c);
-
+    c.force_load    = ask01("强制加载", 1);
 	section("反检测");
-	c.hide_driver   = ask01("隐藏驱动", 1);
+	c.hide_driver   = ask01("隐藏驱动痕迹", 1);
 	{
 		const int oppo = brand_is_oppo();
 
 		if (!oppo)
 			k_dim("非 ColorOS 机型, 默认不碰 oplus proc 节点");
-		c.oppo_backdoor = ask01("屏蔽一加后门", oppo ? 1 : 0);
+		c.oppo_backdoor = ask01("杀死ColorOS后门", oppo ? 1 : 0);
 	}
-	c.force_load    = ask01("强制加载", 1);
 
 	section("游戏功能");
 	printf(K_GRY "  以下与游戏进程相关, 可单独关闭\n" K_RST);
 	c.gyro     = ask01("陀螺仪控制", 1);
-	c.hide_pid = ask01("pid 隐藏", 1);
-	c.hide_gpu = ask01("GPU 隐藏", 1);
+	c.hide_pid = ask01("进程隐藏", 1);
+	c.hide_gpu = ask01("GPU隐藏", 1);
 
 	save_cfg(&c);
 
 do_load:
-	/* 检测到已刷入: 先问, 不替用户做主 */
 	if (module_loaded()) {
-		k_warn("检测到 %s 已经在内核里", MOD_NAME);
+		k_warn("检测到 %s 已刷入过", MOD_NAME);
 		if (!ask_yn("要卸载后重装吗", 1)) {
 			k_info("保留现有模块, 本次不卸载也不重复加载");
 			return 0;
@@ -438,14 +427,12 @@ do_load:
 
 			k_info("卸载已加载的 %s", MOD_NAME);
 			if (run(rm) != 0) {
-				k_err("rmmod 失败 (模块还在被调用 / 设备忙)");
+				k_err("卸载失败 (模块还在被调用 / 设备忙)");
 				if (!ask_yn("仍然继续加载新模块", 0)) {
 					k_dim("已中止");
 					return 0;
 				}
 			} else {
-				/* 等 /proc/modules 里真消失。
-				 * rmmod 返回后条目不是立刻没的, 紧接着 insmod 会 EEXIST。 */
 				for (i = 0; i < 30 && module_loaded(); i++)
 					usleep(100000);
 				if (module_loaded()) {
@@ -458,9 +445,7 @@ do_load:
 			}
 		}
 	}
-
-
-	/* 加载 */
+	
 	{
 		char a_hd[32], a_hp[32], a_hg[32], a_ob[32], a_fl[32], a_gy[32];
 		char a_ps[32], a_kp[320];
@@ -489,20 +474,14 @@ do_load:
 		ins[9]  = a_kp;
 		ins[10] = NULL;
 
-		k_dim("参数: %s %s %s %s %s %s %s", a_hd, a_hp, a_hg, a_ob, a_fl, a_gy, a_ps);
-		k_info("insmod 中 ...");
 		rc = run(ins);
 		if (rc != 0) {
-			/* toybox 的 insmod 没有 -f, CONFIG_MODULE_FORCE_LOAD 也不一定开。
-			 * 以前那次 "-f" 会被当成模块路径, 报 No such file or directory,
-			 * 把真正的错误盖住了。直接打内核日志。 */
-			k_err("insmod 失败 rc=%d, 下面看内核原因", rc);
+			k_err("刷入失败 rc=%d, 下面看内核原因", rc);
 			dump_dmesg();
 			return rc;
 		}
 	}
 
-	/* 载入结果提示: 寄生通道与 netlink 走不同文案, 各重复五遍 */
 	{
 		int i;
 		const char *msg = (c.paras != 0)
@@ -515,7 +494,7 @@ do_load:
 	sleep(1);
 
 	if (module_loaded())
-		k_ok("模块在线");
+		k_ok("Wind驱动模块在线ok");
 	else
 		k_warn("/proc/modules 里没有 (hide_driver 生效时正常)");
 	return 0;
