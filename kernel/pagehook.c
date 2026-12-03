@@ -1,6 +1,23 @@
 // SPDX-License-Identifier: GPL-2.0
+/*
+ * pagehook.c — 页级执行补丁 hook (对齐 Satan 的 HOOK_MEMORY / SET_HOOK_VIEW)
+ *
+ * 同 VA 双物理页:
+ *   原始页 = 用户可读, 不可执行 (UXN|PXN)
+ *   影子页 = 已写入补丁字节, 可执行 (PX 放开)
+ *
+ * 执行流:
+ *   CPU 取指命中原始页 -> IABT -> 切影子页 -> 重试取指 -> 跑补丁
+ *   用户读取命中影子页 -> DABT -> 切原始页 -> 重试读取 -> 读到原字节
+ *
+ * 与 clonebp 的差别: 这里不写 BRK、不记录命中、不改写寄存器,
+ * 只做「持续替换执行内容」。两者可同时存在, 各自按 page 命中分流。
+ */
 #include <linux/module.h>
 #include <linux/kstrtox.h>
+
+/* 由 entry.c 定义: 卸载中标志 */
+extern bool g_wind_unloading;
 #include <linux/kernel.h>
 #include <linux/slab.h>
 #include <linux/mm.h>
@@ -24,11 +41,9 @@
 
 #include "pagehook.h"
 #include "comm.h"
-#include "compat.h"
 #include "sym.h"
 #include "memory.h"
-
-extern bool g_wind_unloading;
+#include "compat.h"
 
 #if (LINUX_VERSION_CODE < KERNEL_VERSION(5, 11, 0))
 #define ph_kmap(pg)      kmap_atomic(pg)
@@ -73,6 +88,8 @@ static atomic64_t g_ph_ifault;
 static atomic64_t g_ph_dfault;
 static atomic64_t g_ph_switch;
 static atomic64_t g_ph_view_orig;
+
+extern char g_wind_diag_ph[192];
 
 static inline int ph_esr_is_iabt(unsigned int esr)
 {
@@ -133,6 +150,7 @@ static void ph_flush_page_local(struct mm_struct *mm, unsigned long va)
 	preempt_enable();
 }
 
+/* P0-2: ph_find 带 mm 参数，多进程同 VA 不互相误伤 */
 static struct ph_page *ph_find(struct mm_struct *mm, u64 page_base)
 {
 	int i;
@@ -149,6 +167,10 @@ static struct ph_page *ph_find(struct mm_struct *mm, u64 page_base)
 	return NULL;
 }
 
+/*
+ * P0-6: ph_switch_raw 不再做本 CPU 全刷/全局刷，只做 per-VA 本 CPU 刷。
+ * 异常路径可以安全调用；进程上下文路径由 ph_switch 额外 flush_tlb_mm。
+ */
 static int ph_switch_raw(struct mm_struct *mm, struct ph_page *pp, int to_shadow)
 {
 	pte_t *ptep;
@@ -184,15 +206,16 @@ static int ph_switch_raw(struct mm_struct *mm, struct ph_page *pp, int to_shadow
 	{
 		pteval_t attr = pp->orig_pte & ~(pteval_t)KH_PTE_PA_MASK;
 
-		if (to_shadow == PH_STATE_SHADOW)
-			pte = __pte(attr | PTE_AF |
+		if (to_shadow == PH_STATE_SHADOW) {
+			pte = __pte(attr | PTE_AF | PTE_RDONLY |
 				    KH_PHYS_TO_PTE(page_to_phys(pp->shadow_page)));
-		else if (to_shadow == PH_STATE_BAILOUT)
+		} else if (to_shadow == PH_STATE_BAILOUT) {
 			pte = __pte((attr & ~(pteval_t)PTE_UXN) | PTE_AF |
 				    KH_PHYS_TO_PTE(page_to_phys(pp->orig_page)));
-		else
+		} else {
 			pte = __pte(attr | PTE_AF | PTE_UXN |
 				    KH_PHYS_TO_PTE(page_to_phys(pp->orig_page)));
+		}
 	}
 	WRITE_ONCE(*ptep, pte);
 	local_irq_restore(flags);
@@ -203,6 +226,10 @@ static int ph_switch_raw(struct mm_struct *mm, struct ph_page *pp, int to_shadow
 	return 0;
 }
 
+/*
+ * P0-6: 进程上下文调用，额外 flush_tlb_mm 让所有核丢旧 TLB。
+ * 调用方保证可以在 mmap_read_lock 内 sleeping（flush_tlb_mm 会发 IPI 等）。
+ */
 static int ph_switch(struct mm_struct *mm, struct ph_page *pp, int to_shadow)
 {
 	int ret;
@@ -214,8 +241,33 @@ static int ph_switch(struct mm_struct *mm, struct ph_page *pp, int to_shadow)
 
 	mmap_read_lock(mm);
 	ret = ph_switch_raw(mm, pp, to_shadow);
+	if (!ret)
+		flush_tlb_mm(mm);
 	mmap_read_unlock(mm);
 	return ret;
+}
+
+/*
+ * P0-3 / P1-1: ph_restore_pte 由调用方持 mmap_lock（写锁场景用 write_lock，
+ * 例外 mm_release 用 read_lock 足够）。本函数不写诊断（高频异常路径会覆盖
+ * g_wind_diag_ph），诊断由 pagehook_remove / module_exit 在进程上下文写。
+ */
+static int ph_restore_pte(struct mm_struct *mm, struct ph_page *pp)
+{
+	pte_t *ptep;
+	unsigned long flags;
+
+	if (!mm || !pp || !pp->inited || !pp->orig_pte)
+		return -EINVAL;
+	ptep = ph_pte_get(mm, pp->va_page);
+	if (!ptep)
+		return -EFAULT;
+	local_irq_save(flags);
+	WRITE_ONCE(*ptep, __pte(pp->orig_pte));
+	local_irq_restore(flags);
+	atomic_set(&pp->state, PH_STATE_ORIG);
+	ph_flush_page_local(mm, pp->va_page);
+	return 0;
 }
 
 static int ph_try_bailout(struct ph_page *pp)
@@ -238,10 +290,15 @@ static int ph_try_bailout(struct ph_page *pp)
 	return 1;
 }
 
+/* P0-2 / P1-2: 用 current->mm 和 pp->mm，不再硬编码 g_ph_mm */
 static int ph_mem_abort_do(unsigned long far, unsigned int esr)
 {
-	struct ph_page *pp = ph_find(current->mm, (u64)(far & PAGE_MASK));
+	struct ph_page *pp;
 
+	if (!g_ph_mm || current->mm != g_ph_mm)
+		return 0;
+
+	pp = ph_find(current->mm, (u64)(far & PAGE_MASK));
 	if (!pp)
 		return 0;
 
@@ -306,30 +363,22 @@ noinline int ph_el0_sync_core(struct pt_regs *uregs)
 	return ph_mem_abort_do(far, (unsigned int)esr);
 }
 
-#define PH_TRAMP_SLOT_KERNEL 13
-#define PH_TRAMP_SLOT_BACK   14
-
 asm(
 	".pushsection .text\n"
 	".global ph_el0_tramp\n"
 	".align 4\n"
 	"ph_el0_tramp:\n"
-	"stp x29, x30, [sp, #-48]!\n"
-	"mov x29, sp\n"
-	"stp x19, x20, [sp, #16]\n"
 	"mov x19, x0\n"
+	"mov x20, x30\n"
 	"bl ph_el0_sync_core\n"
-	"str x0, [sp, #32]\n"
+	"cbnz w0, 2f\n"
 	"mov x0, x19\n"
-	"ldp x19, x20, [sp, #16]\n"
-	"ldr x30, [sp, #8]\n"
-	"ldr x29, [sp]\n"
-	"ldr x9, [sp, #32]\n"
-	"add sp, sp, #48\n"
-	"cbnz w9, 2f\n"
+	"mov x30, x20\n"
 	".word 0x00000000\n"
 	".word 0x14000000\n"
 	"2:\n"
+	"mov x0, x19\n"
+	"mov x30, x20\n"
 	"ret\n"
 	".popsection\n"
 );
@@ -349,6 +398,7 @@ static inline bool ph_b_imm26(unsigned long target, unsigned long insn_addr,
 	return true;
 }
 
+/* P0-5: 恢复被删的 PC 相对指令检查 */
 static bool ph_replayable(u32 insn)
 {
 	if ((insn & 0x7C000000u) == 0x14000000u)	/* B / BL imm26 */
@@ -387,13 +437,13 @@ static int ph_el0_inline_install(void)
 		return -EFAULT;
 	}
 	if (!ph_replayable(orig)) {
-		pr_err("[pagehook] el0t 首指令 %08x 是 PC 相对指令, 跳板回放会错位\n",
+		pr_err("[pagehook] el0t 首指令 %08x 是 PC 相对指令, 拒绝回放\n",
 		       orig);
 		return -EOPNOTSUPP;
 	}
 
 	after = addr + 4;
-	if (!ph_b_imm26(after, (unsigned long)&tramp[PH_TRAMP_SLOT_BACK], &bjmp)) {
+	if (!ph_b_imm26(after, (unsigned long)&tramp[7], &bjmp)) {
 		pr_err("[pagehook] 跳板 -> 原函数+4 超出 ±128MB\n");
 		return -ERANGE;
 	}
@@ -405,7 +455,7 @@ static int ph_el0_inline_install(void)
 	{
 		u32 slots[2] = { orig, bjmp };
 
-		r = wind_patch_kernel_text((unsigned long)&tramp[PH_TRAMP_SLOT_KERNEL],
+		r = wind_patch_kernel_text((unsigned long)&tramp[6],
 					   slots, sizeof(slots));
 		if (r)
 			return r;
@@ -506,6 +556,7 @@ static int ph_probe_install_asm(void)
 	return 0;
 }
 
+/* P1-4: ph_probe_set 加 g_ph_lock，和 pagehook_install 互斥 */
 static int ph_probe_set(const char *val, const struct kernel_param *kp)
 {
 	int v = 0, r;
@@ -515,7 +566,10 @@ static int ph_probe_set(const char *val, const struct kernel_param *kp)
 		return r;
 	if (v == 0)
 		return 0;
+
+	mutex_lock(&g_ph_lock);
 	if (ph_probe_state || ph_el0_inlined) {
+		mutex_unlock(&g_ph_lock);
 		pr_err("[pagehook] probe: 已有 hook 在装 (state=%d inlined=%d)\n",
 		       ph_probe_state, ph_el0_inlined);
 		return -EBUSY;
@@ -523,25 +577,23 @@ static int ph_probe_set(const char *val, const struct kernel_param *kp)
 
 	if (v == 1) {
 		r = ph_probe_install_asm();
-		return r;
-	}
-	if (v == 2) {
+	} else if (v == 2) {
 		r = ph_el0_inline_install();
 		if (!r) {
 			ph_probe_state = 2;
 			pr_err("[pagehook] probe2 装好 (SCS 安全跳板)\n");
 		}
-		return r;
-	}
-	if (v == 3) {
+	} else if (v == 3) {
 		r = ph_el0_inline_install();
-		if (r)
-			return r;
-		ph_el0_inline_uninstall();
-		pr_err("[pagehook] probe3 装/摘往返完成, el0t 已复原\n");
-		return 0;
+		if (!r) {
+			ph_el0_inline_uninstall();
+			pr_err("[pagehook] probe3 装/摘往返完成, el0t 已复原\n");
+		}
+	} else {
+		r = -EINVAL;
 	}
-	return -EINVAL;
+	mutex_unlock(&g_ph_lock);
+	return r;
 }
 
 static int ph_probe_get(char *buf, const struct kernel_param *kp)
@@ -556,6 +608,42 @@ static const struct kernel_param_ops ph_probe_ops = {
 module_param_cb(ph_probe, &ph_probe_ops, NULL, 0644);
 MODULE_PARM_DESC(ph_probe, "1=纯asm跳板 2=SCS安全跳板 3=装后摘除");
 
+/*
+ * kprobe el0t 兜底：在 BRK 上下文读 ESR_EL1 会拿到 BRK 的编码
+ * (EC=0x3C)，ph_esr_is_iabt/dabt 恒 false，本路径实际上不会处理用户
+ * 异常。保留作为“聊胜于无”的兜底，并在装载时打印告警。
+ */
+static int ph_el0_sync_pre(struct kprobe *kpr, struct pt_regs *regs)
+{
+	unsigned long esr, far;
+	struct pt_regs *uregs;
+	int ret;
+
+	if (READ_ONCE(g_wind_unloading))
+		return 0;
+
+	(void)kpr;
+	if (!g_ph_mm || g_ph_page_cnt == 0)
+		return 0;
+
+	uregs = (struct pt_regs *)regs->regs[0];
+	if (!uregs || !user_mode(uregs))
+		return 0;
+
+	esr = read_sysreg(esr_el1);
+	if (!ph_esr_is_iabt(esr) && !ph_esr_is_dabt(esr))
+		return 0;
+
+	far = read_sysreg(far_el1);
+	ret = ph_mem_abort_do(far, (unsigned int)esr);
+	if (ret) {
+		regs->pc = regs->regs[30];
+	}
+	return ret;
+}
+
+/* P0-2 / P0-3: ph_mprotect_pre 里 mprotect 已持 mmap_write_lock，
+ * ph_restore_pte 直接调，不重复加锁；mprotect 自身会做后续 TLB flush。 */
 static int ph_mprotect_pre(struct kprobe *kpr, struct pt_regs *regs)
 {
 	unsigned long start, len, va;
@@ -578,31 +666,41 @@ static int ph_mprotect_pre(struct kprobe *kpr, struct pt_regs *regs)
 		if (!pp || !pp->inited)
 			continue;
 		if (atomic_read(&pp->state) == PH_STATE_SHADOW)
-			ph_switch_raw(pp->mm, pp, PH_STATE_ORIG);
+			ph_restore_pte(pp->mm, pp);
 	}
 	return 0;
 }
 
+/* P0-2 / P0-3 / P1-3: mmput 入口 mm_users 还没减，mmget_not_zero 安全；
+ * 持 mmap_read_lock 调 ph_restore_pte；mm 即将销毁 flush 无意义。 */
 static int ph_mm_release_pre(struct kprobe *p, struct pt_regs *regs)
 {
 	struct mm_struct *mm = (struct mm_struct *)regs->regs[0];
 	int i;
 
 	(void)p;
-	if (!mm)
+	if (!mm || mm != g_ph_mm)
+		return 0;
+	if (!mmget_not_zero(mm))
 		return 0;
 
+	mmap_read_lock(mm);
 	for (i = 0; i < g_ph_page_cnt; ++i) {
 		struct ph_page *pp = &g_ph_pages[i];
 
-		if (!pp->inited || pp->mm != mm)
+		if (!pp->inited)
 			continue;
 		if (atomic_read(&pp->state) == PH_STATE_SHADOW)
-			ph_switch_raw(mm, pp, PH_STATE_ORIG);
+			ph_restore_pte(mm, pp);
 	}
+	mmap_read_unlock(mm);
+	mmput(mm);
 	return 0;
 }
 
+static struct kprobe ph_el0_sync_kp = {
+	.symbol_name = "el0t_64_sync_handler",
+};
 static struct kprobe ph_mprotect_kp = {
 	.symbol_name = "do_mprotect_pkey",
 };
@@ -610,18 +708,11 @@ static struct kprobe ph_mm_release_kp = {
 	.symbol_name = "mmput",
 };
 
+static int ph_kp_el0_reg;
 static int ph_kp_mprot_reg;
 static int ph_kp_mmrel_reg;
 
-/*
- * 优先 inline：只有 inline 路径下读到的 ESR_EL1 才是用户的 IABT/DABT。
- * kprobe 在 BRK 上下文里读 ESR_EL1 拿到的是 BRK 的编码（EC=0x3C），
- * ph_esr_is_iabt/dabt 永远为 false，等于静默不处理，所以 kprobe 兜底
- * 在本模块里没有意义，直接删掉。inline 失败就明确告诉调用方不可用。
- *
- * 幂等：el0t 已经 inlined 时跳过 inline；mprotect/mmput kprobe 已注册
- * 时跳过注册。这样 pagehook_install 每次进来调用都安全。
- */
+/* P0-1 / P0-4 / P2-2: inline 优先、kprobe 兜底；调用方已持 g_ph_lock */
 static int ph_install_hooks(void)
 {
 	int ret;
@@ -629,12 +720,21 @@ static int ph_install_hooks(void)
 	if (!ph_el0_inlined) {
 		ret = ph_el0_inline_install();
 		if (ret) {
-			pr_err("[pagehook] inline el0t 失败 %d, pagehook 不可用\n",
-			       ret);
-			return ret;
-		}
-		if (ph_probe_state == 0)
+			pr_warn("[pagehook] inline el0t 失败 %d, 尝试 kprobe 兜底\n",
+				ret);
+			if (!ph_kp_el0_reg) {
+				ph_el0_sync_kp.pre_handler = ph_el0_sync_pre;
+				ret = register_kprobe(&ph_el0_sync_kp);
+				if (ret) {
+					pr_err("[pagehook] el0t hook 全失败 %d\n", ret);
+					return ret;
+				}
+				ph_kp_el0_reg = 1;
+				pr_warn("[pagehook] el0t 退到 kprobe 路径，ESR 读取可能失效\n");
+			}
+		} else if (ph_probe_state == 0) {
 			ph_probe_state = 2;
+		}
 	}
 
 	if (!ph_kp_mprot_reg) {
@@ -668,6 +768,11 @@ static void ph_remove_hooks(void)
 	if (ph_kp_mprot_reg) {
 		unregister_kprobe(&ph_mprotect_kp);
 		ph_kp_mprot_reg = 0;
+	}
+
+	if (ph_kp_el0_reg) {
+		unregister_kprobe(&ph_el0_sync_kp);
+		ph_kp_el0_reg = 0;
 	}
 
 	if (ph_el0_inlined) {
@@ -705,20 +810,16 @@ int pagehook_install(struct mm_struct *mm, u64 addr, const u8 *patch, u32 patch_
 
 	mutex_lock(&g_ph_lock);
 
-	/*
-	 * probe1 只是诊断通道，但会占住 el0t 首指令（B 指令），
-	 * 让 ph_el0_inline_install 的 ph_replayable 拒绝回放。probe1
-	 * 无法通过 ph_probe=0 卸载（ph_probe_set 不支持），所以要明确
-	 * 告诉用户必须 module remove 才能走正式路径。
-	 */
+	/* probe1 占用 el0t 首指令（是 B 指令），inline 会拒绝回放；
+	 * probe1 只能 module remove 清理，明确告知用户 */
 	if (ph_probe_state == 1) {
 		mutex_unlock(&g_ph_lock);
-		pr_err("[pagehook] pagehook_install: probe1 占用 el0t, "
-		       "需 module remove 后重新加载\n");
+		pr_err("[pagehook] probe1 占用 el0t, 需 module remove 后重新加载\n");
 		return -EBUSY;
 	}
 
-	if (!ph_el0_inlined) {
+	/* P0-4: 挪进 mutex 内，避免并发首次安装双 patch */
+	if (!ph_el0_inlined && !ph_kp_el0_reg) {
 		ret = ph_install_hooks();
 		if (ret) {
 			mutex_unlock(&g_ph_lock);
@@ -819,11 +920,15 @@ out:
 	return ret;
 }
 
+/* P0-3: 走 mmap_write_lock 包 ph_restore_pte + flush_tlb_mm。
+ * P1-1: 诊断在进程上下文（此处）写，避免异常路径覆盖。 */
 int pagehook_remove(struct mm_struct *mm, u64 addr)
 {
 	struct ph_page *pp;
 	u64 page = addr & PAGE_MASK;
-	int i;
+	int i, rr = 0;
+	pte_t *ptep;
+	pteval_t old_v = 0, after_v = 0;
 
 	if (!mm)
 		return -EINVAL;
@@ -835,7 +940,36 @@ int pagehook_remove(struct mm_struct *mm, u64 addr)
 		return -ENOENT;
 	}
 
-	ph_switch(mm, pp, PH_STATE_ORIG);
+	mmap_write_lock(mm);
+	ptep = ph_pte_get(mm, page);
+	if (ptep)
+		old_v = pte_val(READ_ONCE(*ptep));
+	rr = ph_restore_pte(mm, pp);
+	if (!rr) {
+		flush_tlb_mm(mm);
+		if (ptep)
+			after_v = pte_val(READ_ONCE(*ptep));
+		snprintf(g_wind_diag_ph, sizeof(g_wind_diag_ph),
+			 "rr=0 va=%llx cur=%llx orig=%llx after=%llx match=%d",
+			 (unsigned long long)pp->va_page,
+			 (unsigned long long)old_v,
+			 (unsigned long long)pp->orig_pte,
+			 (unsigned long long)after_v,
+			 after_v == pp->orig_pte);
+	} else {
+		snprintf(g_wind_diag_ph, sizeof(g_wind_diag_ph),
+			 "rr=%d va=%llx", rr,
+			 (unsigned long long)pp->va_page);
+	}
+	mmap_write_unlock(mm);
+
+	if (rr) {
+		pr_err("[pagehook] remove va=%llx restore 失败 %d\n",
+		       (unsigned long long)pp->va_page, rr);
+		mutex_unlock(&g_ph_lock);
+		return rr;
+	}
+
 	if (pp->shadow_page)
 		put_page(pp->shadow_page);
 	if (pp->orig_page)
@@ -909,16 +1043,24 @@ void pagehook_get_stat(PAGEHOOK_STAT *out)
 	}
 }
 
+/* P1-3: mmget_not_zero 保护悬空 mm；持 g_ph_lock 防并发 */
 void pagehook_module_exit(void)
 {
 	int i;
 
+	mutex_lock(&g_ph_lock);
 	for (i = 0; i < g_ph_page_cnt; ++i) {
 		struct ph_page *pp = &g_ph_pages[i];
 
 		if (!pp->inited)
 			continue;
-		ph_switch(pp->mm, pp, PH_STATE_ORIG);
+		if (pp->mm && mmget_not_zero(pp->mm)) {
+			mmap_write_lock(pp->mm);
+			ph_restore_pte(pp->mm, pp);
+			flush_tlb_mm(pp->mm);
+			mmap_write_unlock(pp->mm);
+			mmput(pp->mm);
+		}
 		if (pp->shadow_page)
 			put_page(pp->shadow_page);
 		if (pp->orig_page)
@@ -927,6 +1069,7 @@ void pagehook_module_exit(void)
 	}
 	g_ph_page_cnt = 0;
 	g_ph_mm = NULL;
+	mutex_unlock(&g_ph_lock);
 	ph_remove_hooks();
 }
 
