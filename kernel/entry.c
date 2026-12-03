@@ -20,6 +20,7 @@
 #include "gyro.h"
 #include "sym.h"
 #include "nlcomm.h"
+#include "paras.h"
 #include "clonebp.h"
 #include "pagehook.h"
 #include "sharemem.h"
@@ -52,14 +53,21 @@ static int wind_diag_get(char *buf, const struct kernel_param *kp)
 {
 	(void)kp;
 	extern u64 g_wind_hide_hits;
+	extern void paras_stats(u64 *reqs, u64 *bad);
+	extern const char *paras_host_name(void);
+	extern int paras_host_id(void);
+	u64 pr = 0, pb = 0;
 	extern u64 g_wind_hide_calls;
 	extern int g_wind_hide_probes;
 	extern int wind_hide_mode_get(void);
 
-	return sysfs_emit(buf, "clonebp: %s\npagehook: %s\nsharemem: %s\nhide: mode=%d probes=%d calls=%llu hits=%llu\n",
+	paras_stats(&pr, &pb);
+
+	return sysfs_emit(buf, "clonebp: %s\npagehook: %s\nsharemem: %s\nhide: mode=%d probes=%d calls=%llu hits=%llu\nparas: host=%s(%d) reqs=%llu bad=%llu\n",
 			  g_wind_diag_cb, g_wind_diag_ph, g_wind_diag_sm,
 			  wind_hide_mode_get(), g_wind_hide_probes,
-			  g_wind_hide_calls, g_wind_hide_hits);
+			  g_wind_hide_calls, g_wind_hide_hits,
+			  paras_host_name(), paras_host_id(), pr, pb);
 }
 
 static const struct kernel_param_ops wind_diag_ops = {
@@ -71,6 +79,18 @@ MODULE_PARM_DESC(diag, "最近一次 remove 的 PTE 还原诊断");
 static int transport = 1;
 module_param(transport, int, 0644);
 MODULE_PARM_DESC(transport, "1=netlink(默认) 0=off(仅符号解析, 不建通道)");
+
+/*
+ * 寄生通讯: 不注册独立 socket/协议号/设备节点, 在系统既有 syscall 上
+ * 识别魔数载荷。刷入器里的通讯方式选择映射到这里。
+ *   off    只走 netlink (默认)
+ *   zygote 寄生 process_vm_readv/writev
+ *   netd   寄生 sendto/recvfrom
+ *   both   两者都挂
+ */
+static char paras_host[16] = "off";
+module_param_string(paras, paras_host, sizeof(paras_host), 0644);
+MODULE_PARM_DESC(paras, "off|zygote|netd|both");
 
 /* ---- 说明: null_fops 在 .rodata, 该核是 2MB block 映射, 改描述符 AP[2]
  * 会让整块短暂可写并实测触发卡死重启, 因此装载路径完全不碰 rodata。
@@ -510,7 +530,7 @@ static int __init driver_entry(void)
 	int ret;
 
 	printk("[+] wind driver_entry");
-	printk(KERN_INFO "wind: build by 川上富江Tomie | rev=p0fix-netlink-only | transport=%d\n",
+	printk(KERN_INFO "wind: build by 川上富江Tomie | rev=p0fix-paras | transport=%d\n",
 	       transport);
 	/* 编译期结构体偏移打点。
 	 * 厂商内核的 config 会改 struct task_struct / struct inode 的布局,
@@ -555,6 +575,10 @@ static int __init driver_entry(void)
 		return 0;
 	}
 
+	/* 寄生通道在 netlink 之后挂: dispatch 是同一个入口, 两条通道可共存 */
+	if (paras_host[0] && strcmp(paras_host, "off"))
+		paras_init(paras_host);
+
 	ret = wind_nl_install();
 	if (ret) {
 		printk(KERN_ERR "wind: netlink 通道失败 %d\n", ret);
@@ -598,6 +622,8 @@ static void __exit driver_unload(void)
 	printk("[+] wind: -kgsl\n");
 	printk("[+] wind: wait rcu\n");
 	synchronize_rcu();
+	paras_exit();
+	printk("[+] wind: -paras\n");
 	wind_nl_remove();
 	printk("[+] wind: -nl\n");
 	wind_map_cache_purge();
