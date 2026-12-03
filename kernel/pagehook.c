@@ -655,7 +655,12 @@ static int ph_el0_sync_pre(struct kprobe *kpr, struct pt_regs *regs)
 }
 
 /* P0-2 / P0-3: ph_mprotect_pre 里 mprotect 已持 mmap_write_lock，
- * ph_restore_pte 直接调，不重复加锁；mprotect 自身会做后续 TLB flush。 */
+ * ph_restore_pte 直接调，不重复加锁；mprotect 自身会做后续 TLB flush。
+ *
+ * [FIX] 原代码只 restore state==SHADOW 的页；set_view(DATA) 已改用
+ * PH_STATE_BAILOUT（原页 + UXN=0），BAILOUT 下的 PTE 也不是 orig_pte，
+ * 若 mprotect 时漏掉，会基于被改过的 PTE 重新推导权限，把原页的
+ * 可执行性/可写性算错。故这里改为「非 ORIG 一律还原」。 */
 static int ph_mprotect_pre(struct kprobe *kpr, struct pt_regs *regs)
 {
 	unsigned long start, len, va;
@@ -677,14 +682,18 @@ static int ph_mprotect_pre(struct kprobe *kpr, struct pt_regs *regs)
 		pp = ph_find(current->mm, (u64)va);
 		if (!pp || !pp->inited)
 			continue;
-		if (atomic_read(&pp->state) == PH_STATE_SHADOW)
+		/* [FIX] SHADOW 与 BAILOUT 都要还原，见函数头说明 */
+		if (atomic_read(&pp->state) != PH_STATE_ORIG)
 			ph_restore_pte(pp->mm, pp);
 	}
 	return 0;
 }
 
 /* P0-2 / P0-3 / P1-3: mmput 入口 mm_users 还没减，mmget_not_zero 安全；
- * 持 mmap_read_lock 调 ph_restore_pte；mm 即将销毁 flush 无意义。 */
+ * 持 mmap_read_lock 调 ph_restore_pte；mm 即将销毁 flush 无意义。
+ *
+ * [FIX] 同 ph_mprotect_pre：BAILOUT 也需还原，否则进程退出前 PTE 会
+ * 以「原页 + UXN=0」的临时态残留在已死的 mm 里。 */
 static int ph_mm_release_pre(struct kprobe *p, struct pt_regs *regs)
 {
 	struct mm_struct *mm = (struct mm_struct *)regs->regs[0];
@@ -702,7 +711,8 @@ static int ph_mm_release_pre(struct kprobe *p, struct pt_regs *regs)
 
 		if (!pp->inited)
 			continue;
-		if (atomic_read(&pp->state) == PH_STATE_SHADOW)
+		/* [FIX] SHADOW 与 BAILOUT 都要还原 */
+		if (atomic_read(&pp->state) != PH_STATE_ORIG)
 			ph_restore_pte(mm, pp);
 	}
 	mmap_read_unlock(mm);
@@ -1001,6 +1011,22 @@ int pagehook_remove(struct mm_struct *mm, u64 addr)
 	return 0;
 }
 
+/*
+ * [FIX] 数据视角 = 「读原字节 + 执行原代码」。
+ *
+ * 原实现切 PH_STATE_ORIG（原页 + UXN=1）:
+ *   - 读: 走原页, 读到原字节 ✓
+ *   - 执行: 走原页, UXN=1 -> IABT ->
+ *           ph_mem_abort_do 的 IABT 分支会 ph_switch_raw(SHADOW),
+ *           于是数据视角被"执行一次"立即破坏, 表现为
+ *           "数据视角下执行仍走补丁" (用户报告的现象)。
+ *
+ * PH_STATE_BAILOUT 恰好是「原页 + UXN=0」:
+ *   - 读: 走原页, 读到原字节 ✓
+ *   - 执行: 走原页, UXN=0, 直接执行原始指令, 不触发 IABT ✓
+ *   且 ph_mem_abort_do 的 IABT 分支对 BAILOUT 直接 return 0,
+ *   状态不会被切回 SHADOW, 视角稳定。
+ */
 int pagehook_set_view(struct mm_struct *mm, u64 addr, u32 view)
 {
 	struct ph_page *pp;
@@ -1018,9 +1044,14 @@ int pagehook_set_view(struct mm_struct *mm, u64 addr, u32 view)
 		mutex_unlock(&g_ph_lock);
 		return -ENOENT;
 	}
-	ret = ph_switch(mm, pp, PH_STATE_ORIG);
-	if (ret == 0)
+	ret = ph_switch(mm, pp, PH_STATE_BAILOUT);   /* [FIX] 原为 PH_STATE_ORIG */
+	if (ret == 0) {
 		atomic64_inc(&g_ph_view_orig);
+		snprintf(g_wind_diag_ph, sizeof(g_wind_diag_ph),
+			 "view=DATA va=%llx state=%d",
+			 (unsigned long long)pp->va_page,
+			 atomic_read(&pp->state));
+	}
 	mutex_unlock(&g_ph_lock);
 	return ret;
 }
