@@ -518,10 +518,5 @@ do_load:
 		k_ok("模块在线");
 	else
 		k_warn("/proc/modules 里没有 (hide_driver 生效时正常)");
-
-	dump_dmesg();
-
-	k_dim("目标 pid 由 Keep 启动时读到, 走 OP_BIND 交给驱动");
-	k_dim("验证: dmesg | grep wind-cfg | tail -5");
 	return 0;
 }
