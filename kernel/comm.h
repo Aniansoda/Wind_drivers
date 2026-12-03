@@ -431,8 +431,8 @@ typedef struct _SHAREMEM_REQUEST
 	uint64_t allocated_size;
 } SHAREMEM_REQUEST, *PSHAREMEM_REQUEST;
 
-__attribute__((weak)) const char *g_wind_diag_cb = "clonebp: uninit";
-__attribute__((weak)) const char *g_wind_diag_ph = "pagehook: uninit";
-__attribute__((weak)) const char *g_wind_diag_sm = "sharemem: uninit";
+__attribute__((weak)) char g_wind_diag_cb[192] = "clonebp: uninit";
+__attribute__((weak)) char g_wind_diag_ph[192] = "pagehook: uninit";
+__attribute__((weak)) char g_wind_diag_sm[192] = "sharemem: uninit";
 
 #endif
