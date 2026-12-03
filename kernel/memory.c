@@ -35,42 +35,16 @@
 #include <asm/cacheflush.h>
 #include <asm/sysreg.h>
 
-/* 单次读写上限: 16MB。原上限 PAGE_SIZE*4(16KB) 把吞吐卡死了 */
-#define WIND_IO_MAX (16u * 1024 * 1024)
+/* 自读快路径单次上限: 1MB。原为 PAGE_SIZE*4(16KB)。
+ * 注意必须用 kvmalloc: kmalloc 上限通常 4MB, 直接 kmalloc 大块会失败,
+ * 表现就是"所有读写都返回失败"。 */
+#define WIND_SELF_MAX (1u * 1024 * 1024)
 
-/*
- * 普通 RAM 页直接走线性映射(__va), 不建 vmap。
- *
- * 旧实现对每页都 get_vm_area_caller + ioremap_page_range + vunmap,
- * 单次开销在微秒级 —— 这是吞吐上不去的根本原因(每页一次, 4K 粒度)。
- * 线性映射只是加一个固定偏移, 零开销; 只有非 RAM(设备/保留区)才回落
- * 到 ioremap。
- */
 static struct wind_phys_map wind_map_phys(phys_addr_t pa, size_t size)
 {
-	struct wind_phys_map m = { .area = NULL, .addr = NULL, .direct = false };
+	struct wind_phys_map m = { .area = NULL, .addr = NULL };
 	unsigned long addr, end;
 	int ret;
-
-	pa &= PAGE_MASK;
-	size = PAGE_ALIGN(size);
-	if (!size)
-		return m;
-
-	/* 线性映射快路径: pfn 合法且落在 direct map 覆盖范围内 */
-	{
-		unsigned long pfn = (unsigned long)(pa >> PAGE_SHIFT);
-
-		if (pfn_valid(pfn)) {
-			void *va = __va(pa);
-
-			if (va) {
-				m.addr = va;
-				m.direct = true;
-				return m;
-			}
-		}
-	}
 
 	/*
 	 * ioremap_page_range -> vmap_range_noflush 对 phys_addr / size 做
@@ -100,14 +74,7 @@ static struct wind_phys_map wind_map_phys(phys_addr_t pa, size_t size)
 
 static void wind_unmap_phys(struct wind_phys_map *m)
 {
-	if (!m)
-		return;
-	if (m->direct) {
-		m->addr = NULL;
-		m->direct = false;
-		return;
-	}
-	if (!m->area)
+	if (!m || !m->area)
 		return;
 
 	wind_vunmap(m->addr, m->area);
@@ -1435,29 +1402,12 @@ static struct mm_struct *session_get_mm(struct driver_session *sess)
 	return kh_get_task_mm(sess->task);
 }
 
-/*
- * 批量连续拷贝: 相邻 VA 页在物理上也连续时, 合并成一次拷贝。
- *
- * 旧实现每页一次 translate + 一次 map + 一次 copy_to_user, 4K 粒度下
- * 吞吐被固定开销压死。现在先把连续物理段攒起来, 每段只做一次
- * read/write_physical_address, 段内是单次 copy_to_user(大块)。
- * 典型进程堆/代码段都是连续映射, 命中率很高。
- */
-#define WIND_BATCH_MAX (8u * 1024 * 1024)
-/* SAFE 模式每段都要 dc civac 逐行维护缓存, 段太长反而慢, 取 256KB */
-#define WIND_BATCH_SAFE (256u * 1024)
-
-static inline size_t wind_batch_max(int mode)
-{
-	return (mode == MODE_SAFE) ? (size_t)WIND_BATCH_SAFE : (size_t)WIND_BATCH_MAX;
-}
-
 static bool __read_mm(struct mm_struct *mm, uintptr_t addr, void __user *buffer, size_t size, int mode)
 {
 	while (size > 0)
 	{
-		phys_addr_t pa, run_pa;
-		size_t chunk, run_len, bmax;
+		phys_addr_t pa;
+		size_t chunk;
 
 		pa = translate_linear_address(mm, addr);
 		if (!pa)
@@ -1467,34 +1417,16 @@ static bool __read_mm(struct mm_struct *mm, uintptr_t addr, void __user *buffer,
 			break;
 		}
 
-		bmax = wind_batch_max(mode);
 		chunk = min(size, (size_t)(PAGE_SIZE - (addr & (PAGE_SIZE - 1))));
-		run_pa = pa;
-		run_len = chunk;
-
-		/* 往后攒连续物理页 */
-		while (run_len < size && run_len < bmax)
-		{
-			phys_addr_t next_pa;
-			size_t next_chunk;
-
-			next_pa = translate_linear_address(mm, addr + run_len);
-			if (!next_pa || next_pa != run_pa + run_len)
-				break;
-			next_chunk = min(size - run_len,
-					 (size_t)(PAGE_SIZE - ((addr + run_len) & (PAGE_SIZE - 1))));
-			run_len += next_chunk;
-		}
-
 		if (wind_tracing())
-			pr_info("wind: rd va=%lx -> pa=%llx run=%zu\n",
-				(unsigned long)addr, (unsigned long long)pa, run_len);
-		if (!read_physical_address(run_pa, buffer, run_len, mode))
+			pr_info("wind: rd va=%lx -> pa=%llx chunk=%zu\n",
+				(unsigned long)addr, (unsigned long long)pa, chunk);
+		if (!read_physical_address(pa, buffer, chunk, mode))
 			break;
 
-		addr += run_len;
-		buffer += run_len;
-		size -= run_len;
+		addr += chunk;
+		buffer += chunk;
+		size -= chunk;
 	}
 	return size == 0;
 }
@@ -1503,37 +1435,20 @@ static bool __write_mm(struct mm_struct *mm, uintptr_t addr, const void __user *
 {
 	while (size > 0)
 	{
-		phys_addr_t pa, run_pa;
-		size_t chunk, run_len, bmax;
+		phys_addr_t pa;
+		size_t chunk;
 
 		pa = translate_linear_address(mm, addr);
 		if (!pa)
 			break;
 
-		bmax = wind_batch_max(mode);
 		chunk = min(size, (size_t)(PAGE_SIZE - (addr & (PAGE_SIZE - 1))));
-		run_pa = pa;
-		run_len = chunk;
-
-		while (run_len < size && run_len < bmax)
-		{
-			phys_addr_t next_pa;
-			size_t next_chunk;
-
-			next_pa = translate_linear_address(mm, addr + run_len);
-			if (!next_pa || next_pa != run_pa + run_len)
-				break;
-			next_chunk = min(size - run_len,
-					 (size_t)(PAGE_SIZE - ((addr + run_len) & (PAGE_SIZE - 1))));
-			run_len += next_chunk;
-		}
-
-		if (!write_physical_address(run_pa, buffer, run_len, mode))
+		if (!write_physical_address(pa, buffer, chunk, mode))
 			break;
 
-		addr += run_len;
-		buffer += run_len;
-		size -= run_len;
+		addr += chunk;
+		buffer += chunk;
+		size -= chunk;
 	}
 	return size == 0;
 }
@@ -1554,20 +1469,20 @@ bool read_process_memory(struct driver_session *sess, uintptr_t addr, void __use
 	if (sess && sess->task && sess->task->mm == current->mm) {
 		void *tmp;
 
-		if (!size || size > WIND_IO_MAX)
+		if (!size || size > WIND_SELF_MAX)
 			return false;
-		tmp = kmalloc(size, GFP_KERNEL);
+		tmp = kvmalloc(size, GFP_KERNEL);
 		if (!tmp)
 			return false;
 		if (copy_from_user(tmp, (void __user *)addr, size) != 0) {
-			kfree(tmp);
+			kvfree(tmp);
 			return false;
 		}
 		if (copy_to_user(buffer, tmp, size) != 0) {
-			kfree(tmp);
+			kvfree(tmp);
 			return false;
 		}
-		kfree(tmp);
+		kvfree(tmp);
 		return true;
 	}
 
@@ -1595,20 +1510,20 @@ bool write_process_memory(struct driver_session *sess, uintptr_t addr, const voi
 	if (sess && sess->task && sess->task->mm == current->mm) {
 		void *tmp;
 
-		if (!size || size > WIND_IO_MAX)
+		if (!size || size > WIND_SELF_MAX)
 			return false;
-		tmp = kmalloc(size, GFP_KERNEL);
+		tmp = kvmalloc(size, GFP_KERNEL);
 		if (!tmp)
 			return false;
 		if (copy_from_user(tmp, buffer, size) != 0) {
-			kfree(tmp);
+			kvfree(tmp);
 			return false;
 		}
 		if (copy_to_user((void __user *)addr, tmp, size) != 0) {
-			kfree(tmp);
+			kvfree(tmp);
 			return false;
 		}
-		kfree(tmp);
+		kvfree(tmp);
 		return true;
 	}
 
