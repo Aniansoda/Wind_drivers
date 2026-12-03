@@ -502,7 +502,16 @@ do_load:
 		}
 	}
 
-	k_ok("insmod 成功");
+	/* 载入结果提示: 寄生通道与 netlink 走不同文案, 各重复五遍 */
+	{
+		int i;
+		const char *msg = (c.paras != 0)
+			? "Wind驱动寄生操作ok"
+			: "Wind驱动载入操作ok";
+
+		for (i = 0; i < 5; i++)
+			k_ok("%s", msg);
+	}
 	sleep(1);
 
 	if (module_loaded())
