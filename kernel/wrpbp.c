@@ -41,6 +41,7 @@
 #include <linux/compat.h>
 #include <asm/ptrace.h>
 #include <asm/page.h>
+#include <asm/memory.h>
 #include <asm/fpsimd.h>
 #include <asm/sysreg.h>
 
