@@ -33,21 +33,24 @@
 #define K_YEL "\033[33m"
 #define K_RED "\033[31m"
 #define K_MAG "\033[35m"
+#define K_BLU "\033[34m"
+#define K_CYN "\033[96m"
+#define K_WHT "\033[97m"
+#define K_GRY "\033[90m"
+#define K_BGCYA "\033[46m"
+#define K_BGBLU "\033[44m"
+#define K_UND "\033[4m"
 
 #define TAG K_CYA "[+]" K_RST
 
 static void banner(void)
 {
-	fputs(K_CYA K_BLD
-	      "\n"
-	      "██╗    ██╗██╗███╗   ██╗██████╗ \n"
-	      "██║    ██║██║████╗  ██║██╔══██╗\n"
-	      "██║ █╗ ██║██║██╔██╗ ██║██║  ██║\n"
-	      "██║███╗██║██║██║╚██╗██║██║  ██║\n"
-	      "╚███╔███╔╝██║██║ ╚████║██████╔╝\n"
-	      " ╚══╝╚══╝ ╚═╝╚═╝  ╚═══╝╚═════╝ \n"
-	      K_RST, stdout);
-	fputs(TAG " " K_MAG "[Wind-channel] 驱动更新频道@Winddrivers" K_RST "\n\n", stdout);
+	fputs("\n", stdout);
+	fputs(K_BGCYA K_BLD K_WHT "  WIND DRIVERS  " K_RST "  " K_CYN K_BLD
+	      "内核驱动 · 刷入器" K_RST "\n", stdout);
+	fputs(K_GRY "  ──────────────────────────────────────────────" K_RST "\n", stdout);
+	fputs("  " K_MAG "频道 @Winddrivers" K_RST "  ·  " K_GRY
+	      "Tomie 维护" K_RST "\n\n", stdout);
 	fflush(stdout);
 }
 
@@ -66,6 +69,13 @@ static void klog(const char *color, const char *fmt, ...)
 }
 
 #define k_ok(...)   klog(K_GRN, __VA_ARGS__)
+
+/* 章节标题: 居中、加底色 */
+static void section(const char *title)
+{
+	printf("\n" K_BGBLU K_BLD K_WHT "  %s  " K_RST "\n", title);
+	fflush(stdout);
+}
 #define k_info(...) klog(K_CYA, __VA_ARGS__)
 #define k_warn(...) klog(K_YEL, __VA_ARGS__)
 #define k_err(...)  klog(K_RED, __VA_ARGS__)
@@ -164,13 +174,18 @@ static int ask_yn(const char *title, int def)
  * 2 zygote   —— 寄生 process_vm_readv/writev
  * 3 netd     —— 寄生 sendto/recvfrom
  */
-static const char *kParasArg[]  = { "off", "zygote", "netd", "uring", "all" };
+static const char *kParasArg[]  = { "off", "zygote", "netd", "uring" };
 static const char *kParasName[] = {
-	"netlink（默认，独立私有协议号）",
-	"zygote 寄生（process_vm_readv/writev）",
-	"netd 寄生（sendto/recvfrom）",
-	"io_uring 寄生（io_uring_enter argp）",
-	"all（全部寄生都挂）",
+	"Netlink 私有协议",
+	"Zygote 寄生",
+	"Netd 寄生",
+	"io_uring 寄生",
+};
+static const char *kParasDesc[] = {
+	"独立 AF_NETLINK 协议号，最稳，可见性最高",
+	"寄生 process_vm_readv/writev，仅调试/注入工具会用",
+	"寄生 sendto/recvfrom，混在 DNS/UDP 流量里",
+	"借用 io_uring_enter 的 argp 缓冲，零额外 syscall",
 };
 #define PARAS_CNT ((int)(sizeof(kParasArg) / sizeof(kParasArg[0])))
 
@@ -178,12 +193,19 @@ static void choose_comm(struct cfg *c)
 {
 	char line[32];
 	int i, v;
+	int cur = (c->paras >= 0 && c->paras < PARAS_CNT) ? c->paras : 0;
 
-	printf(TAG " " K_YEL "通讯方式" K_RST "\n");
-	for (i = 0; i < PARAS_CNT; i++)
-		printf(TAG "  %d  %s\n", i + 1, kParasName[i]);
-	printf(TAG " 请选择 [1-%d] 默认:%d: ", PARAS_CNT,
-	       (c->paras >= 0 && c->paras < PARAS_CNT) ? c->paras + 1 : 1);
+	section("通讯方式");
+	printf(K_GRY "  选择驱动与 App 之间的通讯通道\n\n" K_RST);
+	for (i = 0; i < PARAS_CNT; i++) {
+		const char *mark = (i == cur) ? K_GRN "  ●" K_RST
+		                              : K_GRY "   " K_RST;
+		printf("  %s " K_BLD "%d." K_RST " %-18s " K_GRY "%s" K_RST "\n",
+		       mark, i + 1, kParasName[i], kParasDesc[i]);
+	}
+	printf("\n" K_CYN "  ─────────────────────────────────────────────" K_RST "\n");
+	printf(K_YEL "  请选择" K_RST " " K_GRY "[1-%d]" K_RST " " K_DIM
+	       "默认 %d" K_RST ": ", PARAS_CNT, cur + 1);
 	fflush(stdout);
 
 	if (read_line(line, sizeof(line)) < 0 || !line[0])
@@ -350,9 +372,10 @@ int main(int argc, char **argv)
 
 		cfg_defaults(&old);
 		load_cfg(&old);
-		k_dim("上次: 驱动隐藏=%d pid隐藏=%d GPU隐藏=%d oppo后门=%d 强制加载=%d 陀螺仪=%d 通讯=%s",
-		      old.hide_driver, old.hide_pid, old.hide_gpu,
-		      old.oppo_backdoor, old.force_load, old.gyro,
+		printf(K_GRY "  上次配置" K_RST "\n");
+		printf("  " K_DIM "驱动隐藏 %s · pid隐藏 %s · GPU隐藏 %s · 陀螺仪 %s · 通讯 %s" K_RST "\n",
+		      old.hide_driver ? "开" : "关", old.hide_pid ? "开" : "关",
+		      old.hide_gpu ? "开" : "关", old.gyro ? "开" : "关",
 		      kParasArg[(old.paras >= 0 && old.paras < PARAS_CNT) ? old.paras : 0]);
 		if (!old.gyro)
 			k_warn("上次陀螺仪控制是关闭的; 关掉它自瞄就没有改写通道了");
@@ -369,7 +392,9 @@ int main(int argc, char **argv)
 	}
 
 	/* 是否加载 */
-	printf(TAG " " K_YEL "是否加载 Wind 驱动" K_RST " " K_DIM "[1-是/2-否]" K_RST " 请选择: ");
+	section("加载");
+	printf(K_GRY "  准备把驱动加载进当前内核\n\n" K_RST);
+	printf(K_YEL "  是否加载 Wind 驱动" K_RST " " K_DIM "[1-是/2-否]" K_RST ": ");
 	fflush(stdout);
 	if (read_line(line, sizeof(line)) == 0 && line[0] == '2') {
 		k_dim("已取消");
@@ -379,6 +404,7 @@ int main(int argc, char **argv)
 	/* 通讯方式: 第一项, 决定后面所有功能走哪条通道 */
 	choose_comm(&c);
 
+	section("反检测");
 	c.hide_driver   = ask01("隐藏驱动", 1);
 	{
 		const int oppo = brand_is_oppo();
@@ -389,8 +415,8 @@ int main(int argc, char **argv)
 	}
 	c.force_load    = ask01("强制加载", 1);
 
-	printf(TAG " " K_DIM "以下三项与游戏进程相关, 可单独关闭" K_RST "\n");
-
+	section("游戏功能");
+	printf(K_GRY "  以下与游戏进程相关, 可单独关闭\n" K_RST);
 	c.gyro     = ask01("陀螺仪控制", 1);
 	c.hide_pid = ask01("pid 隐藏", 1);
 	c.hide_gpu = ask01("GPU 隐藏", 1);
