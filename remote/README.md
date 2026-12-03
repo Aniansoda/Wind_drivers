@@ -70,5 +70,5 @@ su -c './wndr serve 7200 <64位hex密钥>'
 ## 说明
 
 - 内核态驱动接口本身不鉴权, 本层只负责跨设备转发 + 链路加密
-- OP_CLONEBP_SET / OP_CLONEBP_GET_CONFIG / OP_WRITE_BATCH 首版返回 -ENOTSUP
-  (内嵌指针无法跨进程序列化), 走 OP_PAGE_HOOK 或单次 WRITE_MEM 路径即可
+- 含内嵌指针的 op（CLONEBP / WRITE_BATCH 等）无法跨进程序列化，
+  走 OP_PAGE_HOOK 或单次 WRITE_MEM 路径即可

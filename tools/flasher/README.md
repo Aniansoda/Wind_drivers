@@ -5,7 +5,7 @@
 ## AIDE
 
 1. AIDE 新建「C/C++ 原生项目」，把整个 `flasher/` 目录当项目根。
-2. 目录结构必须是：
+2. 目录结构：
 
 ```
 flasher/
@@ -15,13 +15,7 @@ flasher/
     └── main.c
 ```
 
-3. 直接 Build。产物：
-
-```
-flasher/libs/arm64-v8a/wind_flash
-```
-
-推送：
+3. 直接 Build，产物 `flasher/libs/arm64-v8a/wind_flash`。
 
 ```sh
 adb push libs/arm64-v8a/wind_flash /data/local/tmp/
@@ -37,28 +31,22 @@ $NDK/ndk-build NDK_PROJECT_PATH=. APP_BUILD_SCRIPT=jni/Android.mk \
                NDK_APPLICATION_MK=jni/Application.mk
 ```
 
-## 设备上直接 clang（AIDE 的 NDK 就行）
-
-```sh
-NDK=/data/data/com.aide.ui3.max/no_backup/ndksupport-1710240003/android-ndk-aide
-B=$NDK/toolchains/llvm/prebuilt/linux-aarch64/bin
-$B/clang --target=aarch64-linux-android21 \
-    --sysroot=$NDK/toolchains/llvm/prebuilt/linux-aarch64/sysroot \
-    -O2 -std=gnu11 -o wind_flash main.c
-```
-
 ## 参数
 
 ```
 wind_flash [ko路径]       默认 /data/local/tmp/wind.ko
 ```
 
-菜单一次决定，配置存 `/data/local/tmp/wind.cfg`，下次问是否复用。
+菜单流程：**通讯方式** → 加载确认 → 反检测（隐藏驱动/一加后门/强制加载）→ 游戏功能（陀螺仪/pid 隐藏/GPU 隐藏）。
+配置存 `/data/local/tmp/wind.cfg`，下次问是否复用。
 
-进程名写 `/data/local/tmp/wind_proc_name`，Keep 的 `DrawInit()`
-启动时读它做 `prctl(PR_SET_NAME)`。
+通讯方式选项（对应内核 `paras=` 参数）：
 
-## 和 wind_flash.sh 的关系
+| 选项 | 参数 | 说明 |
+|---|---|---|
+| Netlink 私有协议 | `paras=off` | 默认，最稳 |
+| Zygote 寄生 | `paras=zygote` | process_vm_readv/writev |
+| Netd 寄生 | `paras=netd` | sendto/recvfrom |
+| io_uring 寄生 | `paras=uring` | io_uring_enter argp |
 
-`../wind_flash.sh` 是同一套逻辑的 shell 版，不编译也能用；
-这个 C 版不依赖 sh 和 printf/read，适合直接 `su -c` 调用。
+载入成功后会按通道类型打印五遍「Wind驱动载入操作ok」或「Wind驱动寄生操作ok」。
