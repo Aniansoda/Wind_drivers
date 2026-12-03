@@ -424,11 +424,11 @@ static int wrpbp_addr_probe(struct mm_struct *mm, uint64_t addr, u32 len,
 	*vstart = *vend = *vflags = 0;
 
 	if (!mm || !len)
-		return 0;
-	if (addr < PAGE_SIZE || addr >= TASK_SIZE_MAX)
-		return 0;
-	if (addr + len < addr)
-		return 0;
+    	return 0;
+    if (addr < PAGE_SIZE || addr >= (1ULL << 48))
+    	return 0;
+    if (addr + len < addr)
+    	return 0;
 
 	mmap_read_lock(mm);
 	vma = wind_find_vma(mm, (unsigned long)addr);
