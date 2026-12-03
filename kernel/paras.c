@@ -148,7 +148,7 @@ struct paras_cpu {
 	u64 hits;
 	u64 reqs;
 	u64 bad;
-	u64 noctx;	/* 因上下文不可睡眠而跳过的次数 */
+	u64 noctx;	/* 预留: 曾用于 preemptible 检查, 已移除 */
 };
 /*
  * 不用模块 per-cpu: 模块的 .data..percpu 段要在装载时单独分配, Android GKI
@@ -192,16 +192,15 @@ static noinline int paras_try(void __user *buf, unsigned long len)
 		return 0;
 
 	/*
-	 * dispatch 内部会 mutex_lock / kmalloc(GFP_KERNEL), 必须有可睡眠上下文。
-	 * kretprobe handler 继承被探测函数的上下文: __arm64_sys_* 是普通系统
-	 * 调用, preemptible 为真; 但若哪天挂到 softirq/中断里的函数, 在这里
-	 * 睡下去就是 "BUG: sleeping function called from invalid context"。
-	 * 宁可跳过本次请求, 也不要把内核搞崩。
+	 * 这里不做 preemptible() 检查。原因:
+	 * 1) 挂的全是 __arm64_sys_*(syscall wrapper), 必然在进程上下文;
+	 * 2) 若 kretprobe 走 FTRACE 优化路径(CONFIG_KPROBES_ON_FTRACE),
+	 *    handler 会短暂 preempt_disable, preemptible() 恒为假 —— 这个
+	 *    检查就把所有请求全跳过, 表现为"寄生通道 ret=用户指针 未回写",
+	 *    也就是自瞄/读写走寄生时完全没反应。
+	 * 3) netlink 的 input 回调同样是发送进程的 syscall 上下文, dispatch
+	 *    里的 mutex/GFP_KERNEL 在那边工作正常, 寄生路径同构。
 	 */
-	if (!preemptible()) {
-		c->noctx++;
-		return 0;
-	}
 
 	if (copy_from_user(&h, buf, sizeof(h)))
 		return 0;

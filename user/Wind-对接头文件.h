@@ -724,21 +724,45 @@ public:
 	/* ---------------- 寄生通讯 ---------------- */
 
 	/* 内核当前生效的寄生模式: 读 /sys/module/wind/parameters/paras */
+	/* 读内核真实寄生状态。不能只看 /sys/module/wind/parameters/paras:
+	 * 那是 insmod 时传的模块参数, 即使 kprobe 全挂不上(被黑名单挡), 它
+	 * 也还是 "zygote"/"netd"。要看 diag 里的 hooks= 字段 —— 0 表示一条
+	 * 探针都没挂上, 寄生通道实际不可用。 */
 	static int paras_kernel_mode()
 	{
-		int fd = ::open("/sys/module/wind/parameters/paras", O_RDONLY);
-		char b[16] = {0};
+		int fd = ::open("/sys/module/wind/parameters/diag", O_RDONLY);
+		char buf[512];
+		ssize_t n;
+		char host[16] = {0};
+		int hooks = 0;
 
 		if (fd < 0)
 			return WIND_PARAS_OFF;
-		if (::read(fd, b, sizeof(b) - 1) < 0)
-			b[0] = 0;
+		n = ::read(fd, buf, sizeof(buf) - 1);
 		::close(fd);
-		if (!strncmp(b, "zygote", 6))
+		if (n <= 0)
+			return WIND_PARAS_OFF;
+		buf[n] = 0;
+
+		/* 找 "paras: host=xxx(N) hooks=M ..." 这段 */
+		{
+			const char *p = strstr(buf, "paras: host=");
+
+			if (!p)
+				return WIND_PARAS_OFF;
+			p += strlen("paras: host=");
+			if (sscanf(p, "%15[^(](%*d) hooks=%d", host, &hooks) < 2)
+				return WIND_PARAS_OFF;
+		}
+
+		if (hooks <= 0)
+			return WIND_PARAS_OFF;   /* 探针没挂上, 实际不可用 */
+
+		if (!strncmp(host, "zygote", 6))
 			return WIND_PARAS_ZYGOTE;
-		if (!strncmp(b, "netd", 4))
+		if (!strncmp(host, "netd", 4))
 			return WIND_PARAS_NETD;
-		if (!strncmp(b, "uring", 5) || !strncmp(b, "all", 3))
+		if (!strncmp(host, "uring", 5) || !strncmp(host, "all", 3))
 			return WIND_PARAS_URING;
 		return WIND_PARAS_OFF;
 	}
