@@ -18,6 +18,7 @@
 struct wind_phys_map {
 	struct vm_struct *area;
 	void *addr;
+	bool direct;		/* true = 走线性映射(__va), 无需 vunmap */
 };
 
 struct driver_session

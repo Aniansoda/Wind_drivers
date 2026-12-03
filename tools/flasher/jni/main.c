@@ -21,7 +21,6 @@
 #include "payload.h"
 
 #define CFG_PATH       "/data/local/tmp/wind.cfg"
-#define PROCNAME_PATH  "/data/local/tmp/wind_proc_name"
 #define KO_DEFAULT     "/data/local/tmp/wind.ko"
 #define MOD_NAME       "wind"
 
@@ -79,8 +78,7 @@ struct cfg {
 	int  oppo_backdoor;
 	int  force_load;
 	int  gyro;
-	int  paras;                 /* 0=off 1=zygote 2=netd 3=both */
-	char proc_name[64];
+	int  paras;                 /* 0=netlink 1=zygote 2=netd */
 };
 
 /* 这台机器是不是 ColorOS/OPPO 系 (一加/真我)。只有那一系才有 oplus_* 的
@@ -115,7 +113,6 @@ static void cfg_defaults(struct cfg *c)
 	c->force_load    = 1;
 	c->gyro          = 1;
 	c->paras         = 0;
-	strcpy(c->proc_name, "");
 }
 
 /* 读一行, 去掉行尾空白。返回 0 表示读到内容 */
@@ -162,75 +159,6 @@ static int ask_yn(const char *title, int def)
 	return line[0] == '1';
 }
 
-/* 常见系统进程名, 让用户有得选 */
-static const char *kProcNames[] = {
-	"",                 /* 1  不伪装 */
-	"nvpmgr",           /* 2 */
-	"installer",        /* 3 */
-	"dumpsys",          /* 4 */
-	"media.codec",      /* 5 */
-	"android.hardware", /* 6 */
-};
-#define PROC_NAME_CNT ((int)(sizeof(kProcNames) / sizeof(kProcNames[0])))
-
-/* 通讯方式: 与内核 module param paras= 一一对应 */
-static const char *kParasArg[]  = { "off", "zygote", "netd", "both" };
-static const char *kParasName[] = {
-	"netlink（默认，独立私有协议号）",
-	"zygote 寄生（process_vm_readv/writev）",
-	"netd 寄生（sendto/recvfrom）",
-	"both（两条寄生都挂）",
-};
-
-static void choose_comm(struct cfg *c)
-{
-	char line[32];
-	int i, v;
-
-	printf(TAG " " K_YEL "通讯方式" K_RST "\n");
-	for (i = 0; i < 4; i++)
-		printf(TAG "  %d  %s\n", i + 1, kParasName[i]);
-	printf(TAG " 请选择 [1-4] 默认:%d: ", c->paras + 1);
-	fflush(stdout);
-
-	if (read_line(line, sizeof(line)) < 0 || !line[0])
-		return;
-	v = atoi(line);
-	if (v >= 1 && v <= 4)
-		c->paras = v - 1;
-}
-
-static void choose_proc_name(struct cfg *c)
-{
-	char line[64];
-	int i, v;
-
-	printf(TAG " " K_YEL "进程名伪装" K_RST "\n");
-	for (i = 0; i < PROC_NAME_CNT; i++)
-		printf(TAG "  %d  %s\n", i + 1,
-		       kProcNames[i][0] ? kProcNames[i] : "不伪装");
-	printf(TAG "  %d  自定义\n", PROC_NAME_CNT + 1);
-	printf(TAG " 请选择 [1-%d] 默认:1: ", PROC_NAME_CNT + 1);
-	fflush(stdout);
-
-	if (read_line(line, sizeof(line)) < 0 || !line[0]) {
-		c->proc_name[0] = 0;
-		return;
-	}
-	v = atoi(line);
-	if (v == PROC_NAME_CNT + 1) {
-		printf(TAG " 输入进程名: ");
-		fflush(stdout);
-		if (read_line(c->proc_name, sizeof(c->proc_name)) < 0)
-			c->proc_name[0] = 0;
-		return;
-	}
-	if (v >= 1 && v <= PROC_NAME_CNT)
-		snprintf(c->proc_name, sizeof(c->proc_name), "%s", kProcNames[v - 1]);
-	else
-		c->proc_name[0] = 0;
-}
-
 static void load_cfg(struct cfg *c)
 {
 	FILE *f = fopen(CFG_PATH, "r");
@@ -258,8 +186,7 @@ static void load_cfg(struct cfg *c)
 		else if (!strcmp(line, "force_load"))    c->force_load    = atoi(v) != 0;
 		else if (!strcmp(line, "gyro"))          c->gyro          = atoi(v) != 0;
 		else if (!strcmp(line, "paras"))         c->paras         = atoi(v);
-		else if (!strcmp(line, "proc_name"))     snprintf(c->proc_name, sizeof(c->proc_name), "%s", v);
-	}
+		}
 	fclose(f);
 }
 
@@ -278,7 +205,6 @@ static void save_cfg(const struct cfg *c)
 	fprintf(f, "force_load=%d\n",    c->force_load);
 	fprintf(f, "gyro=%d\n",          c->gyro);
 	fprintf(f, "paras=%d\n",         c->paras);
-	fprintf(f, "proc_name=%s\n",     c->proc_name);
 	fclose(f);
 	k_ok("配置已存 %s", CFG_PATH);
 }
@@ -323,26 +249,6 @@ static int module_loaded(void)
 	}
 	fclose(p);
 	return found;
-}
-
-static void write_proc_name(const char *name)
-{
-	FILE *f;
-
-	if (!name || !name[0]) {
-		remove(PROCNAME_PATH);
-		k_dim("进程名伪装: 关闭");
-		return;
-	}
-	f = fopen(PROCNAME_PATH, "w");
-	if (!f) {
-		k_err("写 %s 失败: %s", PROCNAME_PATH, strerror(errno));
-		return;
-	}
-	fputs(name, f);
-	fclose(f);
-	chmod(PROCNAME_PATH, 0644);
-	k_ok("进程名伪装: %s", name);
 }
 
 static void dump_dmesg(void)
@@ -404,10 +310,10 @@ int main(int argc, char **argv)
 
 		cfg_defaults(&old);
 		load_cfg(&old);
-		k_dim("上次: 驱动隐藏=%d pid隐藏=%d GPU隐藏=%d oppo后门=%d 强制加载=%d 陀螺仪=%d 进程名=%s",
+		k_dim("上次: 驱动隐藏=%d pid隐藏=%d GPU隐藏=%d oppo后门=%d 强制加载=%d 陀螺仪=%d 通讯=%s",
 		      old.hide_driver, old.hide_pid, old.hide_gpu,
 		      old.oppo_backdoor, old.force_load, old.gyro,
-		      old.proc_name[0] ? old.proc_name : "无");
+		      kParasArg[(old.paras >= 0 && old.paras < PARAS_CNT) ? old.paras : 0]);
 		if (!old.gyro)
 			k_warn("上次陀螺仪控制是关闭的; 关掉它自瞄就没有改写通道了");
 		printf(TAG " 使用上次配置 " K_DIM "[1-是/2-否]" K_RST " 请选择: ");
@@ -430,6 +336,9 @@ int main(int argc, char **argv)
 		return 0;
 	}
 
+	/* 通讯方式: 第一项, 决定后面所有功能走哪条通道 */
+	choose_comm(&c);
+
 	c.hide_driver   = ask01("隐藏驱动", 1);
 	{
 		const int oppo = brand_is_oppo();
@@ -445,12 +354,6 @@ int main(int argc, char **argv)
 	c.gyro     = ask01("陀螺仪控制", 1);
 	c.hide_pid = ask01("pid 隐藏", 1);
 	c.hide_gpu = ask01("GPU 隐藏", 1);
-
-	/* 通讯方式 */
-	choose_comm(&c);
-
-	/* 进程名伪装 */
-	choose_proc_name(&c);
 
 	save_cfg(&c);
 
@@ -490,7 +393,6 @@ do_load:
 		}
 	}
 
-	write_proc_name(c.proc_name);
 
 	/* 加载 */
 	{
@@ -506,7 +408,7 @@ do_load:
 		snprintf(a_fl, sizeof(a_fl), "force_load=%d",    c.force_load);
 		snprintf(a_gy, sizeof(a_gy), "gyro=%d",          c.gyro);
 		snprintf(a_ps, sizeof(a_ps), "paras=%s",
-			 kParasArg[(c.paras >= 0 && c.paras <= 3) ? c.paras : 0]);
+			 kParasArg[(c.paras >= 0 && c.paras < PARAS_CNT) ? c.paras : 0]);
 		snprintf(a_kp, sizeof(a_kp), "ko_path=%s",       ko);
 
 		ins[0]  = "insmod";
