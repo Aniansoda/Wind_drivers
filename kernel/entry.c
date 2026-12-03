@@ -45,9 +45,9 @@ static struct driver_session *g_sess; /* 全局单例会话 */
 /* 通讯通道: 只保留 netlink 私有协议。transport=0 仅做符号解析(诊断档)。 */
 /* 最近一次卸载时 PTE 还原的诊断信息, 通过
  * /sys/module/wind/parameters/diag 读出来 (0444, 不需要 dmesg 权限)。 */
-char g_wind_diag_cb[192] = "-";
-char g_wind_diag_ph[192] = "-";
-char g_wind_diag_sm[192] = "-";
+/* 这三个缓冲区由 comm.h 以 weak 方式定义 (未初始化时显示 "uninit")。
+ * 这里不能再定义一次: entry.c 已经 include 了 comm.h, 同一编译单元里
+ * 出现两个定义就是 redefinition。需要初始化就在 driver_entry 里改。 */
 
 static int wind_diag_get(char *buf, const struct kernel_param *kp)
 {
@@ -531,6 +531,9 @@ static int __init driver_entry(void)
 {
 	int ret;
 
+	strscpy(g_wind_diag_cb, "-", sizeof(g_wind_diag_cb));
+	strscpy(g_wind_diag_ph, "-", sizeof(g_wind_diag_ph));
+	strscpy(g_wind_diag_sm, "-", sizeof(g_wind_diag_sm));
 	printk("[+] wind driver_entry");
 	printk(KERN_INFO "wind: build by 川上富江Tomie | rev=p0fix-paras | transport=%d\n",
 	       transport);
