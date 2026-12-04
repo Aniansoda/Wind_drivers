@@ -36,7 +36,7 @@
 
 static void banner(void)
 {
-    fputs(K_MAG "<<<Welcome to Wind Ver.32.1 load Driver>>>" K_RST "\n\n", stdout);
+    fputs(K_MAG "<<<Welcome to Wind Ver.32.1 load Driver>>>" K_RST, stdout);
 	fputs(K_CYA K_BLD
 	      "\n"
 	      "██╗    ██╗██╗███╗   ██╗██████╗ \n"
@@ -340,7 +340,7 @@ int main(int argc, char **argv)
 
 		cfg_defaults(&old);
 		load_cfg(&old);
-		printf(K_GRY "  上次配置: 驱动隐藏 %s · pid隐藏 %s · GPU隐藏 %s · 陀螺仪 %s · 通讯 %s" K_RST "\n",
+		printf(K_GRY "上次配置: 驱动隐藏 %s · pid隐藏 %s · GPU隐藏 %s · 陀螺仪 %s · 通讯 %s" K_RST "\n",
 		      old.hide_driver ? "开" : "关", old.hide_pid ? "开" : "关",
 		      old.hide_gpu ? "开" : "关", old.gyro ? "开" : "关",
 		      kParasArg[(old.paras >= 0 && old.paras < PARAS_CNT) ? old.paras : 0]);
@@ -397,7 +397,7 @@ do_load:
 			char *rm[] = { "rmmod", MOD_NAME, NULL };
 			int i;
 
-			k_info("卸载已加载的 %s", MOD_NAME);
+			printf("\n");
 			if (run(rm) != 0) {
 				k_err("卸载失败 (模块还在被调用 / 设备忙)");
 				if (!ask_yn("仍然继续加载新模块", 0)) {
