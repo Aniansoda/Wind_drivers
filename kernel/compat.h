@@ -32,6 +32,15 @@
 #else
 #define kh_mmap_read_lock(mm)   down_read(&(mm)->mmap_sem)
 #define kh_mmap_read_unlock(mm) up_read(&(mm)->mmap_sem)
+/*
+ * 5.8 之前没有 mmap_lock 这套封装，代码里直接调用的
+ * mmap_read_lock / mmap_write_lock 等也需要映射到 mmap_sem，
+ * 否则会报 implicit declaration。
+ */
+#define mmap_read_lock(mm)        down_read(&(mm)->mmap_sem)
+#define mmap_read_unlock(mm)      up_read(&(mm)->mmap_sem)
+#define mmap_write_lock(mm)       down_write(&(mm)->mmap_sem)
+#define mmap_write_unlock(mm)     up_write(&(mm)->mmap_sem)
 #endif
 
 /* ---- get_task_mm 内联替代 ----

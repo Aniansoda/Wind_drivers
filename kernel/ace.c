@@ -21,6 +21,7 @@ extern bool g_wind_unloading;
 #include <linux/proc_fs.h>
 
 #include "ace.h"
+#include "compat.h"
 #include "comm.h"
 #include "sym.h"
 

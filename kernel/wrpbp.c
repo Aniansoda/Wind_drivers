@@ -48,6 +48,7 @@
 #include "comm.h"
 #include "sym.h"
 #include "wrpbp.h"
+#include "compat.h"
 
 extern bool g_wind_unloading;
 extern bool gyro_holds_breakpoints(void);
