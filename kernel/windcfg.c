@@ -1,12 +1,4 @@
-/* 刷入期配置: 默认全开, 加载后不再改, 用户态不提供任何开关
- *
- *   insmod wind.ko hide_driver=1 hide_pid=1 hide_gpu=1 \
- *                  oppo_backdoor=1 force_load=1 gyro=1
- *
- * 目标进程不在这里识别。用户态 (Keep 的 DrawInit) 自己找到游戏 pid,
- * 走 OP_BIND 传进来, 内核在 windcfg_bind_pid() 里做绑定和隐藏。
- * 驱动侧不认识包名, 也不扫 task 列表 —— 谁传进来就绑谁。
- */
+
 #include <linux/module.h>
 #include <linux/kernel.h>
 #include <linux/types.h>
@@ -117,10 +109,7 @@ void windcfg_bind_pid(pid_t tgid)
 	if (tgid == g_bound_tgid)
 		return;
 
-	/* 保护性拒绝: 有些 ROM 上用户态会把 system_server / 指纹 HAL 的 pid
-	 * 当成"目标进程"传进来 (尤其陀螺仪那边拿的是 system_server 的 pid)。
-	 * 把这些进程藏起来 = 指纹、传感器、SurfaceFlinger 一起坏掉,
-	 * 表现为刷入后指纹不可用、应用连不上。这里直接不隐藏, 只记日志。 */
+	
 	if (windcfg_pid_protected(tgid)) {
 		if (tgid != g_bound_tgid)
 			pr_warn("[wind-cfg] tgid=%d(%s) 是系统关键进程, 只绑定不隐藏\n",

@@ -774,11 +774,7 @@ static void wind_flush_code_range(void *kaddr, size_t len)
 	asm volatile("dsb ish\n\tisb" : : : "memory");
 }
 
-/* 内核镜像指令 patch 专用: I/D cache 一致 + 跨 CPU icache 失效。
- * wind_flush_code_range 的 ic ivau 只失效当前 CPU 的 icache, 多核上其他
- * CPU 仍可能缓存旧指令, 继续走未 patch 的异常路径 -> 目标代码在 UXN 原始页
- * 上反复 IABT 死循环。这里在 dc cvau (clean to PoU) 后改用 ic ialluis,
- * 广播失效 inner shareable 域内所有 CPU 的 icache。 */
+
 void wind_flush_kernel_code(void *kaddr, size_t len)
 {
 	unsigned long a = (unsigned long)kaddr & ~63UL;
@@ -793,11 +789,7 @@ void wind_flush_kernel_code(void *kaddr, size_t len)
 	asm volatile("isb" : : : "memory");
 }
 
-/* 改写目标进程代码页字节。
- * 代码页是 file-backed 只读映射, 直接写物理页会污染 page cache (所有加载
- * 同一 .so 的进程一起变), 所以先走 GUP(FOLL_WRITE) 让内核按 MAP_PRIVATE
- * 语义做出私有副本, 再在内核里改这份副本并刷 I/D cache。
- * 只能在进程上下文 (ioctl / 工作队列) 调用。 */
+
 int wind_patch_process_code(struct mm_struct *mm, unsigned long va,
 			    const void *buf, size_t len)
 {
@@ -1264,12 +1256,7 @@ static void *wind_slot_lookup_locked(phys_addr_t pa_page)
 	return s->addr;
 }
 
-/* 锁内只做「取映射 + memcpy 到内核缓冲」, copy_to_user 一律放到锁外。
- * 旧实现在 g_map_mutex 里直接 copy_to_user: 用户页缺页、进程被冻结、
- * 线程被 SIGSTOP 时, 整个驱动的读路径(含别的线程)全部卡在这把全局锁上,
- * 表现就是「开几枪之后读一次不动一次」。同时改成 trylock: 争用就退回
- * 一次性映射, 不排队等锁, 读路径上没有无界等待。
- * 32 字节以内走栈上缓冲, 更大的块直接退回一次性映射, 不占内核栈。 */
+
 static bool wind_read_cached_page(phys_addr_t pa_page, size_t off,
 				  void __user *buffer, size_t size, bool safe)
 {

@@ -75,6 +75,14 @@ static inline struct mm_struct *kh_get_task_mm(struct task_struct *task)
 	probe_kernel_read(dst, src, size)
 #endif
 
+/* sysfs_emit 是 5.9 引入的，之前用 scnprintf(buf, PAGE_SIZE, ...) */
+#if (LINUX_VERSION_CODE < KERNEL_VERSION(5, 9, 0))
+#ifndef sysfs_emit
+#define sysfs_emit(buf, fmt, ...) \
+	scnprintf((buf), PAGE_SIZE, (fmt), ##__VA_ARGS__)
+#endif
+#endif
+
 #define KH_HAVE_P4D 1
 
 /* ---- arm64 ptep_get ----
@@ -179,12 +187,7 @@ static inline void kh_dcache_clean_inval_poc(void *addr, size_t size)
 #define KH_PTE_PA_MASK	((pteval_t)(PAGE_MASK & GENMASK_ULL(51, 0)))
 #endif
 
-/* ---- 物理地址 → PTE 存放形式 ----
- * 52 位 PA 的机器上 arm64 把物理地址 [51:50] 挪到 PTE 的 [9:8] (4K 页),
- * 直接 `| page_to_phys(p)` 会写错位。这里自己按位形拼 (与内核 __phys_to_pte_val
- * 等价), 只用 PTE_ADDR_HIGH / PTE_ADDR_HIGH_SHIFT 两个宏, 不依赖内核内联函数
- * 叫什么名字, 6.x 各版改名也不受影响。
- */
+
 #if defined(CONFIG_ARM64_PA_BITS_52) && defined(PTE_ADDR_HIGH_SHIFT) && \
 	defined(PTE_ADDR_HIGH)
 #define KH_PHYS_TO_PTE(phys)						\

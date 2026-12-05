@@ -1,29 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0
-/*
- * paras.c — 寄生通讯 (不注册任何独立 socket/协议号/设备节点)
- *
- * 动机: nlcomm 的私有 AF_NETLINK 协议号在 /proc/net/netlink 里是一条可识别
- * 记录, 安全扫描与反作弊常按"非标准 proto"抓。寄生通讯不做新通道, 而是在
- * 系统既有 socket 收发上, 识别载荷里携带的魔数, 把请求交给同一个
- * dispatch 执行, 再从同一个 socket 回结果。
- *
- * 支持两个宿主 (module param host, 用户自选):
- *   host=1  zygote  —— 看 process_vm_readv / process_vm_writev
- *                       (只被调试/注入类工具使用, 正常应用几乎不碰)
- *   host=2  netd    —— 看 sendto / recvfrom
- *                       (netd 与所有联网进程都在用, 混在 DNS/UDP 流量里)
- *   host=3  两者都挂
- *
- * 载荷格式 (大端, 全部为混淆后的宏, 不在二进制里出现明文):
- *   magic(4) | seq(4) | op(4) | arg(8) | pad -> 24 字节
- *   magic 的 4 个字节分别来自 4 个独立宏, 只有一个宏命中不构成完整魔数。
- *
- * 安全性:
- *   - 进 handler 先置 per-CPU busy 标志, 递归调用直接放行 (dispatch 内部
- *     的 copy_to_user 等会再次进入 our syscall, 不防会栈溢出)
- *   - 只处理 full payload; 任何长度/指针异常都原样放行, 不改调用者数据
- *   - g_wind_unloading 期间直接返回
- */
+
 
 #include <linux/module.h>
 #include <linux/kernel.h>
@@ -191,16 +167,7 @@ static noinline int paras_try(void __user *buf, unsigned long len)
 	if (c->depth)
 		return 0;
 
-	/*
-	 * 这里不做 preemptible() 检查。原因:
-	 * 1) 挂的全是 __arm64_sys_*(syscall wrapper), 必然在进程上下文;
-	 * 2) 若 kretprobe 走 FTRACE 优化路径(CONFIG_KPROBES_ON_FTRACE),
-	 *    handler 会短暂 preempt_disable, preemptible() 恒为假 —— 这个
-	 *    检查就把所有请求全跳过, 表现为"寄生通道 ret=用户指针 未回写",
-	 *    也就是自瞄/读写走寄生时完全没反应。
-	 * 3) netlink 的 input 回调同样是发送进程的 syscall 上下文, dispatch
-	 *    里的 mutex/GFP_KERNEL 在那边工作正常, 寄生路径同构。
-	 */
+	
 
 	if (copy_from_user(&h, buf, sizeof(h)))
 		return 0;
@@ -260,10 +227,7 @@ static int paras_rdv_entry(struct kretprobe_instance *ri, struct pt_regs *regs)
 	return 0;
 }
 
-/*
- * process_vm_readv 在 zygote 模式下用来取上一次 writev 的结果:
- * 内核把 result 写进 local_iov[0], 客户端不需要额外的回包通道。
- */
+
 static int paras_rdv_ret(struct kretprobe_instance *ri, struct pt_regs *regs)
 {
 	u64 *save = (u64 *)ri->data;

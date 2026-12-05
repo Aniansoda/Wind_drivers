@@ -220,12 +220,6 @@ static void gyro_rewrite_iov(struct iovec *iov, unsigned int n, unsigned long to
 	}
 }
 
-/* kprobe 落在 __arm64_sys_* 上时, 函数第一个参数是 struct pt_regs *,
- * 真正的 fd/msg/flags 在它指向的用户现场里 —— 要再解一层。
- * 以前直接拿 regs->regs[1] 当 msghdr 指针, 拿到的是内核栈上的 pt_regs 地址,
- * copy_from_user 必然失败, 于是 msgs 计数一直不涨, 改写一次都没发生过。
- * 落在 __sys_recvmsg / ksys_recvmsg 这类直接函数上时 x0=fd, x1=msghdr。
- */
 
 /* wrapper=true: 符号是 __arm64_sys_* 形态, 第一个参数是 struct pt_regs *。
  * 落在 __sys_recvmsg / ksys_recvmsg 这类直接函数上时 x0=fd, x1=msghdr。 */

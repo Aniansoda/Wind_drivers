@@ -1,9 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0
-/*
- * 克隆页断点 (Clone-Page Breakpoint) 实现
- * 同 VA 双物理页切换: 原始页只读不可执行, 影子页用户不可读可执行。
- * 不占用 BRP/WRP 硬件断点寄存器, 不改原始页字节。
- */
+
 #include <linux/module.h>
 
 extern bool g_wind_unloading;

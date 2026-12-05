@@ -1,20 +1,12 @@
 // SPDX-License-Identifier: GPL-2.0
-/*
- * pagehook.c — 页级执行补丁 hook (对齐 Satan 的 HOOK_MEMORY / SET_HOOK_VIEW)
- *
- * 同 VA 双物理页:
- *   原始页 = 用户可读, 不可执行 (UXN|PXN)
- *   影子页 = 已写入补丁字节, 可执行 (PX 放开)
- *
- * 执行流:
- *   CPU 取指命中原始页 -> IABT -> 切影子页 -> 重试取指 -> 跑补丁
- *   用户读取命中影子页 -> DABT -> 切原始页 -> 重试读取 -> 读到原字节
- *
- * 与 clonebp 的差别: 这里不写 BRK、不记录命中、不改写寄存器,
- * 只做「持续替换执行内容」。两者可同时存在, 各自按 page 命中分流。
- */
+
 #include <linux/module.h>
+#include <linux/version.h>
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 8, 0)
 #include <linux/kstrtox.h>
+#else
+#include <linux/kernel.h>	/* 5.4 的 kstrto* 在 kernel.h 里 */
+#endif
 
 /* 由 entry.c 定义: 卸载中标志 */
 extern bool g_wind_unloading;

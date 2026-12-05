@@ -489,11 +489,7 @@ static int wrpbp_set(struct task_struct *task, const WRPBP_POINT_CONFIG *points,
 		return -EBUSY;
 	}
 
-	/*
-	 * P1-2: 先 get_task_struct 加引用，再 __wrpbp_remove_locked。
-	 * 若 task == 旧的 wrpbp_task，旧引用被 put 后新引用已就位，
-	 * 不会短暂归零。
-	 */
+	
 	get_task_struct(task);
 
 	mutex_lock(&wrpbp_lock);

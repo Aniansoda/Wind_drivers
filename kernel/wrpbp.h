@@ -4,15 +4,6 @@
 #include <linux/types.h>
 #include "comm.h"   /* WRPBP_* 协议结构 / 常量 / CLONEBP_FREG_MAX */
 
-/*
- * WRP 数据断点 (Watchpoint Register Pair 观察点 + 浮点寄存器写回)
- *
- * 盯住「弹道/朝向向量」那块内存 (12 字节: x/y/z 三个 float), 游戏每帧重算
- * 准心写一次, 命中后立刻把目标向量写回, 并可选地同步写 S 寄存器 (fpsimd)。
- * 不碰代码字节、不动页表、不占 BRP 执行断点、不产生异常信号。
- *
- * 只占 arm64 WRP 硬件观察点寄存器 (整机 4 个), 每个追踪点最多 1 个事件。
- */
 
 #ifdef __KERNEL__
 

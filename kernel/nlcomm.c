@@ -1,15 +1,4 @@
-/*
- * nlcomm.c — netlink 私有通道
- *
- * 无设备节点, 无 inode/fops 改写, 无 kprobe hook。内核侧只做三件事:
- *   netlink_kernel_create   注册私有协议号
- *   input 回调              在发送进程上下文里执行 wind_dispatch_ioctl
- *   netlink_unicast         把 result 回给发送方
- *
- * 因为内核 socket 的 input 回调是在用户 sendmsg 的 syscall 上下文里同步调用的,
- * current 就是调用者, 所以 arg 里的用户指针可以直接 copy_from_user,
- * 语义与 ioctl 第三参数完全一致, 上层 dispatch 一行都不用改。
- */
+
 
 #include <linux/module.h>
 #include <linux/kernel.h>
@@ -50,10 +39,7 @@
 static struct sock *g_nl_sk;
 static int g_nl_unit = -1;
 
-/* 私有无设备节点通道的协议号。默认固定一个号，用户态只握这一个号。
- * 传 -1 才回到 31..23 全扫：全扫会给我们不认识的协议号发 nlmsg，
- * 某些厂商模块的 input 回调不做长度校验，会直接内核 panic。
- * 用法: insmod wind.ko nl_unit=29  或  insmod wind.ko nl_unit=-1 */
+
 static int nl_unit = 29;
 module_param(nl_unit, int, 0644);
 MODULE_PARM_DESC(nl_unit, "netlink 协议号 23..31 固定单号; -1 = 31..23 全扫(不推荐)");

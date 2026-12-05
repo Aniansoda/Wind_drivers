@@ -1,15 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0
-/*
- * sharemem.c — 目标进程与调用者进程共享同一批物理页
- * 对齐 Satan ALLOCATE_MEMORY。
- *
- * 做法:
- *   1. alloc_pages 拿一批页(物理连续不必需, 逐页映射)
- *   2. 在目标进程 mm 里建一段匿名 VMA(wind_kthread_use_mm + wind_vm_mmap),
- *      再用 wind_remap_pfn_range 把我们的页顶掉匿名页
- *   3. 在调用者进程 mm 里同样建 VMA 并 remap 同一批页
- *   两个 VA 指向同一物理页, 任一侧写入另一侧立即可见。
- */
+
 #include <linux/module.h>
 
 /* 由 entry.c 定义: 卸载中标志 */
@@ -31,10 +21,15 @@ extern bool g_wind_unloading;
 #include <linux/pid.h>
 #include <linux/highmem.h>
 
+#include "compat.h"
 #include "sym.h"
 #include "sharemem.h"
 #include "comm.h"
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 8, 0)
 #include <linux/pgtable.h>
+#else
+#include <asm/pgtable.h>
+#endif
 
 extern char g_wind_diag_sm[192];
 
@@ -104,11 +99,7 @@ static int sm_mmap_thread(void *arg)
 	struct sm_mmap_work *w = arg;
 
 	wind_kthread_use_mm(w->mm);
-	/*
-	 * 用 MAP_SHARED: 私有匿名 VMA 的 PTE 是 COW 语义, 第一次写会触发
-	 * wp_page_copy, 把 PTE 换成一页新的匿名页 —— 和 remap 进来的共享页
-	 * 脱钩, 表现就是"两侧 pfn 一开始相同, 写一次后数据对不上"。
-	 */
+	
 	w->addr = wind_vm_mmap(NULL, 0, w->len, w->prot,
 			  MAP_SHARED | MAP_ANONYMOUS, 0);
 	wind_kthread_unuse_mm(w->mm);

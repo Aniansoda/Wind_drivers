@@ -92,12 +92,7 @@ static bool gyro_bp_wide = true;              /* false = 退回单任务断点 *
 static struct perf_event *gyro_single_bp;     /* 退回路径的单任务断点 */
 static atomic64_t gyro_hits = ATOMIC64_INIT(0); /* 命中计数, 诊断用 */
 static pid_t gyro_pid;                  /* 目标进程: 只用来定位 hook 地址 */
-/* 命中过滤开关。true = 全局生效, 不检查 current->tgid;
- * false = 只对 gyro_pid 那个进程生效。
- * 设为全局是因为 sendObjects 的篡改结果落在共享内存里,
- * 任何读这块 buffer 的进程都该看到同一个值,
- * 只认 system_server 会让游戏侧读到未改写的旧数据。
- */
+
 static bool gyro_global = true;
 static unsigned long gyro_addr;         /* sendObjects 运行时地址 */
 static bool gyro_active;
@@ -348,10 +343,7 @@ static unsigned long gyro_find_module_base(struct task_struct *task, const char 
 	return base;
 }
 
-/* ===================================================================
- * 断点回调: 拦截 sendObjects 的 sensor 数据, 篡改陀螺仪角速度。
- * arm64: x1 = events (void const*), x2 = count (unsigned long)。
- * =================================================================== */
+
 static struct task_struct *gyro_get_task(void);
 
 /* ---- WRP 观察点命中: 只写 x/y 两个分量, z 恒不动 ---- */
@@ -712,14 +704,7 @@ static int __maybe_unused gyro_bind(struct task_struct *task)
 /* ===================================================================
  * 安装 hook: 解析符号 -> 找基址 -> 设执行断点。
  * =================================================================== */
-/* 陀螺仪通道总开关。默认开。
- * 主路走 Paradise 那套: 挂 system_server 的 __arm64_sys_recvmsg,
- * 直接改 ASensorEvent 里陀螺仪记录的 data[0]/data[1], 下游客户端拿到的
- * 就是改过的值。这条路不占 arm64 的 4 个硬件断点寄存器, 也不依赖
- * sendObjects 命中, 所以和 WRP 追踪点不冲突。
- * 只有主路挂不上、回落到执行断点时才占寄存器 —— 那时 wrpbp_set 会回
- * -EBUSY, 日志里看得见。insmod wind.ko wind_gyro=0 可整体关掉。
- */
+
 bool g_wind_gyro_enable = true;
 module_param_named(wind_gyro, g_wind_gyro_enable, bool, 0444);
 MODULE_PARM_DESC(wind_gyro, "陀螺仪改写通道, 1=开(默认, Paradise 同路 socket 改写)");
@@ -728,11 +713,7 @@ int gyro_install(pid_t pid)
 {
 	int ret;
 
-	/* 两个开关都要看:
-	 *   wind_gyro  —— gyro.c 自己的总闸
-	 *   gyro       —— 刷入器传的那个 (windcfg), 用户关掉时它才是 0
-	 * 以前只认 wind_gyro, 刷入器选"关闭"只改了 cfg_gyro, 用户以为关了其实
-	 * 没关; 反过来也容易让人以为驱动没开陀螺仪。两边一致才算开。 */
+	
 	if (!g_wind_gyro_enable || !windcfg_gyro_on())
 	{
 		printk(KERN_INFO "gyro: 通道已关闭 (wind_gyro=%d gyro=%d)\n",
@@ -776,10 +757,7 @@ int gyro_install(pid_t pid)
 
 void gyro_remove(void)
 {
-	/* 先停心跳, 否则卸载过程中还会有一条 tick 打到已经拆掉的 kprobe 上。
-	 * 心跳只在 socket 路线装成功后才 INIT, 从没装过就 rmmod 时
-	 * cancel 一个未初始化的 delayed_work 会打 WARN + Call trace
-	 * (日志里 gyro_remove+0x1c/0x98 那条), 所以先看标志。 */
+	
 	if (gyro_diag_work_inited) {
 		cancel_delayed_work_sync(&gyro_diag_work);
 		gyro_diag_work_inited = false;
@@ -806,10 +784,7 @@ void gyro_remove(void)
 	printk(KERN_INFO "gyro: unregistered\n");
 }
 
-/* 陀螺仪占着调试寄存器时, 子弹追踪那套观察点再装就超配额:
- * arm64 一共 4 个, 陀螺仪 2 个 + 每个追踪点最多 3 个。超了 register 会失败,
- * 更糟的是两个子系统互相踩, 一路异常把机器拖死。
- * 这里给 wrpbp 一个只读查询, 让它自己拒装。 */
+
 bool gyro_holds_breakpoints(void)
 {
 	return gyro_active && (gyro_bp || gyro_single_bp || gyro_wrp_ready ||

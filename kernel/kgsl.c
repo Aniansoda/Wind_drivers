@@ -23,7 +23,7 @@
 #include <linux/kprobes.h>
 #include <linux/slab.h>
 #include <linux/sched.h>
-#include <asm/ioctl.h>
+#include <linux/ioctl.h>
 #include <asm/ptrace.h>
 #include "kgsl.h"
 

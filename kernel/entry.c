@@ -11,6 +11,7 @@
 #include <linux/sched.h>
 #include <asm/page.h>
 #include <asm/sysreg.h>
+#include "compat.h"
 #include "comm.h"
 #include "ace.h"
 #include "windcfg.h"
@@ -31,14 +32,6 @@
  * 定义必须放在 include 之后: 前面用到 bool 会缺类型。 */
 bool g_wind_unloading;
 
-/*
- * entry.c — 通讯通道与 ioctl 分发 (作者: 川上富江Tomie)
- *
- * 通讯通道: 内核私有 AF_NETLINK 协议号 (nlcomm.c)。
- *   不建节点、不碰 inode/fops/页表、不装 kprobe hook。
- *
- * 会话: 全局单例 g_sess。外挂驱动单用户态进程使用, 不额外加锁。
- */
 
 static struct driver_session *g_sess; /* 全局单例会话 */
 
@@ -87,27 +80,12 @@ static int transport = 1;
 module_param(transport, int, 0644);
 MODULE_PARM_DESC(transport, "1=netlink(默认) 0=off(仅符号解析, 不建通道)");
 
-/*
- * 寄生通讯: 不注册独立 socket/协议号/设备节点, 在系统既有 syscall 上
- * 识别魔数载荷。刷入器里的通讯方式选择映射到这里。
- *   off    只走 netlink (默认)
- *   zygote 寄生 process_vm_readv/writev
- *   netd   寄生 sendto/recvfrom
- *   both   两者都挂
- */
+
 static char paras_host[16] = "off";
 module_param_string(paras, paras_host, sizeof(paras_host), 0644);
 MODULE_PARM_DESC(paras, "off|zygote|netd|both");
 
-/* ---- 说明: null_fops 在 .rodata, 该核是 2MB block 映射, 改描述符 AP[2]
- * 会让整块短暂可写并实测触发卡死重启, 因此装载路径完全不碰 rodata。
- * 通讯通道改为写 /dev/null 的 inode->i_fop (kmalloc 对象, 本就可写)。
- */
 
-/*
- * 批量请求: 用户态传 BATCH_REQUEST 头 + count 个 BATCH_ITEM。
- * 先读头取 count, 再整体复制到内核缓冲后处理。
- */
 static long handle_batch(struct driver_session *sess, unsigned long arg, bool is_write)
 {
 	BATCH_REQUEST head;
@@ -600,10 +578,7 @@ static int __init driver_entry(void)
 
 static void __exit driver_unload(void)
 {
-	/* 卸载一开始就把所有探针关掉: 探针只要还在跑, 就会在别的 CPU 上
-	 * 进到本模块的函数里, 而这些函数马上要被 unregister/free 掉。
-	 * 这是 rmmod 卡死 (等 RCU 等到看门狗) 和重启 (探针跳到已释放
-	 * 的 text) 的直接来源。 */
+	
 	WRITE_ONCE(g_wind_unloading, true);
 	synchronize_rcu();
 	printk("[+] wind: unload start\n");

@@ -299,14 +299,6 @@ static struct kretprobe ace_status_krp = {
 };
 
 
-/* ---- E1/E2/E3: 路径类 syscall 过滤 ----
- * 三个入口都只做一件事: 把原来的用户态路径指针置 NULL,
- * 让 getname_flags 直接返回 -EFAULT。不改内核栈, 不改返回值寄存器,
- * 不依赖 prologue 是否已压栈, 所以不会崩。
- * 覆盖: open/openat -> do_sys_openat2; access/faccessat -> do_faccessat;
- *       stat/lstat/newfstatat -> vfs_statx
- */
-
 static noinline bool ace_fs_hit(const struct pt_regs *regs)
 {
 	char __user *p;
@@ -478,10 +470,6 @@ static struct kprobe ace_fd_kp = {
 	.pre_handler = ace_fd_pre,
 };
 
-/* ---- 新增: /dev/__properties__ 共享映射识别 ----
- * 属性区是 rw-s 共享映射, 不走 vfs_read, 只能挂 mmap_region。
- * 本版只识别计数, 不改映射内容: 改页内容要页级 patch, 先量化 ACE 映射几块。
- */
 
 static noinline int ace_prop_pre(struct kprobe *kp, struct pt_regs *regs)
 {
@@ -540,12 +528,7 @@ static bool ace_comm_hit(const char *comm)
 
 static noinline int ace_comm_pre(struct kprobe *kp, struct pt_regs *regs)
 {
-	/*
-	 * proc_task_name(struct seq_file *m, struct task_struct *p, bool escape)
-	 *   x0=m  x1=p  x2=escape
-	 * 旧代码取 regs[3]（未定义值）当 task 指针，目标读 /proc/<pid>/comm
-	 * 就会解引用随机地址 -> oops。
-	 */
+	
 	struct task_struct *task = (struct task_struct *)regs->regs[1];
 
 	(void)kp;
@@ -568,11 +551,6 @@ static struct kprobe ace_comm_kp = {
 	.pre_handler = ace_comm_pre,
 };
 
-/* ---- G1: 调试端口阻断 ----
- * __sys_connect(fd, sockaddr __user *, addrlen) 第 2 参是用户态 sockaddr。
- * 只读前 8 字节 (family + port + 部分 addr), 命中黑名单端口就把指针置 NULL
- * 让 getname 等价的 copy_from_user 失败返回 -EFAULT, 不改栈不改返回值寄存器。
- */
 
 static const unsigned short ace_deny_port[] = {
 	27042, 27043, 23946, 5037, 8000, 8080, 31337,
@@ -690,8 +668,6 @@ int ace_inte_takeover(int remove_only)
 }
 
 /* ---- 对外接口 ---- */
-
-
 
 
 int ace_set_pid(uint32_t tgid)

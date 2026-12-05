@@ -193,12 +193,7 @@ unsigned long wind_kallsyms_lookup_name(const char *name)
 	return g_kallsyms_lookup_name(name);
 }
 
-/*
- * 重写 ptep_get: 模拟内核 ptep_get 逻辑 —— 先 READ_ONCE 读原始 PTE,
- * 若为 contpte (VALID|CONT 位) 且 contpte_ptep_get 已解析, 走 2 参数
- * contpte_ptep_get(ptep, orig_pte); 否则直接返回原始 PTE。
- * CONFIG_ARM64_CONTPE=n 时 ptep_get 即 __ptep_get 语义 (纯 READ_ONCE)。
- */
+
 static inline bool wind_pte_valid_cont(pte_t pte)
 {
 	return (pte_val(pte) & PTE_VALID) && (pte_val(pte) & PTE_CONT);

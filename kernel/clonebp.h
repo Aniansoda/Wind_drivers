@@ -4,14 +4,6 @@
 #include <linux/types.h>
 #include "comm.h"   /* 协议常量 / 结构 / 统计索引统一来自 comm.h */
 
-/*
- * 克隆页断点 (Clone-Page Breakpoint)
- * 同 VA 双物理页:
- *   原始页 PTE_USER|PTE_RDONLY|PTE_UXN -> 用户读看到干净指令, 不可执行
- *   影子页 无 PTE_USER, 可执行        -> CPU 取指走这里, 内含 BRK
- * 读 -> Data Abort -> 切原始页; 执行 -> Instruction Abort -> 切影子页。
- * 不占 BRP/WRP 寄存器, 不改原始页字节。
- */
 
 #ifdef __KERNEL__
 
