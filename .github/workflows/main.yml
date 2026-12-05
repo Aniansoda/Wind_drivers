@@ -12,6 +12,20 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          - name: android12-5.4.147
+            kernel_version: "5.4.147"
+            urls: >-
+              https://android.googlesource.com/kernel/common
+              https://github.com/aosp-mirror/kernel_common.git
+              https://mirrors.tuna.tsinghua.edu.cn/git/AOSP/kernel/common.git
+            ref: android12-5.4.147_r00
+            zero_versions: "1"
+            config: gki_defconfig
+            cc: "LLVM=1"
+            llvmver: "14"
+            llvm_unprefixed: "1"
+            no_lto: "1"
+            mode: full
           - name: android12-5.10.198
             kernel_version: "5.10.198"
             urls: >-
@@ -82,7 +96,7 @@ jobs:
             urls: >-
               https://android.googlesource.com/kernel/common
               https://mirrors.tuna.tsinghua.edu.cn/git/AOSP/kernel/common.git
-            sha: f957accaf5634f841071adb4f35286ef2779d5b1
+            ref: android17-6.18-2026-06_r82
             zero_versions: "1"
             config: gki_defconfig
             cc: "LLVM=-21"
