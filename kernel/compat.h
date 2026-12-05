@@ -75,14 +75,6 @@ static inline struct mm_struct *kh_get_task_mm(struct task_struct *task)
 	probe_kernel_read(dst, src, size)
 #endif
 
-/* sysfs_emit 是 5.9 引入的，之前用 scnprintf(buf, PAGE_SIZE, ...) */
-#if (LINUX_VERSION_CODE < KERNEL_VERSION(5, 9, 0))
-#ifndef sysfs_emit
-#define sysfs_emit(buf, fmt, ...) \
-	scnprintf((buf), PAGE_SIZE, (fmt), ##__VA_ARGS__)
-#endif
-#endif
-
 #define KH_HAVE_P4D 1
 
 /* ---- arm64 ptep_get ----
