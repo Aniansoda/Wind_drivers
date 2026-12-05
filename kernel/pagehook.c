@@ -30,10 +30,14 @@ extern bool g_wind_unloading;
 #include <linux/kprobes.h>
 #include <linux/kallsyms.h>
 #include <linux/pid.h>
+#include <linux/version.h>
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 8, 0)
 #include <linux/pgtable.h>
+#else
+#include <asm/pgtable.h>
+#endif
 #include <linux/version.h>
 #include <linux/mutex.h>
-#include <asm/pgtable.h>
 #include <asm/pgalloc.h>
 #include <asm/tlbflush.h>
 #include <asm/ptrace.h>
@@ -474,7 +478,7 @@ static int ph_el0_inline_install(void)
 		return -ENOENT;
 	}
 
-	if (copy_from_kernel_nofault(&orig, (void *)addr, sizeof(orig))) {
+	if (kh_copy_from_kernel_nofault(&orig, (void *)addr, sizeof(orig))) {
 		pr_err("[pagehook] 读 el0t_64_sync_handler 首指令失败\n");
 		return -EFAULT;
 	}
@@ -550,7 +554,7 @@ static int ph_probe_install_asm(void)
 		pr_err("[pagehook] probe1: 查不到 el0t_64_sync_handler\n");
 		return -ENOENT;
 	}
-	if (copy_from_kernel_nofault(&orig, (void *)addr, sizeof(orig))) {
+	if (kh_copy_from_kernel_nofault(&orig, (void *)addr, sizeof(orig))) {
 		pr_err("[pagehook] probe1: 读首指令失败\n");
 		return -EFAULT;
 	}

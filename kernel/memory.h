@@ -5,7 +5,12 @@
 #include <linux/sched.h>
 #include <linux/mm_types.h>
 #include <linux/vmalloc.h>
+#include <linux/version.h>
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 8, 0)
 #include <linux/pgtable.h>
+#else
+#include <asm/pgtable.h>
+#endif
 #include <linux/spinlock.h>
 #include "comm.h"
 

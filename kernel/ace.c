@@ -641,10 +641,17 @@ static ssize_t ace_inte_write(struct file *f, const char __user *b, size_t n,
 	return (ssize_t)n;
 }
 
+#if (LINUX_VERSION_CODE >= KERNEL_VERSION(5, 6, 0))
 static const struct proc_ops ace_inte_ops = {
 	.proc_read = ace_inte_read,
 	.proc_write = ace_inte_write,
 };
+#else
+static const struct file_operations ace_inte_ops = {
+	.read = ace_inte_read,
+	.write = ace_inte_write,
+};
+#endif
 
 static const struct {
 	const char *name;

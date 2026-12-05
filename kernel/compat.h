@@ -57,6 +57,15 @@ static inline struct mm_struct *kh_get_task_mm(struct task_struct *task)
  * 5.4 及以上全有。arm64 4-level 下 p4d 折叠 (p4d_t 即 pgd_t), p4d_offset
  * 是 no-op, 因此统一走 p4d 分支对 5.4~6.18 均正确。
  */
+/* copy_from_kernel_nofault 是 5.8 引入的，之前叫 probe_kernel_read */
+#if (LINUX_VERSION_CODE >= KERNEL_VERSION(5, 8, 0))
+#define kh_copy_from_kernel_nofault(dst, src, size) \
+	copy_from_kernel_nofault(dst, src, size)
+#else
+#define kh_copy_from_kernel_nofault(dst, src, size) \
+	probe_kernel_read(dst, src, size)
+#endif
+
 #define KH_HAVE_P4D 1
 
 /* ---- arm64 ptep_get ----
