@@ -64,6 +64,9 @@ typedef void (*wind_input_event_fn)(struct input_dev *dev, unsigned int type,
 typedef void (*wind_input_mt_slot_fn)(struct input_dev *dev,
 				      unsigned int tool_type, bool active);
 typedef struct device *(*wind_get_device_fn)(struct device *dev);
+typedef struct device *(*wind_class_find_device_fn)(struct class *class,
+		struct device *start, const void *data,
+		int (*match)(struct device *dev, const void *data));
 typedef void (*wind_put_device_fn)(struct device *dev);
 
 static wind_input_event_fn   g_input_event;
@@ -72,6 +75,8 @@ static wind_get_device_fn    g_get_device;
 static wind_put_device_fn    g_put_device;
 static struct list_head     *g_input_dev_list;
 static struct mutex         *g_input_mutex;
+static wind_class_find_device_fn g_class_find_device;
+static struct class         *g_input_class;
 
 static struct input_dev *g_touch_dev;
 static DEFINE_MUTEX(g_touch_lock);
@@ -115,6 +120,15 @@ static void touch_resolve(void)
 		if (a)
 			g_input_dev_list = (struct list_head *)a;
 	}
+	if (!g_class_find_device)
+		g_class_find_device = (wind_class_find_device_fn)
+			touch_sym("class_find_device");
+	if (!g_input_class) {
+		unsigned long a = touch_sym("input_class");
+
+		if (a)
+			g_input_class = (struct class *)a;
+	}
 	if (!g_input_mutex) {
 		unsigned long a = touch_sym("input_mutex");
 
@@ -123,6 +137,23 @@ static void touch_resolve(void)
 		if (a && !(a & 7))
 			g_input_mutex = (struct mutex *)a;
 	}
+}
+
+/*
+ * 按设备名前缀匹配。class_find_device 遍历的是设备模型的 klist,
+ * 内部自带锁与引用计数, 比裸遍历 input_dev_list 安全得多。
+ */
+static int touch_dev_match(struct device *dev, const void *data)
+{
+	const char *prefix = data;
+	const char *n;
+
+	if (!dev || !prefix)
+		return 0;
+	n = kobject_name(&dev->kobj);
+	if (!n)
+		return 0;
+	return strncmp(n, prefix, strlen(prefix)) == 0;
 }
 
 /* 释放绑定时拿的设备引用 */
@@ -183,10 +214,8 @@ static void touch_report_up(struct input_dev *idev, int slot)
 
 int wind_touch_bind(const char *name)
 {
-	struct list_head *node, *head;
-	struct input_dev *idev, *found = NULL;
-	unsigned long nm;
-	int i, seen = 0;
+	struct input_dev *found = NULL;
+	struct device *d = NULL;
 
 	touch_resolve();
 
@@ -196,74 +225,110 @@ int wind_touch_bind(const char *name)
 	}
 	if (!name || !*name)
 		return -EINVAL;
-	if (!g_input_dev_list)
-		return -ENOENT;
+
+	/* 只报符号解析结果, 不碰任何设备 —— 用来在不冒任何风险的前提下
+	 * 确认这台内核缺哪个符号 (缺了就一定绑不上) */
+	if (!strcmp(name, "?res")) {
+		pr_info("[wind-touch] res: input_event=%px mt_slot=%px "
+			"get_dev=%px put_dev=%px class_find=%px input_class=%px "
+			"dev_list=%px input_mutex=%px\n",
+			g_input_event, g_input_mt_slot, g_get_device,
+			g_put_device, g_class_find_device, g_input_class,
+			g_input_dev_list, g_input_mutex);
+		return 0;
+	}
+
 	if (!g_input_event || !g_input_mt_slot) {
 		pr_warn("[wind-touch] input_event / input_mt_report_slot_state "
 			"未解析到\n");
 		return -ENOENT;
 	}
-	if (!g_get_device || !g_put_device) {
-		pr_warn("[wind-touch] get_device / put_device 未解析到, "
-			"无法安全持有设备引用\n");
+	if (!g_put_device) {
+		pr_warn("[wind-touch] put_device 未解析到\n");
 		return -ENOENT;
 	}
 
-	head = g_input_dev_list;
+	/*
+	 * 首选: class_find_device(input_class, ...) —— 设备模型的官方查找接口,
+	 * 内部持锁并按引用计数返回, 不需要自己遍历 input_dev_list, 也就不会
+	 * 和 input_register_device / input_unregister_device 抢链表。
+	 * 返回非 NULL 时引用已经在我们手上, 直接当绑定引用用。
+	 */
+	if (g_class_find_device && g_input_class) {
+		pr_info("[wind-touch] class_find_device 查找前缀 \"%s\"\n", name);
+		d = g_class_find_device(g_input_class, NULL, name, touch_dev_match);
+		if (!d) {
+			pr_warn("[wind-touch] class 里没有名字以 %s 开头的设备\n",
+				name);
+		} else {
+			struct input_dev *idev =
+				container_of(d, struct input_dev, dev);
 
-	/* 链表头自身合法性 */
-	if (!wind_kptr_ok((unsigned long)head) ||
-	    !wind_kptr_ok((unsigned long)head->next) ||
-	    !wind_kptr_ok((unsigned long)head->prev) ||
-	    head->next->prev != head) {
-		pr_err("[wind-touch] input_dev_list 头看起来不合法, 拒绝遍历\n");
-		return -EFAULT;
+			pr_info("[wind-touch] 命中 %s (slots=%d)\n",
+				kobject_name(&d->kobj),
+				(idev->mt && idev->mt->num_slots > 0)
+					? idev->mt->num_slots : 0);
+
+			if (idev->mt && idev->mt->num_slots > 0 &&
+			    test_bit(ABS_MT_SLOT, idev->absbit)) {
+				found = idev;   /* 引用随 d 一起转交 */
+			} else {
+				pr_warn("[wind-touch] %s 不是多点触摸设备, 跳过\n",
+					kobject_name(&d->kobj));
+				g_put_device(d);
+				d = NULL;
+			}
+		}
+	} else {
+		pr_warn("[wind-touch] class_find_device / input_class 未解析到, "
+			"回退链表遍历\n");
 	}
 
-	/* 无锁遍历会和 input_register_device / input_unregister_device 抢,
-	 * 顺着被改写的 next 走进已释放内存就是 panic。拿不到锁就直接让上层
-	 * 重试, 绝不硬走。 */
-	if (g_input_mutex && !mutex_trylock(g_input_mutex)) {
-		pr_info("[wind-touch] input_mutex 正被占用, 稍后重试 bind\n");
-		return -EAGAIN;
-	}
+	/* 回退: 裸遍历(必须持 input_mutex, 带节点校验与上限) */
+	if (!found && g_input_dev_list && g_get_device) {
+		struct list_head *node, *head = g_input_dev_list;
+		int seen = 0;
 
-	nm = strlen(name);
-	for (node = head->next; node != head; node = node->next) {
-		if (++seen > WIND_TOUCH_MAX_DEV) {
-			pr_err("[wind-touch] 链表异常长(%d), 中止\n", seen);
+		if (!wind_kptr_ok((unsigned long)head) ||
+		    !wind_kptr_ok((unsigned long)head->next) ||
+		    head->next->prev != head) {
+			pr_err("[wind-touch] input_dev_list 头不合法, 拒绝遍历\n");
+			return -EFAULT;
+		}
+		if (g_input_mutex && !mutex_trylock(g_input_mutex)) {
+			pr_info("[wind-touch] input_mutex 被占用, 稍后重试\n");
+			return -EAGAIN;
+		}
+		for (node = head->next; node != head; node = node->next) {
+			struct input_dev *idev;
+
+			if (++seen > WIND_TOUCH_MAX_DEV)
+				break;
+			if (!wind_kptr_ok((unsigned long)node) ||
+			    !wind_kptr_ok((unsigned long)node->next) ||
+			    node->next->prev != node) {
+				pr_err("[wind-touch] 节点 %d 不一致, 中止\n", seen);
+				break;
+			}
+			idev = container_of(node, struct input_dev, node);
+			if (!idev->name)
+				continue;
+			if (seen <= 32)
+				pr_info("[wind-touch] dev[%d] %s\n",
+					seen, idev->name);
+			if (strncmp(idev->name, name, strlen(name)))
+				continue;
+			if (!idev->mt || idev->mt->num_slots <= 0)
+				continue;
+			if (!test_bit(ABS_MT_SLOT, idev->absbit))
+				continue;
+			g_get_device(&idev->dev);
+			found = idev;
 			break;
 		}
-		if (!wind_kptr_ok((unsigned long)node) ||
-		    !wind_kptr_ok((unsigned long)node->next) ||
-		    node->next->prev != node) {
-			pr_err("[wind-touch] 链表节点 %d 不一致, 中止\n", seen);
-			break;
-		}
-
-		idev = container_of(node, struct input_dev, node);
-		if (!wind_kptr_ok((unsigned long)idev))
-			break;
-		if (!idev->name)
-			continue;
-		/* 打点: 出事时 dmesg 最后一行就是死在哪台设备上 */
-		if (seen <= 32)
-			pr_info("[wind-touch] dev[%d] %s\n", seen, idev->name);
-		if (strncmp(idev->name, name, nm))
-			continue;
-		if (!idev->mt || idev->mt->num_slots <= 0)
-			continue;
-		if (!test_bit(ABS_MT_SLOT, idev->absbit))
-			continue;
-
-		/* 抓住一份 device 引用: 后续 inject 只碰它, 不再遍历链表 */
-		g_get_device(&idev->dev);
-		found = idev;
-		break;
+		if (g_input_mutex)
+			mutex_unlock(g_input_mutex);
 	}
-
-	if (g_input_mutex)
-		mutex_unlock(g_input_mutex);
 
 	if (!found) {
 		pr_warn("[wind-touch] 没有可用的多点触摸设备 (前缀 %s)\n", name);
@@ -277,8 +342,7 @@ int wind_touch_bind(const char *name)
 	g_touch_slot = -1;
 	mutex_unlock(&g_touch_lock);
 
-	pr_info("[wind-touch] 已绑定 %s (slots=%d)\n",
-		found->name, found->mt->num_slots);
+	pr_info("[wind-touch] 已绑定 %s\n", found->name);
 	return 0;
 }
 
