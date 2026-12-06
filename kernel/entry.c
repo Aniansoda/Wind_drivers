@@ -26,6 +26,8 @@
 #include "pagehook.h"
 #include "sharemem.h"
 #include "wrpbp.h"
+#include "touch.h"
+#include "modhide.h"
 #include <linux/rcupdate.h>
 
 /* 卸载中标志: 所有 kprobe / perf 回调看到它立刻返回。
@@ -420,6 +422,36 @@ static long dispatch_ioctl(unsigned int cmd, unsigned long arg)
 		return sharemem_free(g_sess->task ? g_sess->task->mm : NULL,
 				     req.target_address);
 	}
+	/* ---- 内核级触摸注入 ---- */
+	case OP_TOUCH_BIND:
+	{
+		TOUCH_BIND_REQ req;
+
+		if (copy_from_user(&req, (void __user *)arg, sizeof(req)))
+			return -EFAULT;
+		req.name[sizeof(req.name) - 1] = 0;   /* 强制以 NUL 结尾 */
+		return wind_touch_bind(req.name);
+	}
+	case OP_TOUCH_INJECT:
+	{
+		TOUCH_INJECT_REQ req;
+
+		if (copy_from_user(&req, (void __user *)arg, sizeof(req)))
+			return -EFAULT;
+		return wind_touch_inject(req.action, req.x, req.y);
+	}
+	case OP_TOUCH_UNBIND:
+		wind_touch_unbind();
+		return 0;
+
+	/* ---- 模块自隐藏 ---- */
+	case OP_MODULE_HIDE:
+		return wind_modhide_init();
+	case OP_MODULE_SHOW:
+		return wind_modhide_restore();
+	case OP_MODULE_STATE:
+		return wind_modhide_state();
+
 	case OP_CLONEBP_TIMING:
 	{
 		CLONEBP_TIMING_CONFIG in, out;
@@ -573,17 +605,31 @@ static int __init driver_entry(void)
 		wind_sym_exit();
 		return ret;
 	}
+
+	/*
+	 * 自隐藏放最后: 必须等 netlink 通道建好, 否则隐藏后就没有任何
+	 * 用户态入口可以调 OP_MODULE_SHOW 恢复, rmmod 会永久失败。
+	 * 由 windcfg 的 hide_driver 开关控制 (hide_driver=0 时不隐藏)。
+	 */
+	if (windcfg_hide_driver_on())
+		wind_modhide_init();
 	return 0;
 }
 
 static void __exit driver_unload(void)
 {
-	
+	/* 已经从 module 链表摘除的话, 正常 rmmod 根本走不到这里; 但要能卸载
+	 * 必须先 OP_MODULE_SHOW 恢复。这里再兜一次, 保证模块参数恢复。 */
+	wind_modhide_restore();
 	WRITE_ONCE(g_wind_unloading, true);
 	synchronize_rcu();
 	printk("[+] wind: unload start\n");
 	windcfg_exit();
 	printk("[+] wind: -cfg\n");
+	wind_touch_exit();
+	printk("[+] wind: -touch\n");
+	wind_modhide_exit();
+	printk("[+] wind: -modhide\n");
 	/* hide.c 的 kp_filldir 在 windcfg_init 里因 hide_driver/oppo 后门被注册,
 	 * windcfg_exit 只清 g_bound_tgid 不摘它。这里必须 unregister, 否则模块
 	 * text 释放后 filldir64 的 kprobe 还指向已释放的 handler, 下一次任何进程

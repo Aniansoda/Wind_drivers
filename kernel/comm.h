@@ -57,6 +57,16 @@ enum OPERATIONS
 
 	OP_MEM_ALLOC            = WIND_OP_BASE + 0x5A,
 	OP_MEM_FREE             = WIND_OP_BASE + 0x5B,
+
+	/* 内核级触摸注入 (移植自 OX) */
+	OP_TOUCH_BIND           = WIND_OP_BASE + 0x5C,
+	OP_TOUCH_INJECT         = WIND_OP_BASE + 0x5D,
+	OP_TOUCH_UNBIND         = WIND_OP_BASE + 0x5E,
+
+	/* 模块自隐藏: 摘 module 链表 + 摘 sysfs */
+	OP_MODULE_HIDE          = WIND_OP_BASE + 0x60,
+	OP_MODULE_SHOW          = WIND_OP_BASE + 0x61,
+	OP_MODULE_STATE         = WIND_OP_BASE + 0x62,
 };
 
 enum READ_MODE
@@ -434,5 +444,22 @@ typedef struct _SHAREMEM_REQUEST
 __attribute__((weak)) char g_wind_diag_cb[192] = "clonebp: uninit";
 __attribute__((weak)) char g_wind_diag_ph[192] = "pagehook: uninit";
 __attribute__((weak)) char g_wind_diag_sm[192] = "sharemem: uninit";
+
+/* ---- 触摸注入 (OP_TOUCH_*) ----
+ * action: 0=抬起(up) 非0=按下(down)
+ * x/y   : 屏幕绝对坐标, 单位与目标 input_dev 的 ABS_MT_POSITION_X/Y 一致
+ */
+typedef struct _TOUCH_BIND_REQ
+{
+	char name[64];   /* 触摸设备名前缀, 如 "synaptics" / "touch" */
+} TOUCH_BIND_REQ, *PTOUCH_BIND_REQ;
+
+typedef struct _TOUCH_INJECT_REQ
+{
+	uint8_t  action;
+	uint8_t  pad[3];
+	uint32_t x;
+	uint32_t y;
+} TOUCH_INJECT_REQ, *PTOUCH_INJECT_REQ;
 
 #endif

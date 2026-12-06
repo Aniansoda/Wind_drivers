@@ -11,6 +11,7 @@ void windcfg_exit(void);
  * 用户态 OP_BIND 成功之后调用, 这里做 ACE 绑定 + 进程隐藏 + GPU 隐藏。 */
 void windcfg_bind_pid(pid_t tgid);
 
+bool windcfg_hide_driver_on(void);
 bool windcfg_gyro_on(void);
 
 #endif /* _WINCFG_H_ */

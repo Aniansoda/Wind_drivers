@@ -41,6 +41,11 @@ module_param_named(oppo_procs, cfg_oppo_procs, charp, 0444);
 static bool  g_gpu_hooked;
 static pid_t g_bound_tgid;
 
+bool windcfg_hide_driver_on(void)
+{
+	return cfg_hide_driver;
+}
+
 bool windcfg_gyro_on(void)
 {
 	return cfg_gyro;

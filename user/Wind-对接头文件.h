@@ -136,6 +136,12 @@ enum OPERATIONS
 	OP_PAGEHOOK_STAT        = WIND_OP_BASE + 0x59,
 	OP_MEM_ALLOC            = WIND_OP_BASE + 0x5A,
 	OP_MEM_FREE             = WIND_OP_BASE + 0x5B,
+	OP_TOUCH_BIND           = WIND_OP_BASE + 0x5C,
+	OP_TOUCH_INJECT         = WIND_OP_BASE + 0x5D,
+	OP_TOUCH_UNBIND         = WIND_OP_BASE + 0x5E,
+	OP_MODULE_HIDE          = WIND_OP_BASE + 0x60,
+	OP_MODULE_SHOW          = WIND_OP_BASE + 0x61,
+	OP_MODULE_STATE         = WIND_OP_BASE + 0x62,
 };
 
 enum READ_MODE
@@ -522,6 +528,22 @@ static_assert(sizeof(WRPBP_CONFIG) == 32, "WRPBP_CONFIG 必须 32 字节");
 static_assert(sizeof(WRPBP_VEC_REQUEST) == 24, "WRPBP_VEC_REQUEST 必须 24 字节");
 static_assert(sizeof(PAGE_HOOK_REQUEST) == 32, "PAGE_HOOK_REQUEST 必须 32 字节");
 static_assert(sizeof(HOOK_VIEW_REQUEST) == 16, "HOOK_VIEW_REQUEST 必须 16 字节");
+
+/* 触摸注入 */
+typedef struct _TOUCH_BIND_REQ
+{
+	char name[64];
+} __attribute__((packed)) TOUCH_BIND_REQ;
+
+typedef struct _TOUCH_INJECT_REQ
+{
+	uint8_t  action;   /* 0=抬起 非0=按下 */
+	uint8_t  pad[3];
+	uint32_t x;
+	uint32_t y;
+} __attribute__((packed)) TOUCH_INJECT_REQ;
+
+static_assert(sizeof(TOUCH_INJECT_REQ) == 12, "TOUCH_INJECT_REQ 必须 12 字节");
 static_assert(sizeof(SHAREMEM_REQUEST) == 40, "SHAREMEM_REQUEST 必须 40 字节");
 
 class c_wind
@@ -590,6 +612,68 @@ public:
 	{
 		if (!out) return -1;
 		return (int)xfer(OP_PAGEHOOK_STAT, (uintptr_t)out);
+	}
+
+	/* ---------------- 内核级触摸注入 ---------------- */
+
+	/* 按设备名前缀绑定, 例如 "synaptics" / "touch" / "kddi"。
+	 * 0=成功, -ENODEV=没找到, -ENOENT=内核符号未解析到 */
+	int touch_bind(const char *name)
+	{
+		TOUCH_BIND_REQ r;
+
+		if (!name) return -1;
+		memset(&r, 0, sizeof(r));
+		strncpy(r.name, name, sizeof(r.name) - 1);
+		return (int)xfer(OP_TOUCH_BIND, (uintptr_t)&r);
+	}
+
+	/* action: 0=抬起 非0=按下; x/y 为屏幕绝对坐标 */
+	int touch_inject(uint8_t action, uint32_t x, uint32_t y)
+	{
+		TOUCH_INJECT_REQ r;
+
+		memset(&r, 0, sizeof(r));
+		r.action = action;
+		r.x = x;
+		r.y = y;
+		return (int)xfer(OP_TOUCH_INJECT, (uintptr_t)&r);
+	}
+
+	int touch_unbind()
+	{
+		return (int)xfer(OP_TOUCH_UNBIND, (uintptr_t)0);
+	}
+
+	/* 一次完整的点按: 按下 -> 保持 ms 毫秒 -> 抬起 */
+	int touch_tap(uint32_t x, uint32_t y, int hold_ms)
+	{
+		int r = touch_inject(1, x, y);
+
+		if (r <= 0) return r;
+		if (hold_ms > 0) usleep((useconds_t)hold_ms * 1000);
+		return touch_inject(0, x, y);
+	}
+
+	/* ---------------- 模块自隐藏 ---------------- */
+
+	/* 摘 module 链表 + 摘 /sys/module。摘完 lsmod / /proc/modules /
+	 * /proc/kallsyms 都看不到 wind。注意: rmmod 前必须先 module_show() */
+	int module_hide()
+	{
+		return (int)xfer(OP_MODULE_HIDE, (uintptr_t)0);
+	}
+
+	/* 恢复: 挂回 module 链表并重建 /sys/module, 之后 rmmod 才可用 */
+	int module_show()
+	{
+		return (int)xfer(OP_MODULE_SHOW, (uintptr_t)0);
+	}
+
+	/* 0=未隐藏 1=只摘了链表/sysfs 之一 2=链表+sysfs 都摘了 */
+	int module_state()
+	{
+		return (int)xfer(OP_MODULE_STATE, (uintptr_t)0);
 	}
 
 	/* ---- 跨进程共享物理页 ----
