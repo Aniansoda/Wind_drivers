@@ -82,6 +82,7 @@ struct cfg {
 	int  oppo_backdoor;
 	int  force_load;
 	int  gyro;
+	int  touch;
 	int  paras;
 };
 
@@ -114,6 +115,7 @@ static void cfg_defaults(struct cfg *c)
 	c->oppo_backdoor = 1;
 	c->force_load    = 1;
 	c->gyro          = 1;
+	c->touch         = 1;
 	c->paras         = 0;
 }
 
@@ -215,6 +217,7 @@ static void load_cfg(struct cfg *c)
 		else if (!strcmp(line, "oppo_backdoor")) c->oppo_backdoor = atoi(v) != 0;
 		else if (!strcmp(line, "force_load"))    c->force_load    = atoi(v) != 0;
 		else if (!strcmp(line, "gyro"))          c->gyro          = atoi(v) != 0;
+		else if (!strcmp(line, "touch"))         c->touch         = atoi(v) != 0;
 		else if (!strcmp(line, "paras"))         c->paras         = atoi(v);
 		}
 	fclose(f);
@@ -234,6 +237,7 @@ static void save_cfg(const struct cfg *c)
 	fprintf(f, "oppo_backdoor=%d\n", c->oppo_backdoor);
 	fprintf(f, "force_load=%d\n",    c->force_load);
 	fprintf(f, "gyro=%d\n",          c->gyro);
+	fprintf(f, "touch=%d\n",         c->touch);
 	fprintf(f, "paras=%d\n",         c->paras);
 	fclose(f);
 	putchar('\n');
@@ -288,7 +292,7 @@ static int module_loaded(void)
 static void dump_dmesg(void)
 {
 	char *argv[] = { "sh", "-c",
-		"dmesg | grep -E 'wind|gyro|wrpbp|clonebp|ace|kgsl|version magic|invalid module|Unknown symbol|BUG:|Unable to handle' | tail -24",
+		"dmesg | grep -E 'wind|gyro|touch|wrpbp|clonebp|ace|kgsl|version magic|invalid module|Unknown symbol|BUG:|Unable to handle' | tail -24",
 		NULL };
 
 	printf(TAG " " K_DIM "内核日志:" K_RST "\n");
@@ -342,7 +346,7 @@ int main(int argc, char **argv)
 		load_cfg(&old);
 		printf(K_GRY "上次配置: 驱动隐藏 %s · pid隐藏 %s · GPU隐藏 %s · 陀螺仪 %s · 通讯 %s" K_RST "\n",
 		      old.hide_driver ? "开" : "关", old.hide_pid ? "开" : "关",
-		      old.hide_gpu ? "开" : "关", old.gyro ? "开" : "关",
+		      old.hide_gpu ? "开" : "关", old.gyro ? "开" : "关", old.touch ? "开" : "关",
 		      kParasArg[(old.paras >= 0 && old.paras < PARAS_CNT) ? old.paras : 0]);
 		if (!old.gyro)
 			k_warn("上次陀螺仪控制是关闭的; 关掉它自瞄就没有改写通道了");
@@ -353,6 +357,10 @@ int main(int argc, char **argv)
 			if (!c.gyro) {
 				k_warn("陀螺仪控制当前是 [关] —— 自瞄不会有任何效果");
 				c.gyro = ask01("陀螺仪控制", 1);
+			}
+			if (!c.touch) {
+				k_warn("触摸控制当前是 [关] —— 内核级触摸注入不可用");
+				c.touch = ask01("触摸控制", 1);
 			}
 			goto do_load;
 		}
@@ -380,6 +388,7 @@ int main(int argc, char **argv)
 
 	section(">>>游戏检测功能<<<");
 	c.gyro     = ask01("陀螺仪控制", 1);
+	c.touch    = ask01("触摸控制", 1);
 	c.hide_pid = ask01("进程隐藏", 1);
 	c.hide_gpu = ask01("GPU隐藏", 1);
 
@@ -420,8 +429,8 @@ do_load:
 	
 	{
 		char a_hd[32], a_hp[32], a_hg[32], a_ob[32], a_fl[32], a_gy[32];
-		char a_ps[32], a_kp[320];
-		char *ins[11];
+		char a_ps[32], a_kp[320], a_tc[32];
+		char *ins[12];
 		int rc;
 
 		snprintf(a_hd, sizeof(a_hd), "hide_driver=%d",   c.hide_driver);
@@ -430,6 +439,7 @@ do_load:
 		snprintf(a_ob, sizeof(a_ob), "oppo_backdoor=%d", c.oppo_backdoor);
 		snprintf(a_fl, sizeof(a_fl), "force_load=%d",    c.force_load);
 		snprintf(a_gy, sizeof(a_gy), "gyro=%d",          c.gyro);
+		snprintf(a_tc, sizeof(a_tc), "touch=%d",         c.touch);
 		snprintf(a_ps, sizeof(a_ps), "paras=%s",
 			 kParasArg[(c.paras >= 0 && c.paras < PARAS_CNT) ? c.paras : 0]);
 		snprintf(a_kp, sizeof(a_kp), "ko_path=%s",       ko);
@@ -442,9 +452,10 @@ do_load:
 		ins[5]  = a_ob;
 		ins[6]  = a_fl;
 		ins[7]  = a_gy;
-		ins[8]  = a_ps;
-		ins[9]  = a_kp;
-		ins[10] = NULL;
+		ins[8]  = a_tc;
+		ins[9]  = a_ps;
+		ins[10] = a_kp;
+		ins[11] = NULL;
 
 		rc = run(ins);
 		if (rc != 0) {

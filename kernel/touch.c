@@ -28,6 +28,7 @@
 
 #include "comm.h"
 #include "sym.h"
+#include "windcfg.h"
 #include "touch.h"
 
 #define WIND_MT_MAX_SLOTS 10
@@ -79,6 +80,12 @@ int wind_touch_bind(const char *name)
 	struct input_dev *idev;
 
 	touch_resolve();
+
+	/* 刷入器「触摸控制」关掉时直接拒绝绑定, 避免上层以为能用 */
+	if (!windcfg_touch_on()) {
+		pr_info("[wind-touch] 通道已关闭 (insmod touch=0)\n");
+		return -EOPNOTSUPP;
+	}
 
 	if (!name || !*name) {
 		pr_warn("[wind-touch] bind: 需要设备名前缀\n");
@@ -148,6 +155,8 @@ int wind_touch_inject(u8 action, u32 x, u32 y)
 	int slot;
 
 	if (!g_input_event || !g_input_mt_slot)
+		return 0;
+	if (!windcfg_touch_on())
 		return 0;
 
 	mutex_lock(&g_touch_lock);
