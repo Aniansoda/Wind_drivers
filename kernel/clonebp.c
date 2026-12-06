@@ -853,6 +853,8 @@ static struct kprobe cb_mprotect_kp = {
 	.pre_handler = cb_mprotect_pre,
 };
 static int cb_kp_el0_sync_reg;
+/* 1 = el0t 走共享 inline hook (kprobe 被黑名单挡住时的回退路径) */
+static int cb_el0_via_shared;
 static int cb_kp_mprot_reg;
 
 static int cb_install_hooks(void)
@@ -869,6 +871,7 @@ static int cb_install_hooks(void)
 				pr_err("[clonebp] inline hook 失败 %d\n", ret);
 				return ret;
 			}
+			cb_el0_via_shared = 1;
 		}
 		cb_kp_el0_sync_reg = 1;
 	}
@@ -927,9 +930,11 @@ static void cb_remove_hooks(void)
 		cb_kp_mprot_reg = 0;
 	}
 	if (cb_kp_el0_sync_reg) {
-		wind_el0t_unregister("clonebp");
+		if (cb_el0_via_shared)
+			wind_el0t_unregister("clonebp");
 		else
 			unregister_kprobe(&cb_el0_sync_kp);
+		cb_el0_via_shared = 0;
 		cb_kp_el0_sync_reg = 0;
 	}
 }

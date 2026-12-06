@@ -618,6 +618,8 @@ static struct kprobe ph_mm_release_kp = {
 static int ph_kp_el0_reg;
 static int ph_kp_mprot_reg;
 static int ph_kp_mmrel_reg;
+/* 1 = el0t 走共享 inline hook (kprobe 被黑名单挡住时的回退路径) */
+static int ph_el0_via_shared;
 
 static int ph_install_hooks(void)
 {
@@ -630,6 +632,7 @@ static int ph_install_hooks(void)
 		if (ret < 0) {
 			return ret;
 		}
+		ph_el0_via_shared = 1;
 	} else {
 		ph_kp_el0_reg = 1;
 	}
@@ -667,10 +670,13 @@ static void ph_remove_hooks(void)
 		ph_kp_el0_reg = 0;
 	}
 
-	if (wind_el0t_installed()) {
+	if (ph_el0_via_shared) {
 		wind_el0t_unregister("pagehook");
-		if (ph_probe_state == 2)
-			ph_probe_state = 0;
+		ph_el0_via_shared = 0;
+	}
+	if (ph_probe_state == 2) {
+		wind_el0t_unregister("pagehook");
+		ph_probe_state = 0;
 	}
 
 	if (ph_probe_state == 1) {
