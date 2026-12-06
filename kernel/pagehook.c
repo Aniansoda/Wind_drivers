@@ -39,7 +39,8 @@ extern bool g_wind_unloading;
 #include "comm.h"
 #include "sym.h"    /* wind_kallsyms_lookup_name */
 #include "memory.h" /* wind_force_kernel_page_rw / wind_flush_kernel_code */
-#include "compat.h" /* KH_PTE_PA_MASK / KH_PHYS_TO_PTE */
+#include "compat.h"
+#include "el0t.h"
 
 #if (LINUX_VERSION_CODE < KERNEL_VERSION(5, 11, 0))
 #define ph_kmap(pg)      kmap_atomic(pg)
@@ -78,10 +79,7 @@ static struct mm_struct *g_ph_mm;
 
 /* ---- inline hook el0t_64_sync_handler (NOKPROBE 黑名单绕过) ----
  * kprobe 对该符号返回 -22(-EINVAL)/-19(-ENODEV) 黑名单, 只能 patch
- * 函数第一条指令为 b ph_el0_tramp, 在跳板里复刻 ph_el0_sync_pre。 */
-static unsigned long ph_el0_addr;      /* el0t_64_sync_handler 地址 */
-static u32 ph_el0_orig_insn;           /* 被 patch 的原第一条指令 */
-static bool ph_el0_inlined;            /* inline hook 是否已生效 */
+ * 函数第一条指令由 el0t.c 统一 patch, 这里只挂回调。 */
 
 static atomic64_t g_ph_ifault;
 static atomic64_t g_ph_dfault;
@@ -399,126 +397,11 @@ noinline int ph_el0_sync_core(struct pt_regs *uregs)
 	return ph_mem_abort_do(far, (unsigned int)esr);
 }
 
-/* inline hook 跳板。patch el0t_64_sync_handler 第一条指令为
- * b ph_el0_tramp (imm26)。布局同 clonebp 的 cb_el0_tramp (32 字节):
- * 跳板内绝不动 sp: GKI 开了 CONFIG_SHADOW_CALL_STACK, 被调 C 函数
- * 序言会用 x18 与 sp 交叉校验; 若在 bl 前 push sp 而不动 x18, 校验
- * 必失败 -> panic -> 立刻重启。故用 x19/x20 暂存, 向量桩 el0t_64_sync
- * 在 bl 之后只做 kernel_exit, x19/x20 由 pt_regs 恢复, 可安全占用。
- *   +0x00 mov x19, x0              暂存 uregs
- *   +0x04 mov x20, x30             暂存返回地址
- *   +0x08 bl  ph_el0_sync_core     w0 = ret (链接器填模块内偏移)
- *   +0x0c cbnz w0, 2f              ret!=0 -> 跳过 (跳到 +0x20)
- *   +0x10 mov x0, x19              放行: 恢复 uregs
- *   +0x14 mov x30, x20             放行: 恢复返回地址
- *   +0x18 <原指令>                 槽位A (tramp[6], 运行时填)
- *   +0x1c b  <addr+4>              槽位B (tramp[7], 运行时填)
- *   +0x20 2: mov x0, x19           跳过: 恢复 uregs
- *   +0x24 mov x30, x20             跳过: 恢复返回地址
- *   +0x28 ret                      直接异常返回
+/*
+ * el0t_64_sync_handler 的 inline hook 已由 el0t.c 统一持有 (一个跳板,
+ * 一条 b 指令, clonebp/pagehook 通过 wind_el0t_register 挂回调分发)。
+ * 这里只保留原 prologue 被 patch 前后的语义说明, 不再有独立跳板。
  */
-asm(
-	".pushsection .text\n"
-	".global ph_el0_tramp\n"
-	".align 4\n"
-	"ph_el0_tramp:\n"
-	"mov x19, x0\n"
-	"mov x20, x30\n"
-	"bl ph_el0_sync_core\n"
-	"cbnz w0, 2f\n"
-	"mov x0, x19\n"
-	"mov x30, x20\n"
-	".word 0x00000000\n"
-	".word 0x14000000\n"
-	"2:\n"
-	"mov x0, x19\n"
-	"mov x30, x20\n"
-	"ret\n"
-	".popsection\n"
-);
-extern void ph_el0_tramp(void);
-
-/* b imm26 编码。target/insn_addr 为绝对虚拟地址, 超出 ±128MB 返回 false。 */
-static inline bool ph_b_imm26(unsigned long target, unsigned long insn_addr,
-			      u32 *out)
-{
-	long off = (long)(target - insn_addr);
-
-	if (off & 3)
-		return false;
-	off >>= 2;
-	if (off < -(1L << 25) || off > ((1L << 25) - 1))
-		return false;
-	*out = 0x14000000u | ((u32)off & 0x03FFFFFF);
-	return true;
-}
-
-/* 装入 inline hook: patch el0t_64_sync_handler 首指令跳进跳板。 */
-static int ph_el0_inline_install(void)
-{
-	unsigned long addr, after;
-	u32 orig, bjmp, bentry;
-	u32 *tramp = (u32 *)ph_el0_tramp;
-	int r;
-
-	if (ph_el0_inlined)
-		return 0;
-
-	addr = wind_kallsyms_lookup_name("el0t_64_sync_handler");
-	if (!addr) {
-		pr_err("[pagehook] kallsyms 查不到 el0t_64_sync_handler\n");
-		return -ENOENT;
-	}
-
-	if (kh_copy_from_kernel_nofault(&orig, (void *)addr, sizeof(orig))) {
-		pr_err("[pagehook] 读 el0t_64_sync_handler 首指令失败\n");
-		return -EFAULT;
-	}
-
-	after = addr + 4;
-	if (!ph_b_imm26(after, (unsigned long)&tramp[7], &bjmp)) {
-		pr_err("[pagehook] 跳板 -> 原函数+4 超出 ±128MB\n");
-		return -ERANGE;
-	}
-	if (!ph_b_imm26((unsigned long)ph_el0_tramp, addr, &bentry)) {
-		pr_err("[pagehook] 原函数 -> 跳板 超出 ±128MB\n");
-		return -ERANGE;
-	}
-
-	/* 先写跳板槽位 (模块 .text), 走可写别名路径 */
-	{
-		u32 slots[2] = { orig, bjmp };   /* 槽位A + 槽位B */
-
-		r = wind_patch_kernel_text((unsigned long)&tramp[6],
-					   slots, sizeof(slots));
-		if (r)
-			return r;
-	}
-
-	/* 再 patch 原函数第一条指令 (内核镜像 .text), 走可写别名路径 */
-	ph_el0_orig_insn = orig;
-	ph_el0_addr = addr;
-	r = wind_patch_kernel_text(addr, &bentry, sizeof(bentry));
-	if (r)
-		return r;
-
-	ph_el0_inlined = true;
-	pr_err("[pagehook] inline hook ok: el0t=%lx orig=%08x bentry=%08x tramp=%lx\n",
-		addr, orig, bentry, (unsigned long)ph_el0_tramp);
-	return 0;
-}
-
-static void ph_el0_inline_uninstall(void)
-{
-	if (!ph_el0_inlined)
-		return;
-	if (ph_el0_addr && ph_el0_orig_insn)
-		wind_patch_kernel_text(ph_el0_addr, &ph_el0_orig_insn,
-				       sizeof(ph_el0_orig_insn));
-	ph_el0_inlined = false;
-	ph_el0_addr = 0;
-	ph_el0_orig_insn = 0;
-}
 
 static unsigned long ph_probe_addr;
 static u32 ph_probe_orig;
@@ -595,9 +478,9 @@ static int ph_probe_set(const char *val, const struct kernel_param *kp)
 		return r;
 	if (v == 0)
 		return 0;
-	if (ph_probe_state || ph_el0_inlined) {
-		pr_err("[pagehook] probe: 已有 hook 在装 (state=%d inlined=%d)\n",
-		       ph_probe_state, ph_el0_inlined);
+	if (ph_probe_state || wind_el0t_installed()) {
+		pr_err("[pagehook] probe: 已有 hook 在装 (state=%d shared=%d)\n",
+		       ph_probe_state, wind_el0t_installed() ? 1 : 0);
 		return -EBUSY;
 	}
 
@@ -606,7 +489,7 @@ static int ph_probe_set(const char *val, const struct kernel_param *kp)
 		return r;
 	}
 	if (v == 2) {
-		r = ph_el0_inline_install();
+		r = wind_el0t_register("pagehook", ph_el0_sync_core);
 		if (!r) {
 			ph_probe_state = 2;
 			pr_err("[pagehook] probe2 装好 (SCS 安全跳板)\n");
@@ -614,10 +497,10 @@ static int ph_probe_set(const char *val, const struct kernel_param *kp)
 		return r;
 	}
 	if (v == 3) {
-		r = ph_el0_inline_install();
+		r = wind_el0t_register("pagehook", ph_el0_sync_core);
 		if (r)
 			return r;
-		ph_el0_inline_uninstall();
+		wind_el0t_unregister("pagehook");
 		pr_err("[pagehook] probe3 装/摘往返完成, el0t 已复原\n");
 		return 0;
 	}
@@ -743,7 +626,7 @@ static int ph_install_hooks(void)
 	ph_el0_sync_kp.pre_handler = ph_el0_sync_pre;
 	ret = register_kprobe(&ph_el0_sync_kp);
 	if (ret) {
-		ret = ph_el0_inline_install();
+		ret = wind_el0t_register("pagehook", ph_el0_sync_core);
 		if (ret < 0) {
 			return ret;
 		}
@@ -784,8 +667,8 @@ static void ph_remove_hooks(void)
 		ph_kp_el0_reg = 0;
 	}
 
-	if (ph_el0_inlined) {
-		ph_el0_inline_uninstall();
+	if (wind_el0t_installed()) {
+		wind_el0t_unregister("pagehook");
 		if (ph_probe_state == 2)
 			ph_probe_state = 0;
 	}
@@ -817,7 +700,7 @@ int pagehook_install(struct mm_struct *mm, u64 addr, const u8 *patch, u32 patch_
 	if (off + patch_len > PAGE_SIZE)
 		return -EINVAL;
 
-    if (!ph_kp_el0_reg && !ph_el0_inlined && g_ph_page_cnt == 0) {
+    if (!ph_kp_el0_reg && !wind_el0t_installed() && g_ph_page_cnt == 0) {
     	ret = ph_install_hooks();
     	if (ret)
     		return ret;

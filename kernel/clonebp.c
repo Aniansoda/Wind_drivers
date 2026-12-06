@@ -35,6 +35,7 @@ extern bool g_wind_unloading;
 #include "sym.h"
 #include "memory.h"
 #include "compat.h"
+#include "el0t.h"
 
 #include "clonebp.h"
 
@@ -67,9 +68,6 @@ static bool g_cb_mm_ref_held;
 static struct clonebp_point *g_cb_points;
 static int g_cb_point_cnt;
 
-static unsigned long cb_el0_addr;
-static u32 cb_el0_orig_insn;
-static bool cb_el0_inlined;
 
 static inline void cb_stat_inc(int idx)
 {
@@ -658,127 +656,6 @@ noinline int cb_el0_sync_core(struct pt_regs *uregs)
 	return 0;
 }
 
-asm(
-	".pushsection .text\n"
-	".global cb_el0_tramp\n"
-	".align 4\n"
-	"cb_el0_tramp:\n"
-	"mov x19, x0\n"
-	"mov x20, x30\n"
-	"bl cb_el0_sync_core\n"
-	"cbnz w0, 2f\n"
-	"mov x0, x19\n"
-	"mov x30, x20\n"
-	".word 0x00000000\n"
-	".word 0x14000000\n"
-	"2:\n"
-	"mov x0, x19\n"
-	"mov x30, x20\n"
-	"ret\n"
-	".popsection\n"
-);
-extern void cb_el0_tramp(void);
-
-static inline bool cb_b_imm26(unsigned long target, unsigned long insn_addr,
-			      u32 *out)
-{
-	long off = (long)(target - insn_addr);
-
-	if (off & 3)
-		return false;
-	off >>= 2;
-	if (off < -(1L << 25) || off > ((1L << 25) - 1))
-		return false;
-	*out = 0x14000000u | ((u32)off & 0x03FFFFFF);
-	return true;
-}
-
-/* P0-D: 检查 orig 是否为 PC 相对指令；跳板回放会算错偏移 */
-static bool cb_replayable(u32 insn)
-{
-	if ((insn & 0x7C000000u) == 0x14000000u)	/* B / BL imm26 */
-		return false;
-	if ((insn & 0x7E000000u) == 0x34000000u)	/* CBZ / CBNZ imm19 */
-		return false;
-	if ((insn & 0x7E000000u) == 0x36000000u)	/* TBZ / TBNZ imm14 */
-		return false;
-	if ((insn & 0xFF000010u) == 0x54000000u)	/* B.cond imm19 */
-		return false;
-	if ((insn & 0x1F000000u) == 0x10000000u)	/* ADR / ADRP */
-		return false;
-	if ((insn & 0x3B000000u) == 0x18000000u)	/* LDR / PRFM 字面量 */
-		return false;
-	return true;
-}
-
-static int cb_el0_inline_install(void)
-{
-	unsigned long addr, after;
-	u32 orig, bjmp, bentry;
-	u32 *tramp = (u32 *)cb_el0_tramp;
-	int r;
-
-	if (cb_el0_inlined)
-		return 0;
-
-	addr = wind_kallsyms_lookup_name("el0t_64_sync_handler");
-	if (!addr) {
-		pr_err("[clonebp] kallsyms 查不到 el0t_64_sync_handler\n");
-		return -ENOENT;
-	}
-
-	if (kh_copy_from_kernel_nofault(&orig, (void *)addr, sizeof(orig))) {
-		pr_err("[clonebp] 读 el0t_64_sync_handler 首指令失败\n");
-		return -EFAULT;
-	}
-	if (!cb_replayable(orig)) {
-		pr_err("[clonebp] el0t 首指令 %08x 是 PC 相对指令, 拒绝回放\n",
-		       orig);
-		return -EOPNOTSUPP;
-	}
-
-	after = addr + 4;
-	if (!cb_b_imm26(after, (unsigned long)&tramp[7], &bjmp)) {
-		pr_err("[clonebp] 跳板 -> 原函数+4 超出 ±128MB\n");
-		return -ERANGE;
-	}
-	if (!cb_b_imm26((unsigned long)cb_el0_tramp, addr, &bentry)) {
-		pr_err("[clonebp] 原函数 -> 跳板 超出 ±128MB\n");
-		return -ERANGE;
-	}
-
-	{
-		u32 slots[2] = { orig, bjmp };
-
-		r = wind_patch_kernel_text((unsigned long)&tramp[6],
-					   slots, sizeof(slots));
-		if (r)
-			return r;
-	}
-
-	cb_el0_orig_insn = orig;
-	cb_el0_addr = addr;
-	r = wind_patch_kernel_text(addr, &bentry, sizeof(bentry));
-	if (r)
-		return r;
-
-	cb_el0_inlined = true;
-	pr_err("[clonebp] inline hook ok: el0t=%lx orig=%08x bentry=%08x tramp=%lx\n",
-		addr, orig, bentry, (unsigned long)cb_el0_tramp);
-	return 0;
-}
-
-static void cb_el0_inline_uninstall(void)
-{
-	if (!cb_el0_inlined)
-		return;
-	if (cb_el0_addr && cb_el0_orig_insn)
-		wind_patch_kernel_text(cb_el0_addr, &cb_el0_orig_insn,
-				       sizeof(cb_el0_orig_insn));
-	cb_el0_inlined = false;
-	cb_el0_addr = 0;
-}
-
 static int cb_el0_sync_pre(struct kprobe *kpr, struct pt_regs *regs)
 {
 	unsigned long esr, far;
@@ -987,7 +864,7 @@ static int cb_install_hooks(void)
 		if (ret < 0) {
 			pr_warn("[clonebp] el0t_64_sync_handler kprobe 被黑名单挡住 %d, "
 				"改用 inline hook\n", ret);
-			ret = cb_el0_inline_install();
+			ret = wind_el0t_register("clonebp", cb_el0_sync_core);
 			if (ret < 0) {
 				pr_err("[clonebp] inline hook 失败 %d\n", ret);
 				return ret;
@@ -1050,8 +927,7 @@ static void cb_remove_hooks(void)
 		cb_kp_mprot_reg = 0;
 	}
 	if (cb_kp_el0_sync_reg) {
-		if (cb_el0_inlined)
-			cb_el0_inline_uninstall();
+		wind_el0t_unregister("clonebp");
 		else
 			unregister_kprobe(&cb_el0_sync_kp);
 		cb_kp_el0_sync_reg = 0;
