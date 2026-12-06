@@ -399,6 +399,11 @@ static int gyro_wrp_arm_one(int idx, struct task_struct *task)
 	attr.bp_addr = gyro_wrp_addr[idx];
 	attr.bp_len = HW_BREAKPOINT_LEN_8;   /* x + y 一起盯, z 在下一格 */
 	attr.bp_type = HW_BREAKPOINT_W;
+	/* 同 wrpbp: 不排内核态的话, 自己写回的那次 store 会再次命中,
+	 * 而 gyro_wrp_handler 的 busy 守卫直接 return 不推进 PC -> 死循环 */
+	attr.exclude_kernel = 1;
+	attr.exclude_hv = 1;
+	attr.exclude_user = 0;
 
 	/* 按任务优先: 用户地址用 wide 会在一堆无关进程的同 VA 写入上误命中,
 	 * 每次误命中都进一次异常, 帧率就是这么掉下去的。 */
@@ -667,6 +672,10 @@ static int __maybe_unused gyro_bind(struct task_struct *task)
 	attr.bp_len = HW_BREAKPOINT_LEN_1;
 #endif
 	attr.bp_type = HW_BREAKPOINT_X;
+	/* 只要用户态取指命中; 内核态命中进来也只会被 busy 守卫挡掉, 白进异常 */
+	attr.exclude_kernel = 1;
+	attr.exclude_hv = 1;
+	attr.exclude_user = 0;
 
 	/* 必须用 per-CPU 全域断点: sendObjects 由 system_server 的 binder 线程
 	 * 执行, 只绑一个 task 的断点永远不命中。命中侧按 tgid 过滤。 */

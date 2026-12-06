@@ -62,6 +62,9 @@ extern bool g_wind_fp_writeback;
 #define HWBP_MASK_ALL     0x7U
 #define WRPBP_RATE_MAX    800
 
+static bool g_wrpbp_khit_warned;
+/* 该内核不认 exclude_kernel 时降级为只观察, 绝不回写(否则死循环) */
+static bool g_wrpbp_observe_only;
 static bool g_wrp_skip_store = true;
 module_param_named(wind_wrp_skip_store, g_wrp_skip_store, bool, 0644);
 MODULE_PARM_DESC(wind_wrp_skip_store,
@@ -197,6 +200,13 @@ static int wrpbp_apply_vec(int slot)
 	if (sl->ro)
 		return 0;
 
+	/* 降级模式: 只记录命中, 不回写。回写会在不支持 exclude_kernel 的内核上
+	 * 自己触发自己 -> 无限异常 -> 看门狗重启。 */
+	if (READ_ONCE(g_wrpbp_observe_only)) {
+		g_wrpbp_skips++;
+		return 0;
+	}
+
 	if (wind_copy_from_user_nofault(buf, (void __user *)sl->watch_addr,
 					WRPBP_VEC_BYTES) != 0)
 		goto out;
@@ -314,8 +324,16 @@ static void wrpbp_triggered(struct perf_event *bp, struct perf_sample_data *data
 		return;
 	if (wrpbp_tgid && current->tgid != wrpbp_tgid)
 		return;
-	if (!user_mode(regs))
+	if (!user_mode(regs)) {
+		/* exclude_kernel=1 生效时这里永远进不来; 真进来了说明该内核
+		 * 没采纳 exclude_kernel, 记录一次, 后续仍可能卡死 */
+		if (!g_wrpbp_khit_warned) {
+			g_wrpbp_khit_warned = true;
+			pr_warn("wrpbp: 收到内核态观察点命中 (exclude_kernel 未生效?), "
+				"该内核上写回可能死循环\n");
+		}
 		return;
+	}
 	if (this_cpu_read(wrpbp_busy))
 		return;
 
@@ -563,10 +581,40 @@ static int wrpbp_set(struct task_struct *task, const WRPBP_POINT_CONFIG *points,
 			attr.bp_addr = addr;
 			attr.bp_len = bp_len_to_hw(cur_len);
 			attr.bp_type = hwtype;
+			/*
+			 * 必须排除内核态匹配。hw_breakpoint_init() 只设 type/size,
+			 * exclude_kernel 默认是 0, 而 arm64 的数据观察点按 VA 匹配,
+			 * 不区分发起访问的异常级 —— 于是 wrpbp_apply_vec() 里用
+			 * copy_to_user_nofault() 写回同一 VA 时, 内核态的那次 store
+			 * 会再次触发本观察点:
+			 *   handler 进 -> wrpbp_busy 已置 -> 直接 return
+			 *   -> PC 没推进 -> CPU 重试这条 store -> 再命中 -> 死循环
+			 * 异常上下文里中断是关的, 几秒后看门狗重启。
+			 * 这就是"WRP 一写 x/y 就卡死重启"的直接原因。
+			 */
+			attr.exclude_kernel = 1;
+			attr.exclude_hv = 1;
+			attr.exclude_user = 0;
 
 			ev = wind_register_user_hw_breakpoint(&attr,
 							      wrpbp_triggered,
 							      NULL, task);
+			/*
+			 * 有些内核不认 exclude_kernel(返回 -EINVAL)。这时绝不能
+			 * 直接拿 exclude_kernel=0 去注册: 内核态写回会再次命中,
+			 * 异常上下文里 PC 不推进就是死循环重启。降级为只观察,
+			 * 观察点照常记命中, 但永不回写。
+			 */
+			if (IS_ERR(ev) && PTR_ERR(ev) == -EINVAL &&
+			    attr.exclude_kernel) {
+				pr_warn("wrpbp: 本内核不接受 exclude_kernel, "
+					"降级为只观察(不回写)\n");
+				g_wrpbp_observe_only = true;
+				attr.exclude_kernel = 0;
+				ev = wind_register_user_hw_breakpoint(&attr,
+								      wrpbp_triggered,
+								      NULL, task);
+			}
 			if (IS_ERR(ev)) {
 				ret = PTR_ERR(ev);
 				if (ret == -EOPNOTSUPP)
@@ -682,6 +730,11 @@ int wrpbp_set_fregs(const WRPBP_FREGS_REQUEST *req)
 	}
 	mutex_unlock(&wrpbp_lock);
 	return 0;
+}
+
+bool wrpbp_is_observe_only(void)
+{
+	return READ_ONCE(g_wrpbp_observe_only);
 }
 
 int wrpbp_get_config(WRPBP_CONFIG *out)

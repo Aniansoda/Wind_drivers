@@ -23,6 +23,8 @@ int  wrpbp_set_vec(int32_t point_index, u32 enable, u32 x, u32 y, u32 z, u32 mas
  * req 是 WRPBP_FREGS_REQUEST, 支持 S/D/Q 全宽 + FPCR 通道。 */
 int  wrpbp_set_fregs(const WRPBP_FREGS_REQUEST *req);
 int  wrpbp_get_config(WRPBP_CONFIG *out);
+/* true = 本内核不接受 exclude_kernel, 已降级为只观察(不回写) */
+bool wrpbp_is_observe_only(void);
 int  wrpbp_get_records(uint32_t point_index, uint32_t start_index,
 		       HWBP_RECORD *records, uint32_t capacity, uint32_t *count_out);
 int  wrpbp_clear_records(int32_t point_index);

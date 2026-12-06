@@ -74,12 +74,12 @@ int wind_diag_format(char *buf, size_t len)
 			"clonebp: %s\npagehook: %s\nsharemem: %s\n"
 			"hide: mode=%d probes=%d entry=%llu calls=%llu hits=%llu\n"
 			"paras: host=%s(%d) hooks=%d reqs=%llu bad=%llu\n"
-			"modhide: %d\n",
+			"modhide: %d\nwrpbp: observe_only=%d\n",
 			g_wind_diag_cb, g_wind_diag_ph, g_wind_diag_sm,
 			wind_hide_mode_get(), g_wind_hide_probes,
 			g_wind_hide_entry, g_wind_hide_calls, g_wind_hide_hits,
 			paras_host_name(), paras_host_id(), paras_hooks(), pr, pb,
-			wind_modhide_state());
+			wind_modhide_state(), wrpbp_is_observe_only() ? 1 : 0);
 }
 
 static int wind_diag_get(char *buf, const struct kernel_param *kp)
