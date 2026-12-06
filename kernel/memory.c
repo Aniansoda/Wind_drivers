@@ -811,7 +811,7 @@ int wind_patch_process_code(struct mm_struct *mm, unsigned long va,
 	kunmap_local(k);
 
 	set_page_dirty_lock(page);
-	put_page(page);
+	kh_put_page(page);
 	return 0;
 }
 
@@ -1030,7 +1030,7 @@ int wind_shadow_attach(struct mm_struct *mm, unsigned long va, struct wind_shado
 
 	sp = alloc_page(GFP_KERNEL | __GFP_ZERO);
 	if (!sp) {
-		put_page(sh->orig);
+		kh_put_page(sh->orig);
 		wind_pte_unpin(&sh->pin);
 		return -ENOMEM;
 	}
@@ -1065,7 +1065,7 @@ int wind_shadow_detach(struct mm_struct *mm, unsigned long va, struct wind_shado
 	wind_pte_unpin(&sh->pin);
 
 	if (sh->orig)
-		put_page(sh->orig);
+		kh_put_page(sh->orig);
 	if (sh->page)
 		__free_pages(sh->page, 0);
 

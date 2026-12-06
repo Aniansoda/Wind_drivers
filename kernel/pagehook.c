@@ -774,7 +774,7 @@ int pagehook_install(struct mm_struct *mm, u64 addr, const u8 *patch, u32 patch_
 	spage = alloc_page(GFP_KERNEL | __GFP_ZERO);
 	if (!spage) {
 		mmap_read_unlock(mm);
-		put_page(opage);
+		kh_put_page(opage);
 		ret = -ENOMEM;
 		goto out;
 	}
@@ -812,8 +812,8 @@ int pagehook_install(struct mm_struct *mm, u64 addr, const u8 *patch, u32 patch_
 	 */
 	ret = ph_switch(mm, pp, PH_STATE_SHADOW);
 	if (ret) {
-		put_page(spage);
-		put_page(opage);
+		kh_put_page(spage);
+		kh_put_page(opage);
 		memset(pp, 0, sizeof(*pp));
 		if (g_ph_page_cnt == i + 1)
 			g_ph_page_cnt = i;
@@ -860,9 +860,9 @@ int pagehook_remove(struct mm_struct *mm, u64 addr)
 		}
 	}
 	if (pp->shadow_page)
-		put_page(pp->shadow_page);
+		kh_put_page(pp->shadow_page);
 	if (pp->orig_page)
-		put_page(pp->orig_page);
+		kh_put_page(pp->orig_page);
 
 	memset(pp, 0, sizeof(*pp));
 
@@ -944,9 +944,9 @@ void pagehook_module_exit(void)
 			continue;
 		ph_restore_pte(pp->mm, pp);
 		if (pp->shadow_page)
-			put_page(pp->shadow_page);
+			kh_put_page(pp->shadow_page);
 		if (pp->orig_page)
-			put_page(pp->orig_page);
+			kh_put_page(pp->orig_page);
 		memset(pp, 0, sizeof(*pp));
 	}
 	g_ph_page_cnt = 0;

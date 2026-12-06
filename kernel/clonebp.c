@@ -1017,7 +1017,7 @@ static struct clonebp_page *cb_page_get(struct mm_struct *mm, uint64_t addr,
 	cp->orig_pte = pte_val(pte);
 	cp->shadow_page = cb_clone_page(orig, offset, imm, patch, patch_len);
 	if (!cp->shadow_page) {
-		put_page(orig);
+		kh_put_page(orig);
 		cb_stat_inc(CLONEBP_ST_CLONE_FAIL);
 		return NULL;
 	}
@@ -1150,7 +1150,7 @@ static void cb_page_release(struct clonebp_page *cp)
 		cp->shadow_page = NULL;
 	}
 	if (cp->orig_page[0]) {
-		put_page(cp->orig_page[0]);
+		kh_put_page(cp->orig_page[0]);
 		cp->orig_page[0] = NULL;
 	}
 	cp->inited = 0;

@@ -189,4 +189,35 @@ static inline void kh_dcache_clean_inval_poc(void *addr, size_t size)
 #define KH_PHYS_TO_PTE(phys)	((pteval_t)(phys))
 #endif
 
+/*
+ * ---- put_page ----
+ *
+ * Android 的部分内核(如 android12-5.10.198)给 mm.h 里的 put_page() 补了
+ * page_pinner 探针:
+ *     static inline void put_page(struct page *page)
+ *     {
+ *             struct page *head = compound_head(page);
+ *             if (put_page_testzero(head)) {
+ *                     page_pinner_migration_failed(head);  // <- OEM 补的
+ *                     __put_page(head);
+ *             }
+ *     }
+ * 而 page_pinner_migration_failed() 里面读 page_pinner_inited 并调
+ * __page_pinner_migration_failed()。这两个符号在内核里都没有 EXPORT_SYMBOL,
+ * 模块一旦展开这个 inline 就带上未定义引用, insmod 直接:
+ *     wind: Unknown symbol page_pinner_inited (err -2)
+ *
+ * 这里自己写一份等价的释放逻辑, 只用导出的 __put_page + 内联的
+ * page_ref_dec_and_test, 完全绕开被 OEM 补丁污染的 put_page()。
+ */
+#ifndef kh_put_page
+static inline void kh_put_page(struct page *page)
+{
+	struct page *head = compound_head(page);
+
+	if (page_ref_dec_and_test(head))
+		__put_page(head);
+}
+#endif
+
 #endif /* _KH_COMPAT_H_ */
