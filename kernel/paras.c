@@ -419,20 +419,47 @@ static struct kretprobe paras_uring_krp = {
 #define PARAS_REG_MAX 5
 static int paras_reg[PARAS_REG_MAX];
 
-static void paras_try_reg(int idx, struct kretprobe *krp, const char *what)
+/*
+ * 同一路 syscall 在不同内核上有两种可见符号, 签名都是
+ * "const struct pt_regs *regs", 所以可以共用同一个 entry/handler:
+ *
+ *   __arm64_sys_X   arm64 syscall 表直接指向的 wrapper
+ *   __se_sys_X      seccomp 包装层(arm64 上同样收 pt_regs *)
+ *
+ * 只挂 __arm64_sys_X 时, 若该符号被裁掉(TRIM_UNUSED_KSYMS / 内核没开对应
+ * CONFIG), 探针就一个都挂不上 -> 寄生通道直接变 off, 用户选了半天没反应。
+ * 现在逐个试, 谁在就挂谁。ksys_X / __do_sys_X 签名不同(展开成真实参数),
+ * 不能共用 handler, 故意不放进候选。
+ */
+static int paras_reg_any(int idx, struct kretprobe *krp,
+			 const char *const *syms, int nsyms,
+			 kretprobe_entry_handler_t ent,
+			 kretprobe_handler_t h, const char *what)
 {
-	int r = register_kretprobe(krp);
+	int i;
 
-	if (r) {
-		if (r == -ENOENT || r == -EINVAL)
-			pr_info("[wind-paras] %s 挂不上 %d (符号不存在, 可能 CONFIG 未开)\n", what, r);
-		else
-			pr_info("[wind-paras] %s 挂不上 %d\n", what, r);
+	for (i = 0; i < nsyms; i++) {
+		int r;
+
+		memset(krp, 0, sizeof(*krp));
+		krp->kp.symbol_name = syms[i];
+		krp->entry_handler = ent;
+		krp->handler = h;
+		krp->data_size = 2 * sizeof(u64);
+		krp->maxactive = 32;
+
+		r = register_kretprobe(krp);
+		if (r == 0) {
+			paras_reg[idx] = 1;
+			pr_info("[wind-paras] %s ok (符号 %s)
+", what, syms[i]);
+			return 0;
+		}
 		krp->kp.addr = NULL;
-		return;
+		pr_info("[wind-paras] %s 挂 %s 失败 %d
+", what, syms[i], r);
 	}
-	paras_reg[idx] = 1;
-	pr_info("[wind-paras] 寄生点 %s ok\n", what);
+	return -ENOENT;
 }
 
 static int paras_nreg(void)
@@ -442,6 +469,54 @@ static int paras_nreg(void)
 	for (i = 0; i < PARAS_REG_MAX; i++)
 		n += paras_reg[i] ? 1 : 0;
 	return n;
+}
+
+/* 候选符号表: __arm64_sys_* 与 __se_sys_* 同签名 (const struct pt_regs *) */
+static const char *const syms_rdv[] = {
+	"__arm64_sys_process_vm_readv", "__se_sys_process_vm_readv",
+};
+static const char *const syms_wrv[] = {
+	"__arm64_sys_process_vm_writev", "__se_sys_process_vm_writev",
+};
+static const char *const syms_sendto[] = {
+	"__arm64_sys_sendto", "__se_sys_sendto",
+};
+static const char *const syms_recvfrom[] = {
+	"__arm64_sys_recvfrom", "__se_sys_recvfrom",
+};
+static const char *const syms_uring[] = {
+	"__arm64_sys_io_uring_enter", "__se_sys_io_uring_enter",
+};
+
+/* 挂一组 (netd: sendto+recvfrom), 返回挂上的个数 */
+static int paras_reg_netd(void)
+{
+	paras_reg_any(2, &paras_sendto_krp, syms_sendto,
+		      ARRAY_SIZE(syms_sendto), paras_sendto_entry,
+		      paras_sendto_ret, "sendto");
+	paras_reg_any(3, &paras_recvfrom_krp, syms_recvfrom,
+		      ARRAY_SIZE(syms_recvfrom), paras_recvfrom_entry,
+		      paras_recvfrom_ret, "recvfrom");
+	return (paras_reg[2] ? 1 : 0) + (paras_reg[3] ? 1 : 0);
+}
+
+static int paras_reg_zygote(void)
+{
+	paras_reg_any(0, &paras_rdv_krp, syms_rdv,
+		      ARRAY_SIZE(syms_rdv), paras_rdv_entry,
+		      paras_rdv_ret, "process_vm_readv");
+	paras_reg_any(1, &paras_wrv_krp, syms_wrv,
+		      ARRAY_SIZE(syms_wrv), paras_wrv_entry,
+		      paras_wrv_ret, "process_vm_writev");
+	return (paras_reg[0] ? 1 : 0) + (paras_reg[1] ? 1 : 0);
+}
+
+static int paras_reg_uring(void)
+{
+	paras_reg_any(4, &paras_uring_krp, syms_uring,
+		      ARRAY_SIZE(syms_uring), paras_uring_entry,
+		      paras_uring_ret, "io_uring_enter");
+	return paras_reg[4] ? 1 : 0;
 }
 
 int paras_init(const char *host)
@@ -455,45 +530,55 @@ int paras_init(const char *host)
 	if (!strncmp(host, "zygote", 6)) {
 		g_paras_host_id = 1;
 		strscpy(g_paras_host, "zygote", sizeof(g_paras_host));
-		paras_try_reg(0, &paras_rdv_krp, "process_vm_readv");
-		paras_try_reg(1, &paras_wrv_krp, "process_vm_writev");
+		paras_reg_zygote();
 	} else if (!strncmp(host, "netd", 4)) {
 		g_paras_host_id = 2;
 		strscpy(g_paras_host, "netd", sizeof(g_paras_host));
-		paras_try_reg(2, &paras_sendto_krp, "sendto");
-		paras_try_reg(3, &paras_recvfrom_krp, "recvfrom");
+		paras_reg_netd();
 	} else if (!strncmp(host, "uring", 5)) {
 		g_paras_host_id = 4;
 		strscpy(g_paras_host, "uring", sizeof(g_paras_host));
-		paras_try_reg(4, &paras_uring_krp, "io_uring_enter");
+		paras_reg_uring();
 	} else if (!strncmp(host, "all", 3)) {
 		g_paras_host_id = 5;
 		strscpy(g_paras_host, "all", sizeof(g_paras_host));
-		paras_try_reg(0, &paras_rdv_krp, "process_vm_readv");
-		paras_try_reg(1, &paras_wrv_krp, "process_vm_writev");
-		paras_try_reg(2, &paras_sendto_krp, "sendto");
-		paras_try_reg(3, &paras_recvfrom_krp, "recvfrom");
-		paras_try_reg(4, &paras_uring_krp, "io_uring_enter");
+		paras_reg_zygote();
+		paras_reg_netd();
+		paras_reg_uring();
 	} else if (!strncmp(host, "both", 4)) {
 		g_paras_host_id = 3;
 		strscpy(g_paras_host, "both", sizeof(g_paras_host));
-		paras_try_reg(0, &paras_rdv_krp, "process_vm_readv");
-		paras_try_reg(1, &paras_wrv_krp, "process_vm_writev");
-		paras_try_reg(2, &paras_sendto_krp, "sendto");
-		paras_try_reg(3, &paras_recvfrom_krp, "recvfrom");
+		paras_reg_zygote();
+		paras_reg_netd();
 	} else {
 		pr_warn("[wind-paras] 未知 host=%s, 关闭寄生通道\n", host);
 		strscpy(g_paras_host, "off", sizeof(g_paras_host));
 		g_paras_host_id = 0;
 		return -EINVAL;
 	}
+
+	/*
+	 * 降级: 用户选的通道挂不上时 (最典型是 io_uring —— Android GKI 常见
+	 * CONFIG_IO_URING=n 或 kernel.io_uring_disabled 运行时禁用), 不要直接
+	 * 变 off。sendto/recvfrom 是网络核心 syscall, 几乎一定在, 拿它兜底,
+	 * 保证"选了寄生就有寄生可用"。host_name 写成 "netd*" 标明是降级来的,
+	 * 用户从 OP_PARAS_STATE 能看出来。
+	 */
+	if (paras_nreg() == 0 && g_paras_host_id != 2) {
+		pr_warn("[wind-paras] host=%s 一个探针都没挂上, 降级到 netd\n", host);
+		g_paras_host_id = 2;
+		strscpy(g_paras_host, "netd*", sizeof(g_paras_host));
+		paras_reg_netd();
+	}
+
 	if (paras_nreg() == 0) {
-		pr_err("[wind-paras] host=%s 一个探针都没挂上, 寄生通道不可用\n", host);
+		pr_err("[wind-paras] host=%s 连 netd 兜底也挂不上, 寄生通道不可用\n", host);
 		g_paras_host_id = 0;
 		strscpy(g_paras_host, "off", sizeof(g_paras_host));
 		return -ENOENT;
 	}
-	pr_info("[wind-paras] host=%s 探针 %d 个就绪\n", host, paras_nreg());
+	pr_info("[wind-paras] host=%s 探针 %d 个就绪\n",
+		g_paras_host, paras_nreg());
 	return 0;
 }
 

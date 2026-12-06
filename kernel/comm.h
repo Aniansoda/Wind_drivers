@@ -67,6 +67,10 @@ enum OPERATIONS
 	OP_MODULE_HIDE          = WIND_OP_BASE + 0x60,
 	OP_MODULE_SHOW          = WIND_OP_BASE + 0x61,
 	OP_MODULE_STATE         = WIND_OP_BASE + 0x62,
+
+	/* 诊断 (不依赖 sysfs; 模块自隐藏后 sysfs 已不可用) */
+	OP_DIAG                 = WIND_OP_BASE + 0x63,
+	OP_PARAS_STATE          = WIND_OP_BASE + 0x64,
 };
 
 enum READ_MODE
@@ -461,5 +465,17 @@ typedef struct _TOUCH_INJECT_REQ
 	uint32_t x;
 	uint32_t y;
 } TOUCH_INJECT_REQ, *PTOUCH_INJECT_REQ;
+
+/* ---- 诊断 (OP_DIAG / OP_PARAS_STATE) ---- */
+#define WIND_DIAG_MAX 1024
+
+typedef struct _PARAS_STATE
+{
+	int32_t  host;        /* 0=off 1=zygote 2=netd 3=both 4=uring 5=all */
+	int32_t  hooks;       /* 实际挂上的 kretprobe 数量, 0 表示寄生不可用 */
+	uint64_t reqs;
+	uint64_t bad;
+	char     host_name[24];
+} PARAS_STATE, *PPARAS_STATE;
 
 #endif

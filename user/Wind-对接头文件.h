@@ -150,6 +150,8 @@ enum OPERATIONS
 	OP_MODULE_HIDE          = WIND_OP_BASE + 0x60,
 	OP_MODULE_SHOW          = WIND_OP_BASE + 0x61,
 	OP_MODULE_STATE         = WIND_OP_BASE + 0x62,
+	OP_DIAG                 = WIND_OP_BASE + 0x63,
+	OP_PARAS_STATE          = WIND_OP_BASE + 0x64,
 };
 
 enum READ_MODE
@@ -552,6 +554,20 @@ typedef struct _TOUCH_INJECT_REQ
 } __attribute__((packed)) TOUCH_INJECT_REQ;
 
 static_assert(sizeof(TOUCH_INJECT_REQ) == 12, "TOUCH_INJECT_REQ 必须 12 字节");
+
+/* 寄生通道真实状态 (OP_PARAS_STATE) —— 模块自隐藏后 sysfs 读不到, 只能走这里 */
+#define WIND_DIAG_MAX 1024
+
+typedef struct _PARAS_STATE
+{
+	int32_t  host;        /* 0=off 1=zygote 2=netd 3=both 4=uring 5=all */
+	int32_t  hooks;       /* 实际挂上的探针数, 0 = 寄生不可用 */
+	uint64_t reqs;
+	uint64_t bad;
+	char     host_name[24];
+} __attribute__((packed)) PARAS_STATE;
+
+static_assert(sizeof(PARAS_STATE) == 48, "PARAS_STATE 必须 48 字节");
 static_assert(sizeof(SHAREMEM_REQUEST) == 40, "SHAREMEM_REQUEST 必须 40 字节");
 
 class c_wind
@@ -682,6 +698,48 @@ public:
 	int module_state()
 	{
 		return (int)xfer(OP_MODULE_STATE, (uintptr_t)0);
+	}
+
+	/* ---------------- 诊断 (隐藏后 sysfs 不可用, 走 netlink) ---------------- */
+
+	/* 把 diag 文本写进 buf, 返回字节数(不含结尾 NUL), 失败返回负值。
+	 * 内容与 /sys/module/wind/parameters/diag 完全一致 */
+	int diag_text(char *buf, size_t len)
+	{
+		int n;
+
+		if (!buf || len == 0) return -1;
+		if (len > WIND_DIAG_MAX) len = WIND_DIAG_MAX;
+		buf[0] = 0;
+		n = (int)xfer(OP_DIAG, (uintptr_t)buf);
+		if (n < 0) buf[0] = 0;
+		return n;
+	}
+
+	/* 寄生通道真实状态。判断寄生是否可用看 hooks, 别只看 host */
+	int paras_state(PARAS_STATE *out)
+	{
+		if (!out) return -1;
+		memset(out, 0, sizeof(*out));
+		return (int)xfer(OP_PARAS_STATE, (uintptr_t)out);
+	}
+
+	/* 返内核实际生效的寄生模式; hooks==0 时返回 OFF (通道实际不可用) */
+	int paras_mode()
+	{
+		PARAS_STATE st;
+
+		if (paras_state(&st) != 0)
+			return WIND_PARAS_OFF;
+		if (st.hooks <= 0)
+			return WIND_PARAS_OFF;
+		if (st.host == 4 || st.host == 5)
+			return WIND_PARAS_URING;
+		if (st.host == 2)
+			return WIND_PARAS_NETD;
+		if (st.host == 1 || st.host == 3)
+			return WIND_PARAS_ZYGOTE;
+		return WIND_PARAS_OFF;
 	}
 
 	/* ---- 跨进程共享物理页 ----
@@ -944,7 +1002,8 @@ public:
 	/* 按内核当前模式自动选一条寄生通道 */
 	long xfer_paras(unsigned int op, uintptr_t arg)
 	{
-		int m = paras_kernel_mode();
+		/* 用 netlink 查真实状态: 模块自隐藏后 sysfs 已被摘, 静态版本读不到 */
+		int m = paras_mode();
 
 		if (m == WIND_PARAS_ZYGOTE)
 			return xfer_paras_zygote(op, arg);

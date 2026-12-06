@@ -44,32 +44,48 @@ static struct driver_session *g_sess; /* 全局单例会话 */
  * 这里不能再定义一次: entry.c 已经 include 了 comm.h, 同一编译单元里
  * 出现两个定义就是 redefinition。需要初始化就在 driver_entry 里改。 */
 
-static int wind_diag_get(char *buf, const struct kernel_param *kp)
+/*
+ * 诊断文本生成。sysfs 的 diag 和 netlink 的 OP_DIAG 共用这一份。
+ *
+ * 为什么必须走 netlink: 模块自隐藏 (modhide) 会把 /sys/module/wind 整个摘掉,
+ * 此时 /sys/module/wind/parameters/diag 根本不存在。隐藏是本驱动的默认行为
+ * (hide_driver 默认开), 所以诊断不能只依赖 sysfs。
+ */
+int wind_diag_format(char *buf, size_t len)
 {
-	(void)kp;
 	extern u64 g_wind_hide_hits;
 	extern void paras_stats(u64 *reqs, u64 *bad);
 	extern const char *paras_host_name(void);
 	extern int paras_host_id(void);
 	extern int paras_hooks(void);
-	u64 pr = 0, pb = 0;
 	extern u64 g_wind_hide_calls;
 	extern u64 g_wind_hide_entry;
 	extern int g_wind_hide_probes;
 	extern int wind_hide_mode_get(void);
+	extern int wind_modhide_state(void);
+	u64 pr = 0, pb = 0;
 
 	paras_stats(&pr, &pb);
 
 	/* 注意: 格式字符串的占位符数量必须和下面参数一一对应。
 	 * 之前 hide 段少了 entry= 字段, 导致后面 paras 的 host/reqs/bad
 	 * 全部错位, diag 打出 host=(null) 和一堆垃圾数。 */
-	return sysfs_emit(buf, "clonebp: %s\npagehook: %s\nsharemem: %s\n"
-			  "hide: mode=%d probes=%d entry=%llu calls=%llu hits=%llu\n"
-			  "paras: host=%s(%d) hooks=%d reqs=%llu bad=%llu\n",
-			  g_wind_diag_cb, g_wind_diag_ph, g_wind_diag_sm,
-			  wind_hide_mode_get(), g_wind_hide_probes,
-			  g_wind_hide_entry, g_wind_hide_calls, g_wind_hide_hits,
-			  paras_host_name(), paras_host_id(), paras_hooks(), pr, pb);
+	return snprintf(buf, len,
+			"clonebp: %s\npagehook: %s\nsharemem: %s\n"
+			"hide: mode=%d probes=%d entry=%llu calls=%llu hits=%llu\n"
+			"paras: host=%s(%d) hooks=%d reqs=%llu bad=%llu\n"
+			"modhide: %d\n",
+			g_wind_diag_cb, g_wind_diag_ph, g_wind_diag_sm,
+			wind_hide_mode_get(), g_wind_hide_probes,
+			g_wind_hide_entry, g_wind_hide_calls, g_wind_hide_hits,
+			paras_host_name(), paras_host_id(), paras_hooks(), pr, pb,
+			wind_modhide_state());
+}
+
+static int wind_diag_get(char *buf, const struct kernel_param *kp)
+{
+	(void)kp;
+	return wind_diag_format(buf, PAGE_SIZE);
 }
 
 static const struct kernel_param_ops wind_diag_ops = {
@@ -443,6 +459,47 @@ static long dispatch_ioctl(unsigned int cmd, unsigned long arg)
 	case OP_TOUCH_UNBIND:
 		wind_touch_unbind();
 		return 0;
+
+	/* ---- 诊断: 不依赖 sysfs, 隐藏后仍可读 ---- */
+	case OP_DIAG:
+	{
+		char *kbuf;
+		int n;
+
+		if (!arg)
+			return -EINVAL;
+		kbuf = kmalloc(WIND_DIAG_MAX, GFP_KERNEL);
+		if (!kbuf)
+			return -ENOMEM;
+		n = wind_diag_format(kbuf, WIND_DIAG_MAX);
+		if (n < 0) {
+			kfree(kbuf);
+			return n;
+		}
+		/* 连同结尾 NUL 一起拷, 用户态直接当字符串用 */
+		if (copy_to_user((void __user *)arg, kbuf,
+				 (size_t)n + 1 > WIND_DIAG_MAX
+					 ? WIND_DIAG_MAX : (size_t)n + 1)) {
+			kfree(kbuf);
+			return -EFAULT;
+		}
+		kfree(kbuf);
+		return n;
+	}
+	case OP_PARAS_STATE:
+	{
+		PARAS_STATE st;
+
+		memset(&st, 0, sizeof(st));
+		st.host = paras_host_id();
+		st.hooks = paras_hooks();
+		paras_stats(&st.reqs, &st.bad);
+		strscpy(st.host_name, paras_host_name(),
+			sizeof(st.host_name));
+		if (copy_to_user((void __user *)arg, &st, sizeof(st)))
+			return -EFAULT;
+		return 0;
+	}
 
 	/* ---- 模块自隐藏 ---- */
 	case OP_MODULE_HIDE:
