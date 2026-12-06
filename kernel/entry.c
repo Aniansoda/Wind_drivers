@@ -63,7 +63,13 @@ int wind_diag_format(char *buf, size_t len)
 	extern int g_wind_hide_probes;
 	extern int wind_hide_mode_get(void);
 	extern int wind_modhide_state(void);
+	extern void wind_touch_stats(int *bound, unsigned long *injects,
+				     unsigned long *rejects);
+	int t_bound = 0;
+	unsigned long t_inj = 0, t_rej = 0;
 	u64 pr = 0, pb = 0;
+
+	wind_touch_stats(&t_bound, &t_inj, &t_rej);
 
 	paras_stats(&pr, &pb);
 
@@ -74,12 +80,14 @@ int wind_diag_format(char *buf, size_t len)
 			"clonebp: %s\npagehook: %s\nsharemem: %s\n"
 			"hide: mode=%d probes=%d entry=%llu calls=%llu hits=%llu\n"
 			"paras: host=%s(%d) hooks=%d reqs=%llu bad=%llu\n"
-			"modhide: %d\nwrpbp: observe_only=%d\n",
+			"modhide: %d\nwrpbp: observe_only=%d\n"
+			"touch: bound=%d injects=%lu rejects=%lu\n",
 			g_wind_diag_cb, g_wind_diag_ph, g_wind_diag_sm,
 			wind_hide_mode_get(), g_wind_hide_probes,
 			g_wind_hide_entry, g_wind_hide_calls, g_wind_hide_hits,
 			paras_host_name(), paras_host_id(), paras_hooks(), pr, pb,
-			wind_modhide_state(), wrpbp_is_observe_only() ? 1 : 0);
+			wind_modhide_state(), wrpbp_is_observe_only() ? 1 : 0,
+			t_bound, t_inj, t_rej);
 }
 
 static int wind_diag_get(char *buf, const struct kernel_param *kp)

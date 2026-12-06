@@ -118,6 +118,8 @@ static int g_touch_slot = -1;
 static int g_touch_down;
 static int g_touch_x;
 static int g_touch_y;
+static unsigned long g_touch_injects;
+static unsigned long g_touch_rejects;
 
 static inline bool wind_kptr_ok(unsigned long v)
 {
@@ -396,6 +398,18 @@ int wind_touch_bound(void)
 	return g_touch_dev != NULL;
 }
 
+/* 诊断用: bound / 已提交注入次数 / 被拒绝次数 */
+void wind_touch_stats(int *bound, unsigned long *injects,
+		      unsigned long *rejects)
+{
+	if (bound)
+		*bound = g_touch_dev ? 1 : 0;
+	if (injects)
+		*injects = g_touch_injects;
+	if (rejects)
+		*rejects = g_touch_rejects;
+}
+
 static int touch_do_inject(u8 action, u32 x, u32 y)
 {
 	struct input_dev *idev;
@@ -496,6 +510,7 @@ int wind_touch_inject(u8 action, u32 x, u32 y)
 	}
 
 	mutex_lock(&g_touch_job_lock);
+	g_touch_injects++;
 	g_touch_job.action = action;
 	g_touch_job.x = x;
 	g_touch_job.y = y;
