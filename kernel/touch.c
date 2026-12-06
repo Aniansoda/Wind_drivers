@@ -49,6 +49,8 @@
 #include <linux/input/mt.h>
 #include <linux/device.h>
 #include <asm/page.h>
+#include <linux/workqueue.h>
+#include <linux/completion.h>
 
 #include "comm.h"
 #include "sym.h"
@@ -80,6 +82,38 @@ static struct class         *g_input_class;
 
 static struct input_dev *g_touch_dev;
 static DEFINE_MUTEX(g_touch_lock);
+
+/*
+ * 注入不在 netlink 回调里做。
+ *
+ * netlink 的 input 回调在 6.12 以前是在持有 cfg.cb_mutex 的情况下调进来的,
+ * 而 input_event() 内部要拿 dev->event_lock(spinlock) 并沿 handler 链唤醒
+ * evdev 读者; 部分厂商内核(如这里的 oplus_locking_strategy)还在 futex /
+ * 唤醒路径上挂了 vendor hook。在 cb_mutex 里直接做这套, 锁序一旦和厂商
+ * hook 相反就是不可恢复的死锁, 表现为 stall dump + 看门狗重启。
+ *
+ * 现在统一投到 kworker 执行: 内核侧上下文干净, 不和 netlink/vendor 锁叠一起。
+ */
+struct touch_job {
+	u8  action;
+	u32 x, y;
+	int ret;
+};
+static struct work_struct   g_touch_work;
+static struct touch_job     g_touch_job;
+static struct completion    g_touch_done;
+static DEFINE_MUTEX(g_touch_job_lock);
+static bool g_touch_work_inited;
+
+static int touch_do_inject(u8 action, u32 x, u32 y);
+
+static void touch_work_fn(struct work_struct *w)
+{
+	(void)w;
+	g_touch_job.ret = touch_do_inject(g_touch_job.action,
+					  g_touch_job.x, g_touch_job.y);
+	complete(&g_touch_done);
+}
 static int g_touch_slot = -1;
 static int g_touch_down;
 static int g_touch_x;
@@ -362,7 +396,7 @@ int wind_touch_bound(void)
 	return g_touch_dev != NULL;
 }
 
-int wind_touch_inject(u8 action, u32 x, u32 y)
+static int touch_do_inject(u8 action, u32 x, u32 y)
 {
 	struct input_dev *idev;
 	const struct input_absinfo *aix = NULL, *aiy = NULL;
@@ -444,7 +478,46 @@ int wind_touch_inject(u8 action, u32 x, u32 y)
 	return 1;
 }
 
+/*
+ * 对外入口: 只在 kworker 里真正注入, 调用方(dispatch)阻塞等待结果。
+ * dispatch 处于进程上下文(netlink 回调持 cb_mutex, 是 mutex), 可以睡。
+ */
+int wind_touch_inject(u8 action, u32 x, u32 y)
+{
+	int ret;
+
+	if (!windcfg_touch_on())
+		return 0;
+
+	if (!g_touch_work_inited) {
+		INIT_WORK(&g_touch_work, touch_work_fn);
+		init_completion(&g_touch_done);
+		g_touch_work_inited = true;
+	}
+
+	mutex_lock(&g_touch_job_lock);
+	g_touch_job.action = action;
+	g_touch_job.x = x;
+	g_touch_job.y = y;
+	g_touch_job.ret = 0;
+	reinit_completion(&g_touch_done);
+	schedule_work(&g_touch_work);
+
+	if (!wait_for_completion_timeout(&g_touch_done, HZ)) {
+		pr_warn_ratelimited("[wind-touch] 注入超时(1s), kworker 可能被阻塞\n");
+		ret = -ETIMEDOUT;
+	} else {
+		ret = g_touch_job.ret;
+	}
+	mutex_unlock(&g_touch_job_lock);
+	return ret;
+}
+
 void wind_touch_exit(void)
 {
+	if (g_touch_work_inited) {
+		cancel_work_sync(&g_touch_work);
+		g_touch_work_inited = false;
+	}
 	wind_touch_unbind();
 }
