@@ -152,6 +152,7 @@ enum OPERATIONS
 	OP_MODULE_STATE         = WIND_OP_BASE + 0x62,
 	OP_DIAG                 = WIND_OP_BASE + 0x63,
 	OP_PARAS_STATE          = WIND_OP_BASE + 0x64,
+	OP_WRPBP_SET_OB         = WIND_OP_BASE + 0x65,
 };
 
 enum READ_MODE
@@ -692,6 +693,14 @@ public:
 	int module_show()
 	{
 		return (int)xfer(OP_MODULE_SHOW, (uintptr_t)0);
+	}
+
+	/* WRP 回写模式: 1=只观察(命中照记但不回写), 0=正常回写。
+	 * 用来二分"回写本身是否安全": 回写要在 debug 异常里做
+	 * copy_to_user_nofault 并切 PAN, 是这条路径上风险最高的一步。 */
+	int wrpbp_set_observe_only(int on)
+	{
+		return (int)xfer(OP_WRPBP_SET_OB, on ? 1 : 0);
 	}
 
 	/* 0=未隐藏 1=只摘了链表/sysfs 之一 2=链表+sysfs 都摘了 */

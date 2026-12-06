@@ -510,6 +510,10 @@ static long dispatch_ioctl(unsigned int cmd, unsigned long arg)
 	}
 
 	/* ---- 模块自隐藏 ---- */
+	case OP_WRPBP_SET_OB:
+		wrpbp_set_observe_only(arg ? true : false);
+		return 0;
+
 	case OP_MODULE_HIDE:
 		return wind_modhide_init();
 	case OP_MODULE_SHOW:

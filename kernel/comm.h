@@ -71,6 +71,9 @@ enum OPERATIONS
 	/* 诊断 (不依赖 sysfs; 模块自隐藏后 sysfs 已不可用) */
 	OP_DIAG                 = WIND_OP_BASE + 0x63,
 	OP_PARAS_STATE          = WIND_OP_BASE + 0x64,
+
+	/* WRP 回写模式: arg=0 正常回写, arg=1 只观察(命中照记, 不回写) */
+	OP_WRPBP_SET_OB         = WIND_OP_BASE + 0x65,
 };
 
 enum READ_MODE

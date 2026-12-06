@@ -63,7 +63,11 @@ extern bool g_wind_fp_writeback;
 #define WRPBP_RATE_MAX    800
 
 static bool g_wrpbp_khit_warned;
-/* 该内核不认 exclude_kernel 时降级为只观察, 绝不回写(否则死循环) */
+/* 只观察模式: 命中照常记录, 但绝不回写。
+ * 两种情况会打开:
+ *   1) 该内核不认 exclude_kernel, 回写会自己触发自己 -> 死循环;
+ *   2) 上层主动置位, 用来二分"回写本身是否安全"(回写要在 debug 异常里
+ *      做 copy_to_user_nofault, 会切 PAN, 是这条路径上风险最高的一步)。 */
 static bool g_wrpbp_observe_only;
 static bool g_wrp_skip_store = true;
 module_param_named(wind_wrp_skip_store, g_wrp_skip_store, bool, 0644);
@@ -730,6 +734,12 @@ int wrpbp_set_fregs(const WRPBP_FREGS_REQUEST *req)
 	}
 	mutex_unlock(&wrpbp_lock);
 	return 0;
+}
+
+void wrpbp_set_observe_only(bool on)
+{
+	WRITE_ONCE(g_wrpbp_observe_only, on);
+	pr_info("[wrpbp] observe_only=%d\n", on ? 1 : 0);
 }
 
 bool wrpbp_is_observe_only(void)
