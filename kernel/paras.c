@@ -431,9 +431,11 @@ static int paras_reg[PARAS_REG_MAX];
  * 现在逐个试, 谁在就挂谁。ksys_X / __do_sys_X 签名不同(展开成真实参数),
  * 不能共用 handler, 故意不放进候选。
  */
+/* struct kretprobe 的 entry_handler 和 handler 都是 kretprobe_handler_t
+ * (没有单独的 kretprobe_entry_handler_t, 5.4/5.10/5.15/6.x 一致) */
 static int paras_reg_any(int idx, struct kretprobe *krp,
 			 const char *const *syms, int nsyms,
-			 kretprobe_entry_handler_t ent,
+			 kretprobe_handler_t ent,
 			 kretprobe_handler_t h, const char *what)
 {
 	int i;
@@ -451,13 +453,11 @@ static int paras_reg_any(int idx, struct kretprobe *krp,
 		r = register_kretprobe(krp);
 		if (r == 0) {
 			paras_reg[idx] = 1;
-			pr_info("[wind-paras] %s ok (符号 %s)
-", what, syms[i]);
+			pr_info("[wind-paras] %s ok (符号 %s)\n", what, syms[i]);
 			return 0;
 		}
 		krp->kp.addr = NULL;
-		pr_info("[wind-paras] %s 挂 %s 失败 %d
-", what, syms[i], r);
+		pr_info("[wind-paras] %s 挂 %s 失败 %d\n", what, syms[i], r);
 	}
 	return -ENOENT;
 }
