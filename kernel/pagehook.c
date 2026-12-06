@@ -403,6 +403,22 @@ noinline int ph_el0_sync_core(struct pt_regs *uregs)
  * 这里只保留原 prologue 被 patch 前后的语义说明, 不再有独立跳板。
  */
 
+/* b imm26 编码。target/insn_addr 为绝对虚拟地址, 超出 ±128MB 返回 false。
+ * probe 诊断跳板还要用它, 正式 hook 已移到 el0t.c。 */
+static inline bool ph_b_imm26(unsigned long target, unsigned long insn_addr,
+			      u32 *out)
+{
+	long off = (long)(target - insn_addr);
+
+	if (off & 3)
+		return false;
+	off >>= 2;
+	if (off < -(1L << 25) || off > ((1L << 25) - 1))
+		return false;
+	*out = 0x14000000u | ((u32)off & 0x03FFFFFF);
+	return true;
+}
+
 static unsigned long ph_probe_addr;
 static u32 ph_probe_orig;
 static int ph_probe_state;
