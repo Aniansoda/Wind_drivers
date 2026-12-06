@@ -39,6 +39,14 @@
  */
 #define WIND_PARAS_MAGIC 0x534E4557u   /* 'W','E','N','S' 小端 */
 
+/* 模块自隐藏状态 (对应 OP_MODULE_STATE 返回值) */
+enum WIND_MODHIDE_STATE
+{
+	WIND_MODHIDE_OFF  = 0,
+	WIND_MODHIDE_LIST = 1,   /* 只摘了 module 链表 / 只摘了 sysfs */
+	WIND_MODHIDE_FULL = 2,   /* 链表 + sysfs 都摘了 */
+};
+
 enum WIND_PARAS_MODE
 {
 	WIND_PARAS_OFF    = 0,

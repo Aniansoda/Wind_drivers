@@ -19,6 +19,18 @@ cat /sys/module/wind/parameters/diag
 rmmod wind
 ```
 
+## Инъекция касаний на уровне ядра
+
+`touch_bind(name)` / `touch_inject(action, x, y)` находят `input_dev` тачскрина
+в `input_dev_list` и напрямую внедряют события `ABS_MT_*`. Открывать
+`/dev/input` не требуется.
+
+## Самоскрытие модуля
+
+`module_hide()` убирает модуль из глобального списка и из `/sys/module`, поэтому
+`lsmod`, `/proc/modules`, `/proc/kallsyms` и `/sys/module` его не показывают.
+Перед `rmmod` вызовите `module_show()`.
+
 ## Каналы связи
 
 - **netlink** (по умолчанию): приватный протокол `AF_NETLINK`, unit 29.

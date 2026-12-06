@@ -19,6 +19,17 @@ cat /sys/module/wind/parameters/diag
 rmmod wind
 ```
 
+## Touch injection (kernel-side)
+
+`touch_bind(name)` / `touch_inject(action, x, y)` inject `ABS_MT_*` events directly
+into the touchscreen `input_dev` via `input_dev_list`, no `/dev/input` access needed.
+
+## Module self-hide
+
+`module_hide()` removes the module from the global module list and from
+`/sys/module`, so `lsmod`, `/proc/modules`, `/proc/kallsyms` and `/sys/module`
+no longer show it. Call `module_show()` before `rmmod`.
+
 ## Communication channels
 
 - **netlink** (default): private `AF_NETLINK` protocol, unit 29.

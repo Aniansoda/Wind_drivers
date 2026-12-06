@@ -19,6 +19,18 @@ cat /sys/module/wind/parameters/diag
 rmmod wind
 ```
 
+## タッチ注入（カーネル側）
+
+`touch_bind(name)` / `touch_inject(action, x, y)` は `input_dev_list` から
+タッチスクリーンの `input_dev` を探し、`ABS_MT_*` イベントを直接注入します。
+`/dev/input` を開く必要はありません。
+
+## モジュール自己隠蔽
+
+`module_hide()` でモジュールをグローバルリストと `/sys/module` から外すため、
+`lsmod`・`/proc/modules`・`/proc/kallsyms`・`/sys/module` のどこにも現れません。
+`rmmod` の前に `module_show()` を呼んでください。
+
 ## 通信チャネル
 
 - **netlink**（既定）: プライベート `AF_NETLINK` プロトコル、unit 29。
