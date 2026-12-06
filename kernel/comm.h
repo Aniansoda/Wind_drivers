@@ -27,13 +27,6 @@ enum OPERATIONS
 	OP_GYRO_SET     = WIND_OP_BASE + 0x12,
 	OP_GYRO_ENABLE  = WIND_OP_BASE + 0x13,
 
-	OP_WRPBP_SET          = WIND_OP_BASE + 0x26,
-	OP_WRPBP_REMOVE       = WIND_OP_BASE + 0x27,
-	OP_WRPBP_GET_CONFIG   = WIND_OP_BASE + 0x28,
-	OP_WRPBP_GET_RECORDS  = WIND_OP_BASE + 0x29,
-	OP_WRPBP_SET_VEC      = WIND_OP_BASE + 0x2A,
-	OP_WRPBP_CLEAR_RECORDS= WIND_OP_BASE + 0x2B,
-	OP_WRPBP_SET_FREGS    = WIND_OP_BASE + 0x56,
 
 	OP_GYRO_STOP         = WIND_OP_BASE + 0x2C,
 	OP_GYRO_RESUME       = WIND_OP_BASE + 0x2D,
@@ -58,11 +51,6 @@ enum OPERATIONS
 	OP_MEM_ALLOC            = WIND_OP_BASE + 0x5A,
 	OP_MEM_FREE             = WIND_OP_BASE + 0x5B,
 
-	/* 内核级触摸注入 (移植自 OX) */
-	OP_TOUCH_BIND           = WIND_OP_BASE + 0x5C,
-	OP_TOUCH_INJECT         = WIND_OP_BASE + 0x5D,
-	OP_TOUCH_UNBIND         = WIND_OP_BASE + 0x5E,
-
 	/* 模块自隐藏: 摘 module 链表 + 摘 sysfs */
 	OP_MODULE_HIDE          = WIND_OP_BASE + 0x60,
 	OP_MODULE_SHOW          = WIND_OP_BASE + 0x61,
@@ -72,8 +60,6 @@ enum OPERATIONS
 	OP_DIAG                 = WIND_OP_BASE + 0x63,
 	OP_PARAS_STATE          = WIND_OP_BASE + 0x64,
 
-	/* WRP 回写模式: arg=0 正常回写, arg=1 只观察(命中照记, 不回写) */
-	OP_WRPBP_SET_OB         = WIND_OP_BASE + 0x65,
 };
 
 enum READ_MODE
@@ -248,97 +234,7 @@ typedef struct _CLONEBP_RECORDS_REQUEST
 	uint32_t *count_out;
 } CLONEBP_RECORDS_REQUEST, *PCLONEBP_RECORDS_REQUEST;
 
-#define WRPBP_MAX_POINTS    2
-#define WRPBP_RECORD_MAX    256
-#define WRPBP_VEC_BYTES     12
 
-#define HWBP_MASK_ALL       0x7U
-
-enum BP_TYPE
-{
-	BP_TYPE_EXEC  = 1,
-	BP_TYPE_READ  = 2,
-	BP_TYPE_WRITE = 3,
-	BP_TYPE_RW    = 4,
-};
-
-enum BP_LEN
-{
-	BP_LEN_1 = 1,
-	BP_LEN_2 = 2,
-	BP_LEN_4 = 4,
-	BP_LEN_8 = 8,
-};
-
-typedef struct _HWBP_RECORD
-{
-	uint64_t trigger_pc;
-	uint64_t hit_addr;
-	uint32_t op_mask;
-	uint32_t reserved;
-} HWBP_RECORD, *PHWBP_RECORD;
-
-typedef struct _WRPBP_POINT_CONFIG
-{
-	uint64_t watch_addr;
-	uint32_t watch_len;
-	uint32_t type;
-	uint32_t components;
-	uint32_t freg_base;
-	uint32_t freg_mask;
-} WRPBP_POINT_CONFIG, *PWRPBP_POINT_CONFIG;
-
-typedef struct _WRPBP_SET_REQUEST
-{
-	uint32_t pid;
-	uint32_t point_count;
-	WRPBP_POINT_CONFIG points[];
-} WRPBP_SET_REQUEST, *PWRPBP_SET_REQUEST;
-
-typedef struct _WRPBP_VEC_REQUEST
-{
-	int32_t  point_index;
-	uint32_t enable;
-	uint32_t x, y, z;
-	uint32_t mask;
-} WRPBP_VEC_REQUEST, *PWRPBP_VEC_REQUEST;
-
-typedef struct _WRPBP_FREGS_REQUEST
-{
-	int32_t  point_index;
-	uint32_t freg_base;
-	uint32_t freg_mask;
-	uint32_t freg_width;
-	uint32_t freg_val[CLONEBP_FREG_MAX];
-	uint64_t freg_val64[CLONEBP_FREG_MAX];
-	uint64_t freg_val64_hi[CLONEBP_FREG_MAX];
-	uint32_t fpcr_mask;
-	uint32_t fpcr_val;
-	uint64_t tpidrro_val;
-	uint64_t tpidrro_mask;
-} WRPBP_FREGS_REQUEST, *PWRPBP_FREGS_REQUEST;
-
-typedef struct _WRPBP_CONFIG
-{
-	uint32_t active_count;
-	uint32_t watch_addr_lo;
-	uint32_t watch_addr_hi;
-	uint32_t skipped;
-	uint32_t writes;
-	uint32_t fails;
-	uint32_t reserved;
-	uint32_t reserved2;
-} WRPBP_CONFIG, *PWRPBP_CONFIG;
-
-typedef struct _WRPBP_RECORDS_REQUEST
-{
-	uint32_t point_index;
-	uint32_t start_index;
-	uint32_t capacity;
-	uint32_t reserved;
-	HWBP_RECORD *records;
-	uint32_t *count_out;
-} WRPBP_RECORDS_REQUEST, *PWRPBP_RECORDS_REQUEST;
 
 #define ACE_F_MAPS     (1u << 0)
 #define ACE_F_MODS     (1u << 1)
@@ -452,22 +348,7 @@ __attribute__((weak)) char g_wind_diag_cb[192] = "clonebp: uninit";
 __attribute__((weak)) char g_wind_diag_ph[192] = "pagehook: uninit";
 __attribute__((weak)) char g_wind_diag_sm[192] = "sharemem: uninit";
 
-/* ---- 触摸注入 (OP_TOUCH_*) ----
- * action: 0=抬起(up) 非0=按下(down)
- * x/y   : 屏幕绝对坐标, 单位与目标 input_dev 的 ABS_MT_POSITION_X/Y 一致
- */
-typedef struct _TOUCH_BIND_REQ
-{
-	char name[64];   /* 触摸设备名前缀, 如 "synaptics" / "touch" */
-} TOUCH_BIND_REQ, *PTOUCH_BIND_REQ;
 
-typedef struct _TOUCH_INJECT_REQ
-{
-	uint8_t  action;
-	uint8_t  pad[3];
-	uint32_t x;
-	uint32_t y;
-} TOUCH_INJECT_REQ, *PTOUCH_INJECT_REQ;
 
 /* ---- 诊断 (OP_DIAG / OP_PARAS_STATE) ---- */
 #define WIND_DIAG_MAX 1024

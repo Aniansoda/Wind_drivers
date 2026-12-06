@@ -23,7 +23,6 @@ static bool cfg_hide_gpu = true;
 static bool cfg_oppo_backdoor = true;
 static bool cfg_force_load = true;
 static bool cfg_gyro = true;
-static bool cfg_touch = true;
 
 static char *cfg_ko_path = "/data/local/tmp/wind.ko";
 /* ColorOS/OxygenOS 暴露给 ACE 的 proc 后门, 逗号分隔; 换机型可覆盖 */
@@ -36,7 +35,6 @@ module_param_named(hide_gpu, cfg_hide_gpu, bool, 0444);
 module_param_named(oppo_backdoor, cfg_oppo_backdoor, bool, 0444);
 module_param_named(force_load, cfg_force_load, bool, 0444);
 module_param_named(gyro, cfg_gyro, bool, 0444);
-module_param_named(touch, cfg_touch, bool, 0444);
 module_param_named(ko_path, cfg_ko_path, charp, 0444);
 module_param_named(oppo_procs, cfg_oppo_procs, charp, 0444);
 
@@ -51,11 +49,6 @@ bool windcfg_hide_driver_on(void)
 bool windcfg_gyro_on(void)
 {
 	return cfg_gyro;
-}
-
-bool windcfg_touch_on(void)
-{
-	return cfg_touch;
 }
 
 /* 用户态传 pid 进来之后做的事。
@@ -192,10 +185,9 @@ static void windcfg_hide_oppo_procs(void)
 int windcfg_init(void)
 {
 	pr_info("[wind-cfg] hide_driver=%d hide_pid=%d hide_gpu=%d "
-		"oppo_backdoor=%d force_load=%d gyro=%d touch=%d\n",
+		"oppo_backdoor=%d force_load=%d gyro=%d\n",
 		(int)cfg_hide_driver, (int)cfg_hide_pid, (int)cfg_hide_gpu,
-		(int)cfg_oppo_backdoor, (int)cfg_force_load, (int)cfg_gyro,
-		(int)cfg_touch);
+		(int)cfg_oppo_backdoor, (int)cfg_force_load, (int)cfg_gyro);
 
 	if (cfg_hide_driver && cfg_ko_path && cfg_ko_path[0]) {
 		int ret = hide_file(cfg_ko_path);

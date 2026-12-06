@@ -115,12 +115,6 @@ enum OPERATIONS
 	OP_GYRO_SET      = WIND_OP_BASE + 0x12,
 	OP_GYRO_ENABLE   = WIND_OP_BASE + 0x13,
 
-	OP_WRPBP_SET          = WIND_OP_BASE + 0x26,
-	OP_WRPBP_REMOVE       = WIND_OP_BASE + 0x27,
-	OP_WRPBP_GET_CONFIG   = WIND_OP_BASE + 0x28,
-	OP_WRPBP_GET_RECORDS  = WIND_OP_BASE + 0x29,
-	OP_WRPBP_SET_VEC      = WIND_OP_BASE + 0x2A,
-	OP_WRPBP_CLEAR_RECORDS= WIND_OP_BASE + 0x2B,
 
 	OP_GYRO_STOP   = WIND_OP_BASE + 0x2C,
 	OP_GYRO_RESUME = WIND_OP_BASE + 0x2D,
@@ -138,21 +132,16 @@ enum OPERATIONS
 
 	OP_ACE_SET              = WIND_OP_BASE + 0x50,
 	OP_ACE_QUERY            = WIND_OP_BASE + 0x51,
-	OP_WRPBP_SET_FREGS      = WIND_OP_BASE + 0x56,
 	OP_PAGE_HOOK            = WIND_OP_BASE + 0x57,
 	OP_HOOK_VIEW            = WIND_OP_BASE + 0x58,
 	OP_PAGEHOOK_STAT        = WIND_OP_BASE + 0x59,
 	OP_MEM_ALLOC            = WIND_OP_BASE + 0x5A,
 	OP_MEM_FREE             = WIND_OP_BASE + 0x5B,
-	OP_TOUCH_BIND           = WIND_OP_BASE + 0x5C,
-	OP_TOUCH_INJECT         = WIND_OP_BASE + 0x5D,
-	OP_TOUCH_UNBIND         = WIND_OP_BASE + 0x5E,
 	OP_MODULE_HIDE          = WIND_OP_BASE + 0x60,
 	OP_MODULE_SHOW          = WIND_OP_BASE + 0x61,
 	OP_MODULE_STATE         = WIND_OP_BASE + 0x62,
 	OP_DIAG                 = WIND_OP_BASE + 0x63,
 	OP_PARAS_STATE          = WIND_OP_BASE + 0x64,
-	OP_WRPBP_SET_OB         = WIND_OP_BASE + 0x65,
 };
 
 enum READ_MODE
@@ -318,96 +307,7 @@ typedef struct _CLONEBP_RECORDS_REQUEST
 	uint32_t *count_out;
 } CLONEBP_RECORDS_REQUEST, *PCLONEBP_RECORDS_REQUEST;
 
-#define WRPBP_MAX_POINTS    2
-#define WRPBP_RECORD_MAX    256
-#define WRPBP_VEC_BYTES     12
-#define HWBP_MASK_ALL       0x7U
 
-enum BP_TYPE
-{
-	BP_TYPE_EXEC  = 1,
-	BP_TYPE_READ  = 2,
-	BP_TYPE_WRITE = 3,
-	BP_TYPE_RW    = 4,
-};
-
-enum BP_LEN
-{
-	BP_LEN_1 = 1,
-	BP_LEN_2 = 2,
-	BP_LEN_4 = 4,
-	BP_LEN_8 = 8,
-};
-
-typedef struct _HWBP_RECORD
-{
-	uint64_t trigger_pc;
-	uint64_t hit_addr;
-	uint32_t op_mask;
-	uint32_t reserved;
-} HWBP_RECORD, *PHWBP_RECORD;
-
-typedef struct _WRPBP_POINT_CONFIG
-{
-	uint64_t watch_addr;
-	uint32_t watch_len;
-	uint32_t type;
-	uint32_t components;
-	uint32_t freg_base;
-	uint32_t freg_mask;
-} WRPBP_POINT_CONFIG, *PWRPBP_POINT_CONFIG;
-
-typedef struct _WRPBP_SET_REQUEST
-{
-	uint32_t pid;
-	uint32_t point_count;
-	WRPBP_POINT_CONFIG points[];
-} WRPBP_SET_REQUEST, *PWRPBP_SET_REQUEST;
-
-typedef struct _WRPBP_VEC_REQUEST
-{
-	int32_t  point_index;
-	uint32_t enable;
-	uint32_t x, y, z;
-	uint32_t mask;
-} WRPBP_VEC_REQUEST, *PWRPBP_VEC_REQUEST;
-
-typedef struct _WRPBP_FREGS_REQUEST
-{
-	int32_t  point_index;
-	uint32_t freg_base;
-	uint32_t freg_mask;
-	uint32_t freg_width;   /* FREG_WIDTH_S/D/Q */
-	uint32_t freg_val[CLONEBP_FREG_MAX];
-	uint64_t freg_val64[CLONEBP_FREG_MAX];
-	uint64_t freg_val64_hi[CLONEBP_FREG_MAX];
-	uint32_t fpcr_mask;
-	uint32_t fpcr_val;
-	uint64_t tpidrro_val;
-	uint64_t tpidrro_mask;
-} WRPBP_FREGS_REQUEST, *PWRPBP_FREGS_REQUEST;
-
-typedef struct _WRPBP_CONFIG
-{
-	uint32_t active_count;
-	uint32_t watch_addr_lo;
-	uint32_t watch_addr_hi;
-	uint32_t skipped;
-	uint32_t writes;
-	uint32_t fails;
-	uint32_t reserved;
-	uint32_t reserved2;
-} WRPBP_CONFIG, *PWRPBP_CONFIG;
-
-typedef struct _WRPBP_RECORDS_REQUEST
-{
-	uint32_t point_index;
-	uint32_t start_index;
-	uint32_t capacity;
-	uint32_t reserved;
-	HWBP_RECORD *records;
-	uint32_t *count_out;
-} WRPBP_RECORDS_REQUEST, *PWRPBP_RECORDS_REQUEST;
 
 #define CLONEBP_TIMING_BALANCE  (1u << 0)
 #define CLONEBP_TIMING_JITTER   (1u << 1)
@@ -534,27 +434,10 @@ typedef struct _SHAREMEM_REQUEST
 	uint64_t allocated_size;
 } SHAREMEM_REQUEST;
 
-static_assert(sizeof(WRPBP_POINT_CONFIG) == 32, "WRPBP_POINT_CONFIG 必须 32 字节");
-static_assert(sizeof(WRPBP_CONFIG) == 32, "WRPBP_CONFIG 必须 32 字节");
-static_assert(sizeof(WRPBP_VEC_REQUEST) == 24, "WRPBP_VEC_REQUEST 必须 24 字节");
 static_assert(sizeof(PAGE_HOOK_REQUEST) == 32, "PAGE_HOOK_REQUEST 必须 32 字节");
 static_assert(sizeof(HOOK_VIEW_REQUEST) == 16, "HOOK_VIEW_REQUEST 必须 16 字节");
 
-/* 触摸注入 */
-typedef struct _TOUCH_BIND_REQ
-{
-	char name[64];
-} __attribute__((packed)) TOUCH_BIND_REQ;
 
-typedef struct _TOUCH_INJECT_REQ
-{
-	uint8_t  action;   /* 0=抬起 非0=按下 */
-	uint8_t  pad[3];
-	uint32_t x;
-	uint32_t y;
-} __attribute__((packed)) TOUCH_INJECT_REQ;
-
-static_assert(sizeof(TOUCH_INJECT_REQ) == 12, "TOUCH_INJECT_REQ 必须 12 字节");
 
 /* 寄生通道真实状态 (OP_PARAS_STATE) —— 模块自隐藏后 sysfs 读不到, 只能走这里 */
 #define WIND_DIAG_MAX 1024
@@ -639,47 +522,6 @@ public:
 		return (int)xfer(OP_PAGEHOOK_STAT, (uintptr_t)out);
 	}
 
-	/* ---------------- 内核级触摸注入 ---------------- */
-
-	/* 按设备名前缀绑定, 例如 "synaptics" / "touch" / "kddi"。
-	 * 0=成功, -ENODEV=没找到, -ENOENT=内核符号未解析到 */
-	int touch_bind(const char *name)
-	{
-		TOUCH_BIND_REQ r;
-
-		if (!name) return -1;
-		memset(&r, 0, sizeof(r));
-		strncpy(r.name, name, sizeof(r.name) - 1);
-		return (int)xfer(OP_TOUCH_BIND, (uintptr_t)&r);
-	}
-
-	/* action: 0=抬起 非0=按下; x/y 为屏幕绝对坐标 */
-	int touch_inject(uint8_t action, uint32_t x, uint32_t y)
-	{
-		TOUCH_INJECT_REQ r;
-
-		memset(&r, 0, sizeof(r));
-		r.action = action;
-		r.x = x;
-		r.y = y;
-		return (int)xfer(OP_TOUCH_INJECT, (uintptr_t)&r);
-	}
-
-	int touch_unbind()
-	{
-		return (int)xfer(OP_TOUCH_UNBIND, (uintptr_t)0);
-	}
-
-	/* 一次完整的点按: 按下 -> 保持 ms 毫秒 -> 抬起 */
-	int touch_tap(uint32_t x, uint32_t y, int hold_ms)
-	{
-		int r = touch_inject(1, x, y);
-
-		if (r <= 0) return r;
-		if (hold_ms > 0) usleep((useconds_t)hold_ms * 1000);
-		return touch_inject(0, x, y);
-	}
-
 	/* ---------------- 模块自隐藏 ---------------- */
 
 	/* 摘 module 链表 + 摘 /sys/module。摘完 lsmod / /proc/modules /
@@ -693,14 +535,6 @@ public:
 	int module_show()
 	{
 		return (int)xfer(OP_MODULE_SHOW, (uintptr_t)0);
-	}
-
-	/* WRP 回写模式: 1=只观察(命中照记但不回写), 0=正常回写。
-	 * 用来二分"回写本身是否安全": 回写要在 debug 异常里做
-	 * copy_to_user_nofault 并切 PAN, 是这条路径上风险最高的一步。 */
-	int wrpbp_set_observe_only(int on)
-	{
-		return (int)xfer(OP_WRPBP_SET_OB, on ? 1 : 0);
 	}
 
 	/* 0=未隐藏 1=只摘了链表/sysfs 之一 2=链表+sysfs 都摘了 */
@@ -1130,141 +964,6 @@ public:
 		bound = false;
 		pid = 0;
 		return ret;
-	}
-
-	int wrpbp_set(const WRPBP_POINT_CONFIG *points, uint32_t count)
-	{
-		if (!points || !count || !bound || pid <= 0)
-			return -1;
-
-		size_t need = sizeof(WRPBP_SET_REQUEST) +
-			      (size_t)count * sizeof(WRPBP_POINT_CONFIG);
-		WRPBP_SET_REQUEST *req = (WRPBP_SET_REQUEST *)calloc(1, need);
-		int ret;
-
-		if (!req)
-			return -1;
-		req->pid = (uint32_t)pid;
-		req->point_count = count;
-		memcpy(req->points, points, (size_t)count * sizeof(*points));
-		ret = (int)xfer_impl(OP_WRPBP_SET, (uintptr_t)req);
-		free(req);
-		return ret;
-	}
-
-	int wrpbp_set_one(uint64_t watch_addr, uint32_t watch_len = 4,
-			  uint32_t type = BP_TYPE_WRITE)
-	{
-		WRPBP_POINT_CONFIG pt;
-
-		memset(&pt, 0, sizeof(pt));
-		pt.watch_addr = watch_addr;
-		pt.watch_len = watch_len;
-		pt.type = type;
-		pt.components = HWBP_MASK_ALL;
-		return wrpbp_set(&pt, 1);
-	}
-
-	int wrpbp_remove() { return (int)xfer_impl(OP_WRPBP_REMOVE, 0); }
-
-	int wrpbp_get_config(WRPBP_CONFIG *out)
-	{
-		return out ? (int)xfer_impl(OP_WRPBP_GET_CONFIG, (uintptr_t)out) : -1;
-	}
-
-	int wrpbp_set_vec(int32_t point_index, uint32_t enable,
-			  float x, float y, float z, uint32_t mask = HWBP_MASK_ALL)
-	{
-		WRPBP_VEC_REQUEST r;
-
-		memset(&r, 0, sizeof(r));
-		r.point_index = point_index;
-		r.enable = enable;
-		memcpy(&r.x, &x, sizeof(r.x));
-		memcpy(&r.y, &y, sizeof(r.y));
-		memcpy(&r.z, &z, sizeof(r.z));
-		r.mask = mask;
-		return (int)xfer_impl(OP_WRPBP_SET_VEC, (uintptr_t)&r);
-	}
-
-	int wrpbp_set_vec_f(int32_t point_index, uint32_t enable,
-			    float x, float y, float z,
-			    uint32_t mask = HWBP_MASK_ALL)
-	{
-		return wrpbp_set_vec(point_index, enable, x, y, z, mask);
-	}
-
-	int wrpbp_set_vec_bits(int32_t point_index, uint32_t enable,
-			       uint32_t xb, uint32_t yb, uint32_t zb,
-			       uint32_t mask = HWBP_MASK_ALL)
-	{
-		WRPBP_VEC_REQUEST r;
-
-		memset(&r, 0, sizeof(r));
-		r.point_index = point_index;
-		r.enable = enable;
-		r.x = xb; r.y = yb; r.z = zb;
-		r.mask = mask;
-		return (int)xfer_impl(OP_WRPBP_SET_VEC, (uintptr_t)&r);
-	}
-
-	int wrpbp_pause()
-	{
-		return wrpbp_set_vec(-1, 0, 0.0f, 0.0f, 0.0f, HWBP_MASK_ALL);
-	}
-
-	int wrpbp_set_fregs(int32_t point_index, uint32_t freg_base,
-			    uint32_t freg_mask, const float *vals, uint32_t count)
-	{
-		WRPBP_FREGS_REQUEST r;
-		uint32_t k, n = count;
-
-		if (n > CLONEBP_FREG_MAX)
-			n = CLONEBP_FREG_MAX;
-		memset(&r, 0, sizeof(r));
-		r.point_index = point_index;
-		r.freg_base = freg_base;
-		r.freg_mask = freg_mask;
-		for (k = 0; k < n; ++k)
-			memcpy(&r.freg_val[k], &vals[k], sizeof(r.freg_val[k]));
-		return (int)xfer_impl(OP_WRPBP_SET_FREGS, (uintptr_t)&r);
-	}
-
-	/* 全宽 + FPCR + TPIDRRO 版本: 直接填整个 WRPBP_FREGS_REQUEST */
-	int wrpbp_set_fregs_ex(const WRPBP_FREGS_REQUEST &r)
-	{
-		return (int)xfer_impl(OP_WRPBP_SET_FREGS, (uintptr_t)&r);
-	}
-
-	int wrpbp_get_records(uint32_t point_index, uint32_t start,
-			      HWBP_RECORD *recs, uint32_t cap, uint32_t *cnt)
-	{
-		WRPBP_RECORDS_REQUEST r;
-
-		if (!recs || !cap)
-			return -1;
-		memset(&r, 0, sizeof(r));
-		r.point_index = point_index;
-		r.start_index = start;
-		r.capacity = cap;
-		r.records = recs;
-		r.count_out = cnt;
-		return (int)xfer_impl(OP_WRPBP_GET_RECORDS, (uintptr_t)&r);
-	}
-
-	int wrpbp_clear_records(int32_t point_index = -1)
-	{
-		return (int)xfer_impl(OP_WRPBP_CLEAR_RECORDS,
-				      (uintptr_t)(intptr_t)point_index);
-	}
-
-	int wrpbp_skip_active()
-	{
-		WRPBP_CONFIG cfg;
-
-		if (wrpbp_get_config(&cfg) != 0)
-			return -1;
-		return cfg.skipped ? 1 : 0;
 	}
 
 	int set_mode(int mode)

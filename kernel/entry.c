@@ -25,8 +25,6 @@
 #include "clonebp.h"
 #include "pagehook.h"
 #include "sharemem.h"
-#include "wrpbp.h"
-#include "touch.h"
 #include "modhide.h"
 #include <linux/rcupdate.h>
 
@@ -63,13 +61,7 @@ int wind_diag_format(char *buf, size_t len)
 	extern int g_wind_hide_probes;
 	extern int wind_hide_mode_get(void);
 	extern int wind_modhide_state(void);
-	extern void wind_touch_stats(int *bound, unsigned long *injects,
-				     unsigned long *rejects);
-	int t_bound = 0;
-	unsigned long t_inj = 0, t_rej = 0;
 	u64 pr = 0, pb = 0;
-
-	wind_touch_stats(&t_bound, &t_inj, &t_rej);
 
 	paras_stats(&pr, &pb);
 
@@ -80,14 +72,12 @@ int wind_diag_format(char *buf, size_t len)
 			"clonebp: %s\npagehook: %s\nsharemem: %s\n"
 			"hide: mode=%d probes=%d entry=%llu calls=%llu hits=%llu\n"
 			"paras: host=%s(%d) hooks=%d reqs=%llu bad=%llu\n"
-			"modhide: %d\nwrpbp: observe_only=%d\n"
-			"touch: bound=%d injects=%lu rejects=%lu\n",
+			"modhide: %d\n",
 			g_wind_diag_cb, g_wind_diag_ph, g_wind_diag_sm,
 			wind_hide_mode_get(), g_wind_hide_probes,
 			g_wind_hide_entry, g_wind_hide_calls, g_wind_hide_hits,
 			paras_host_name(), paras_host_id(), paras_hooks(), pr, pb,
-			wind_modhide_state(), wrpbp_is_observe_only() ? 1 : 0,
-			t_bound, t_inj, t_rej);
+			wind_modhide_state());
 }
 
 static int wind_diag_get(char *buf, const struct kernel_param *kp)
@@ -446,28 +436,6 @@ static long dispatch_ioctl(unsigned int cmd, unsigned long arg)
 		return sharemem_free(g_sess->task ? g_sess->task->mm : NULL,
 				     req.target_address);
 	}
-	/* ---- 内核级触摸注入 ---- */
-	case OP_TOUCH_BIND:
-	{
-		TOUCH_BIND_REQ req;
-
-		if (copy_from_user(&req, (void __user *)arg, sizeof(req)))
-			return -EFAULT;
-		req.name[sizeof(req.name) - 1] = 0;   /* 强制以 NUL 结尾 */
-		return wind_touch_bind(req.name);
-	}
-	case OP_TOUCH_INJECT:
-	{
-		TOUCH_INJECT_REQ req;
-
-		if (copy_from_user(&req, (void __user *)arg, sizeof(req)))
-			return -EFAULT;
-		return wind_touch_inject(req.action, req.x, req.y);
-	}
-	case OP_TOUCH_UNBIND:
-		wind_touch_unbind();
-		return 0;
-
 	/* ---- 诊断: 不依赖 sysfs, 隐藏后仍可读 ---- */
 	case OP_DIAG:
 	{
@@ -510,10 +478,6 @@ static long dispatch_ioctl(unsigned int cmd, unsigned long arg)
 	}
 
 	/* ---- 模块自隐藏 ---- */
-	case OP_WRPBP_SET_OB:
-		wrpbp_set_observe_only(arg ? true : false);
-		return 0;
-
 	case OP_MODULE_HIDE:
 		return wind_modhide_init();
 	case OP_MODULE_SHOW:
@@ -535,70 +499,6 @@ static long dispatch_ioctl(unsigned int cmd, unsigned long arg)
 			return -EFAULT;
 		return 0;
 	}
-
-	/* ---- WRP 数据断点 (观察点 + 命中即写回 + 浮点寄存器) ---- */
-	case OP_WRPBP_SET:
-		return wrpbp_set_pid((uint32_t)0, (const void __user *)arg);
-	case OP_WRPBP_REMOVE:
-		return wrpbp_remove();
-	case OP_WRPBP_GET_CONFIG:
-	{
-		WRPBP_CONFIG cfg;
-
-		if (wrpbp_get_config(&cfg) != 0)
-			return -EINVAL;
-		if (copy_to_user((void __user *)arg, &cfg, sizeof(cfg)) != 0)
-			return -EFAULT;
-		return 0;
-	}
-	case OP_WRPBP_GET_RECORDS:
-	{
-		WRPBP_RECORDS_REQUEST req;
-		HWBP_RECORD *recs;
-		uint32_t cnt = 0;
-
-		if (copy_from_user(&req, (void __user *)arg, sizeof(req)))
-			return -EFAULT;
-		if (!req.records || req.capacity == 0 || req.capacity > WRPBP_RECORD_MAX)
-			return -EINVAL;
-		recs = kcalloc(req.capacity, sizeof(*recs), GFP_KERNEL);
-		if (!recs)
-			return -ENOMEM;
-		if (wrpbp_get_records(req.point_index, req.start_index,
-				      recs, req.capacity, &cnt) != 0) {
-			kfree(recs);
-			return -EINVAL;
-		}
-		if (cnt && copy_to_user((void __user *)req.records, recs,
-					cnt * sizeof(*recs))) {
-			kfree(recs);
-			return -EFAULT;
-		}
-		kfree(recs);
-		if (req.count_out && copy_to_user((void __user *)req.count_out,
-						  &cnt, sizeof(cnt)))
-			return -EFAULT;
-		return 0;
-	}
-	case OP_WRPBP_SET_VEC:
-	{
-		WRPBP_VEC_REQUEST req;
-
-		if (copy_from_user(&req, (void __user *)arg, sizeof(req)))
-			return -EFAULT;
-		return wrpbp_set_vec(req.point_index, req.enable, req.x, req.y,
-				     req.z, req.mask);
-	}
-	case OP_WRPBP_SET_FREGS:
-	{
-		WRPBP_FREGS_REQUEST req;
-
-		if (copy_from_user(&req, (void __user *)arg, sizeof(req)))
-			return -EFAULT;
-		return wrpbp_set_fregs(&req);
-	}
-	case OP_WRPBP_CLEAR_RECORDS:
-		return wrpbp_clear_records((int32_t)arg);
 
 	default:
 		return -ENOTTY;
@@ -654,8 +554,6 @@ static int __init driver_entry(void)
 	pagehook_module_init();
 	if (clonebp_module_init() != 0)
 		pr_err("[wind] clonebp init failed\n");
-	wrpbp_module_init();
-	printk("[+] wind: -wrpbp\n");
 
 	if (transport == 0) {
 		printk(KERN_INFO "wind: transport=0, 只做符号解析, 不建通道\n");
@@ -695,8 +593,6 @@ static void __exit driver_unload(void)
 	printk("[+] wind: unload start\n");
 	windcfg_exit();
 	printk("[+] wind: -cfg\n");
-	wind_touch_exit();
-	printk("[+] wind: -touch\n");
 	wind_modhide_exit();
 	printk("[+] wind: -modhide\n");
 	/* hide.c 的 kp_filldir 在 windcfg_init 里因 hide_driver/oppo 后门被注册,
@@ -712,8 +608,6 @@ static void __exit driver_unload(void)
 	pagehook_module_exit();
 	clonebp_module_exit();
 	printk("[+] wind: -clonebp\n");
-	wrpbp_module_exit();
-	printk("[+] wind: -wrpbp\n");
 
 	printk("[+] wind driver_unload");
 	gyro_remove();

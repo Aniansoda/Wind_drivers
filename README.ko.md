@@ -19,12 +19,6 @@ cat /sys/module/wind/parameters/diag
 rmmod wind
 ```
 
-## 커널 레벨 터치 주입
-
-`touch_bind(name)` / `touch_inject(action, x, y)` 는 `input_dev_list` 에서
-터치스크린 `input_dev` 를 찾아 `ABS_MT_*` 이벤트를 직접 주입합니다.
-`/dev/input` 을 열 필요가 없습니다.
-
 ## 모듈 자기 은닉
 
 `module_hide()` 는 모듈을 전역 리스트와 `/sys/module` 에서 제거하여

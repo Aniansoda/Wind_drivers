@@ -80,9 +80,9 @@ static void wind_nl_input(struct sk_buff *skb)
 
 	/* op 白名单: 只接受本驱动定义的操作码区间, 其它一律丢弃不回包,
 	 * 避免任何意外输入被 dispatch 当成合法 cmd 深解引用。 */
-	/* 上界原来是 0x3F, 但 OP_WRPBP_SET_FREGS 是 0x56 —— 落在区间外,
-	 * 请求被静默丢掉, 用户态只能等到 recv 超时, 看起来像 err=-1。
-	 * 按 comm.h 实际用到的最大 opcode 放宽。 */
+	/* 上界原来是 0x3F, 后来有 opcode 超过它, 落在区间外时请求被静默
+	 * 丢掉, 用户态只能等到 recv 超时, 看起来像 err=-1。
+	 * 按 comm.h 实际用到的最大 opcode 放宽到 +0xFF。 */
 	if (req->op <= WIND_OP_BASE || req->op > WIND_OP_BASE + 0xFF)
 		return;
 

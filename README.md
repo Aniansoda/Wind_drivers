@@ -93,7 +93,6 @@ rmmod wind
 | `transport` | int | 1 | `1`=netlink，`0`=off（仅符号解析，不建通道） |
 | `paras` | string | off | `off` / `zygote` / `netd` / `uring` / `all` |
 | `diag` | 只读 | — | 读 `/sys/module/wind/parameters/diag`，含 clonebp/pagehook/sharemem/hide/paras 状态 |
-| `touch` | bool | 1 | 内核级触摸注入总闸，`0` 时 `OP_TOUCH_BIND` 返回 `-EOPNOTSUPP` |
 | `modhide` | int | 2 | `0`=不隐藏 `1`=只摘 module 链表 `2`=摘链表+摘 sysfs |
 
 ```bash
@@ -116,12 +115,10 @@ insmod wind.ko transport=0           # 只解析符号，用于排查
 | 隐藏 | `OP_HIDE_FILE(0x09)` `OP_HIDE_PROCESS(0x0A)` `OP_UNHIDE_ALL(0x0B)` |
 | KGSL | `OP_KGSL_HIDE(0x0E)` `OP_KGSL_HOOK(0x0F)` |
 | 陀螺仪 | `OP_GYRO_INSTALL(0x10)` `OP_GYRO_REMOVE(0x11)` `OP_GYRO_SET(0x12)` `OP_GYRO_ENABLE(0x13)` `OP_GYRO_STOP(0x2C)` `OP_GYRO_RESUME(0x2D)` |
-| WRP 断点 | `OP_WRPBP_SET(0x26)` `OP_WRPBP_REMOVE(0x27)` `OP_WRPBP_GET_CONFIG(0x28)` `OP_WRPBP_GET_RECORDS(0x29)` `OP_WRPBP_SET_VEC(0x2A)` `OP_WRPBP_CLEAR_RECORDS(0x2B)` `OP_WRPBP_SET_FREGS(0x56)` |
 | 克隆页断点 | `OP_CLONEBP_SET(0x40)` `OP_CLONEBP_REMOVE(0x41)` `OP_CLONEBP_GET_CONFIG(0x42)` `OP_CLONEBP_GET_RECORDS(0x43)` `OP_CLONEBP_SET_RECORD(0x44)` `OP_CLONEBP_CLEAR_RECORDS(0x45)` `OP_CLONEBP_REFRESH(0x46)` `OP_CLONEBP_TIMING(0x47)` |
 | ACE 伪装 | `OP_ACE_SET(0x50)` `OP_ACE_QUERY(0x51)` |
 | 页 hook | `OP_PAGE_HOOK(0x57)` `OP_HOOK_VIEW(0x58)` `OP_PAGEHOOK_STAT(0x59)` |
 | 共享页 | `OP_MEM_ALLOC(0x5A)` `OP_MEM_FREE(0x5B)` |
-| 触摸注入 | `OP_TOUCH_BIND(0x5C)` `OP_TOUCH_INJECT(0x5D)` `OP_TOUCH_UNBIND(0x5E)` |
 | 模块自隐藏 | `OP_MODULE_HIDE(0x60)` `OP_MODULE_SHOW(0x61)` `OP_MODULE_STATE(0x62)` |
 
 白名单外的 op 一律丢弃不回包，避免意外输入被 dispatch 深解引用。
@@ -150,16 +147,6 @@ insmod wind.ko transport=0           # 只解析符号，用于排查
 
 ### 跨进程共享物理页
 - `OP_MEM_ALLOC`：目标进程与调用者映射同一批物理页，零拷贝传递数据。
-
-### 内核级触摸注入
-- `OP_TOUCH_BIND`：按设备名前缀在 `input_dev_list` 上找到多点触摸屏并绑定，
-  同时校验设备带 MT 槽且支持 `ABS_MT_SLOT`，单点设备直接拒绝。
-- `OP_TOUCH_INJECT`：直接对 `input_dev` 注入 `ABS_MT_*` 事件。`action != 0`
-  按下、`0` 抬起；已按下状态下再次按下复用同一 slot，即连续拖动。
-- 坐标按设备 `absinfo` 的 min/max 夹住；抬起固定用按下时记住的 slot
-  （用空闲 slot 抬起会留下卡死的幽灵触点）。
-- 走内核 input 子系统正常分发路径，不需要打开 `/dev/input/eventN`，
-  用户态看不到额外的设备 FD 持有者。
 
 ### 模块自隐藏
 - `OP_MODULE_HIDE`：`list_del(&THIS_MODULE->list)` + `kobject_del(&mkobj.kobj)`。
@@ -209,10 +196,6 @@ c_wind d(target_pid);                     // 默认 netlink unit 29
 int v = d.read<int>(base + 0x10);
 d.write<int>(base + 0x10, 123);
 
-// 内核级触摸注入（不需要 root 打开 /dev/input）
-d.touch_bind("synaptics");       // 设备名前缀，先 dmesg 里有 binding 日志
-d.touch_tap(540, 1200, 40);      // 按下 40ms 后抬起
-d.touch_unbind();
 
 // 模块自隐藏 / 恢复
 d.module_hide();                 // lsmod / /sys/module 都看不到了
@@ -260,9 +243,7 @@ Wind_drivers/
 │   ├── clonebp.c           克隆页断点
 │   ├── pagehook.c          页级执行补丁
 │   ├── sharemem.c          跨进程共享物理页
-│   ├── touch.c             内核级触摸注入 (input_dev 直注 MT 事件)
 │   ├── modhide.c           模块自隐藏 (摘 module 链表 + 摘 sysfs)
-│   ├── wrpbp.c             WRP 数据断点
 │   ├── nlcomm.c            netlink 通道
 │   ├── paras.c             寄生通讯
 │   ├── sym.c               符号运行时解析
@@ -286,8 +267,6 @@ Wind_drivers/
 | `version magic ... should be` | vermagic 与真机不一致 |
 | 寄生通道 `reqs=0` | `diag` 看 `paras: ... hooks=`，`hooks=0` 说明探针没挂上 |
 | 隐藏无效 | `diag` 看 `hide: ... entry=`，`entry=0` 说明三符号都不对 |
-| 触摸点了没反应 | `dmesg \| grep wind-touch`：`未解析到`=符号缺失，`不是多点触摸设备`=绑错设备 |
-| 屏幕留死触点 | 抬起用了别的 slot；本版已改为固定复用按下时的 slot |
 | `rmmod` 报 not found | 之前执行过 `OP_MODULE_HIDE`，先 `OP_MODULE_SHOW` 恢复 |
 | 读到的数据是旧值 | 切 `MODE_SAFE`，或检查目标是否为 GPU/ION 缓冲 |
 
@@ -300,8 +279,6 @@ Wind_drivers/
 - 隐藏依赖内核符号可见性，`CONFIG_KALLSYMS_ALL` 未开时 `getdents64` 系列查不到。
 - `uring` 寄生依赖 `CONFIG_IO_URING`，Android GKI 常关，挂不上自动回退 netlink。
 - 零 CRC 只跳过符号 CRC，不跳过 vermagic 尾巴、CFI、结构体布局校验，不跨内核系列生效。
-- 触摸注入依赖 `CONFIG_KALLSYMS_ALL`（要按名字找 `input_dev_list`），
-  且目标设备的触摸屏必须是 type B 多点协议（带 MT slot 与 `ABS_MT_SLOT`）。
 - 模块自隐藏后 `/sys/module/wind/parameters/diag` 也随之消失，诊断改用
   netlink 的 `OP_STATS` / `OP_MODULE_STATE`；`OP_MODULE_SHOW` 重建 sysfs 时
   `parameters/` 目录不一定回来。
