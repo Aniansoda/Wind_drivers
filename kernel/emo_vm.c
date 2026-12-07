@@ -100,7 +100,7 @@ void *emo_vm_sym(const char *name)
 int emo_vm_init(void)
 {
 	unsigned i;
-	u64 size = 0;
+	u64 size = 0, n;
 	void *(*mod_alloc)(unsigned long);
 	for (i = 0; i < emo_sec_cnt; i++)
 		size = max_t(u64, size, (u64)emo_secs[i].off + emo_secs[i].size);
@@ -112,15 +112,18 @@ int emo_vm_init(void)
 	if (!emo_img_mem)
 		return -ENOMEM;
 	memset(emo_img_mem, 0, size);
-	memcpy(emo_img_mem, emo_img, size);
+	n = min_t(u64, size, (u64)emo_img_len);
+	memcpy(emo_img_mem, emo_img, n);
 	for (i = 0; i < emo_sec_cnt && i < ARRAY_SIZE(emo_base); i++)
 		emo_base[i] = emo_img_mem ? (u64)emo_img_mem + emo_secs[i].off : 0;
+	emo_base[0] = 0;
 	for (i = 0; i < emo_ext_cnt && i < ARRAY_SIZE(emo_ext); i++)
 		emo_ext[i] = wind_kallsyms_lookup_name(emo_ext_syms[i]);
 	emo_relocate();
 	emo_batch_fn = (void *)emo_vm_sym("emulate_insn_batch");
-	pr_info("[emo_vm] image=%lluB secs=%u relocs=%u ext=%u batch=%px\n",
-		size, emo_sec_cnt, emo_rel_cnt, emo_ext_cnt, emo_batch_fn);
+	pr_info("[emo_vm] span=%lluB img=%uB secs=%u relocs=%u ext=%u batch=%px\n",
+		size, emo_img_len, emo_sec_cnt, emo_rel_cnt, emo_ext_cnt,
+		emo_batch_fn);
 	return emo_batch_fn ? 0 : -ENOENT;
 }
 void emo_vm_exit(void)

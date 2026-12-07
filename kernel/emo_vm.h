@@ -18,6 +18,7 @@ struct emo_rel {
 	u32 type;
 };
 extern const unsigned char emo_img[];
+extern const unsigned emo_img_len;
 extern const struct emo_sec emo_secs[];
 extern const unsigned emo_sec_cnt;
 struct emo_sym {
