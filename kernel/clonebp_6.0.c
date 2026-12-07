@@ -126,8 +126,8 @@ static inline void cb6_stat_inc(int idx)
 static atomic_t g_cb_err_stage = ATOMIC_INIT(CB6_E_NONE);
 static atomic_t g_cb_err_code;
 static atomic64_t g_cb_err_va;
-/* 这个 ko 的 pr_*/printk 全被 windlog.h 编译成空, 所以失败现场只能从这里
- * 掏: /sys/module/wind/parameters/diag 的 clonebp-lasterr 一行。 */
+/* 这个 ko 里 pr_info / pr_err / printk 全被 windlog.h 编译成空, 失败现场
+ * 只能从这里掏: /sys/module/wind/parameters/diag 的 clonebp-lasterr 一行。 */
 static void cb6_note_err(int stage, u64 va, int code)
 {
 	atomic_set(&g_cb_err_stage, stage);
