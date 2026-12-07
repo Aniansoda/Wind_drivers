@@ -142,7 +142,11 @@ static pte_t *cb6_ptep(struct mm_struct *mm, unsigned long va)
 #endif
 	if (pmd_none(*pmd) || pmd_bad(*pmd))
 		return NULL;
+#if (LINUX_VERSION_CODE >= KERNEL_VERSION(6, 5, 0))
+	return (pte_t *)pmd_page_vaddr(*pmd) + pte_index(va);
+#else
 	return pte_offset_map(pmd, va);
+#endif
 }
 static inline u64 cb6_pte_read(pte_t *ptep)
 {
