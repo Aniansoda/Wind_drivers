@@ -171,9 +171,9 @@ bool wind_pa_is_ram(phys_addr_t pa)
 		return false;
 	return true;
 }
-/* 最近一次跨进程读写的现场。这个 ko 里 pr_*/printk 全被 windlog.h 编译成
- * 空, 设备重启之后就什么都没了; 这几个原子变量挂在 diag 上, 重启前后
- * cat 一下就知道最后一条写的是哪个 va/pa、走到哪一步失败。 */
+/* 最近一次跨进程读写的现场。这个 ko 里 pr_info / pr_err / printk 全被
+ * windlog.h 编译成空, 设备重启之后就什么都没了; 这几个原子变量挂在 diag
+ * 上, 重启前后 cat 一下就知道最后一条读写的是哪个 va/pa、在哪一步失败。 */
 static atomic_t g_x_last_kind;
 static atomic_t g_x_last_err;
 static atomic_t g_x_last_len;
