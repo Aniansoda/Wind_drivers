@@ -63,6 +63,8 @@ static int wind_diag_get(char *buf, const struct kernel_param *kp)
 		return n;
 	if ((size_t)n + 64u < PAGE_SIZE)
 		n += clonebp_last_error(buf + n, PAGE_SIZE - (size_t)n);
+	if ((size_t)n + 64u < PAGE_SIZE)
+		n += wind_xfer_last(buf + n, PAGE_SIZE - (size_t)n);
 	return n;
 }
 static const struct kernel_param_ops wind_diag_ops = {

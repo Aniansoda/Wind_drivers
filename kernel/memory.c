@@ -148,8 +148,59 @@ bool wind_is_user_va(struct mm_struct *mm, unsigned long va)
 bool wind_pa_is_ram(phys_addr_t pa)
 {
 	unsigned long pfn = __phys_to_pfn(pa & PAGE_MASK);
+	struct page *page;
 
-	return pfn_valid(pfn);
+	if (!pfn_valid(pfn))
+		return false;
+	page = pfn_to_page(pfn);
+	if (!page)
+		return false;
+	/* pfn_valid 是 mem_section 粒度, 段的空洞/保留区/MMIO 也会返回 1;
+	 * 再按 struct page 的标志确认一遍:
+	 *  - Reserved: 空洞、固件保留区、MMIO 区
+	 *  - Table   : 页表页 —— 往里写就是直接改页表, 必崩
+	 *  - 引用计数 0: 已经释放的页, 说明 PTE 是旧的/错的
+	 * 这三个都不拦的话, 一次走错的翻译就能把设备写崩。 */
+	if (PageReserved(page) || PageTable(page))
+		return false;
+	if (!page_count(page))
+		return false;
+	/* 用户 PTE 翻出来的页一定是被映射着的(mapcount>=1); 不是就说明
+	 * 这个 PA 是从陈旧/错误的页表项解出来的, 写下去就是在改别人的内存。 */
+	if (page_mapcount(page) < 1)
+		return false;
+	return true;
+}
+/* 最近一次跨进程读写的现场。这个 ko 里 pr_*/printk 全被 windlog.h 编译成
+ * 空, 设备重启之后就什么都没了; 这几个原子变量挂在 diag 上, 重启前后
+ * cat 一下就知道最后一条写的是哪个 va/pa、走到哪一步失败。 */
+static atomic_t g_x_last_kind;
+static atomic_t g_x_last_err;
+static atomic_t g_x_last_len;
+static atomic64_t g_x_last_va;
+static atomic64_t g_x_last_pa;
+static void wind_xfer_note(int kind, uintptr_t va, phys_addr_t pa, size_t len, int err)
+{
+	atomic_set(&g_x_last_kind, kind);
+	atomic_set(&g_x_last_err, err);
+	atomic_set(&g_x_last_len, (int)len);
+	atomic64_set(&g_x_last_va, (s64)va);
+	atomic64_set(&g_x_last_pa, (s64)pa);
+}
+int wind_xfer_last(char *buf, size_t len)
+{
+	int n;
+
+	if (!buf || len < 32)
+		return 0;
+	if (!atomic_read(&g_x_last_kind))
+		return snprintf(buf, len, "xfer-last: none\n");
+	n = snprintf(buf, len, "xfer-last: %s va=%#llx pa=%#llx len=%d err=%d\n",
+		     atomic_read(&g_x_last_kind) == 2 ? "write" : "read",
+		     (unsigned long long)atomic64_read(&g_x_last_va),
+		     (unsigned long long)atomic64_read(&g_x_last_pa),
+		     atomic_read(&g_x_last_len), atomic_read(&g_x_last_err));
+	return n < (int)len ? n : (int)len - 1;
 }
 static int trace_read;
 module_param(trace_read, int, 0644);
@@ -313,9 +364,15 @@ phys_addr_t translate_linear_address(struct mm_struct *mm, uintptr_t va)
 		u64 v = wind_pte_read_cached(mm, (unsigned long)va, &cerr);
 
 		if (!cerr) {
+			pte_t tv;
+
 			if (!(v & 1))
 				return 0;
-			pa = (phys_addr_t)(v & KH_PTE_PA_MASK) +
+			/* 用 pte_pfn() 而不是裸掩码: 52bit PA 的高位在 PTE
+			 * 的 bit9:8, 直接 & PTE_ADDR_MASK 会丢高位 -> 翻译到
+			 * 完全不同的物理页 */
+			tv = __pte(v);
+			pa = (phys_addr_t)(pte_pfn(tv) << PAGE_SHIFT) +
 			     (va & (PAGE_SIZE - 1));
 			if (!wind_pa_is_ram(pa & PAGE_MASK))
 				return 0;
@@ -1255,6 +1312,10 @@ static bool __read_mm(struct mm_struct *mm, uintptr_t addr, void __user *buffer,
 	 * 所以再大的 size 也只跑到目标映射边界为止。只挡地址回绕。 */
 	if (addr + size < addr)
 		return false;
+	/* 持目标 mmap_lock: 不持的话目标 munmap/退出时页表页会被释放并
+	 * 复用, 我们就会把别人的数据当 PTE 解出一个随机物理页再读写 ——
+	 * 这就是"跨进程一跑就崩"的来源。 */
+	kh_mmap_read_lock(mm);
 	while (size > 0)
 	{
 		phys_addr_t pa;
@@ -1262,6 +1323,7 @@ static bool __read_mm(struct mm_struct *mm, uintptr_t addr, void __user *buffer,
 		pa = translate_linear_address(mm, addr);
 		if (!pa)
 		{
+			wind_xfer_note(1, addr, 0, size, -ENOENT);
 			if (wind_tracing())
 				pr_info("wind: rd va=%lx 翻译失败\n", (unsigned long)addr);
 			break;
@@ -1270,12 +1332,16 @@ static bool __read_mm(struct mm_struct *mm, uintptr_t addr, void __user *buffer,
 		if (wind_tracing())
 			pr_info("wind: rd va=%lx -> pa=%llx chunk=%zu\n",
 				(unsigned long)addr, (unsigned long long)pa, chunk);
-		if (!read_physical_address(pa, buffer, chunk, mode))
+		wind_xfer_note(1, addr, pa, chunk, 0);
+		if (!read_physical_address(pa, buffer, chunk, mode)) {
+			wind_xfer_note(1, addr, pa, chunk, -EIO);
 			break;
+		}
 		addr += chunk;
 		buffer += chunk;
 		size -= chunk;
 	}
+	kh_mmap_read_unlock(mm);
 	return size == 0;
 }
 static bool __write_mm(struct mm_struct *mm, uintptr_t addr, const void __user *buffer, size_t size, int mode)
@@ -1284,20 +1350,27 @@ static bool __write_mm(struct mm_struct *mm, uintptr_t addr, const void __user *
 		return false;
 	if (addr + size < addr)
 		return false;
+	kh_mmap_read_lock(mm);
 	while (size > 0)
 	{
 		phys_addr_t pa;
 		size_t chunk;
 		pa = translate_linear_address(mm, addr);
-		if (!pa)
+		if (!pa) {
+			wind_xfer_note(2, addr, 0, size, -ENOENT);
 			break;
+		}
 		chunk = min(size, (size_t)(PAGE_SIZE - (addr & (PAGE_SIZE - 1))));
-		if (!write_physical_address(pa, buffer, chunk, mode))
+		wind_xfer_note(2, addr, pa, chunk, 0);
+		if (!write_physical_address(pa, buffer, chunk, mode)) {
+			wind_xfer_note(2, addr, pa, chunk, -EIO);
 			break;
+		}
 		addr += chunk;
 		buffer += chunk;
 		size -= chunk;
 	}
+	kh_mmap_read_unlock(mm);
 	return size == 0;
 }
 /* 自读: 分块走 kvmalloc, 长度不设上限 */
