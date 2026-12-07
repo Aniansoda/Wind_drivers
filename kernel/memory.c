@@ -174,10 +174,14 @@ bool wind_pa_is_ram(phys_addr_t pa)
 bool wind_pa_may_write(phys_addr_t pa)
 {
 	unsigned long pfn = __phys_to_pfn(pa & PAGE_MASK);
+	struct page *page;
 
 	if (!wind_pa_is_ram(pa))
 		return false;
-	return page_mapcount(pfn_to_page(pfn)) > 0;
+	page = pfn_to_page(pfn);
+	/* 6.12 起 page_mapcount() 被撤了(改 folio API), 这里直接读 _mapcount:
+	 * 普通页 -1 表示没被任何页表映射, >=0 表示至少映射了一次。 */
+	return atomic_read(&page->_mapcount) >= 0;
 }
 /* 最近一次跨进程读写的现场。这个 ko 里 pr_info / pr_err / printk 全被
  * windlog.h 编译成空, 设备重启之后就什么都没了; 这几个原子变量挂在 diag
