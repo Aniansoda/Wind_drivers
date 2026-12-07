@@ -27,28 +27,8 @@
 #include "sharemem.h"
 #include "modhide.h"
 #include <linux/rcupdate.h>
-
-/* 卸载中标志: 所有 kprobe / perf 回调看到它立刻返回。
- * 定义必须放在 include 之后: 前面用到 bool 会缺类型。 */
 bool g_wind_unloading;
-
-
-static struct driver_session *g_sess; /* 全局单例会话 */
-
-/* 通讯通道: 只保留 netlink 私有协议。transport=0 仅做符号解析(诊断档)。 */
-/* 最近一次卸载时 PTE 还原的诊断信息, 通过
- * /sys/module/wind/parameters/diag 读出来 (0444, 不需要 dmesg 权限)。 */
-/* 这三个缓冲区由 comm.h 以 weak 方式定义 (未初始化时显示 "uninit")。
- * 这里不能再定义一次: entry.c 已经 include 了 comm.h, 同一编译单元里
- * 出现两个定义就是 redefinition。需要初始化就在 driver_entry 里改。 */
-
-/*
- * 诊断文本生成。sysfs 的 diag 和 netlink 的 OP_DIAG 共用这一份。
- *
- * 为什么必须走 netlink: 模块自隐藏 (modhide) 会把 /sys/module/wind 整个摘掉,
- * 此时 /sys/module/wind/parameters/diag 根本不存在。隐藏是本驱动的默认行为
- * (hide_driver 默认开), 所以诊断不能只依赖 sysfs。
- */
+static struct driver_session *g_sess;
 int wind_diag_format(char *buf, size_t len)
 {
 	extern u64 g_wind_hide_hits;
@@ -62,12 +42,7 @@ int wind_diag_format(char *buf, size_t len)
 	extern int wind_hide_mode_get(void);
 	extern int wind_modhide_state(void);
 	u64 pr = 0, pb = 0;
-
 	paras_stats(&pr, &pb);
-
-	/* 注意: 格式字符串的占位符数量必须和下面参数一一对应。
-	 * 之前 hide 段少了 entry= 字段, 导致后面 paras 的 host/reqs/bad
-	 * 全部错位, diag 打出 host=(null) 和一堆垃圾数。 */
 	return snprintf(buf, len,
 			"clonebp: %s\npagehook: %s\nsharemem: %s\n"
 			"hide: mode=%d probes=%d entry=%llu calls=%llu hits=%llu\n"
@@ -79,52 +54,40 @@ int wind_diag_format(char *buf, size_t len)
 			paras_host_name(), paras_host_id(), paras_hooks(), pr, pb,
 			wind_modhide_state());
 }
-
 static int wind_diag_get(char *buf, const struct kernel_param *kp)
 {
 	(void)kp;
 	return wind_diag_format(buf, PAGE_SIZE);
 }
-
 static const struct kernel_param_ops wind_diag_ops = {
 	.get = wind_diag_get,
 };
 module_param_cb(diag, &wind_diag_ops, NULL, 0444);
 MODULE_PARM_DESC(diag, "最近一次 remove 的 PTE 还原诊断");
-
 static int transport = 1;
 module_param(transport, int, 0644);
 MODULE_PARM_DESC(transport, "1=netlink(默认) 0=off(仅符号解析, 不建通道)");
-
-
 static char paras_host[16] = "off";
 module_param_string(paras, paras_host, sizeof(paras_host), 0644);
 MODULE_PARM_DESC(paras, "off|zygote|netd|both");
-
-
 static long handle_batch(struct driver_session *sess, unsigned long arg, bool is_write)
 {
 	BATCH_REQUEST head;
 	PBATCH_REQUEST req = NULL;
 	size_t total;
 	long ret = -EINVAL;
-
 	if (copy_from_user(&head, (void __user *)arg, sizeof(head)) != 0)
 		return -EFAULT;
-
 	if (head.count == 0 || head.count > 1024)
 		return -EINVAL;
-
 	total = sizeof(BATCH_REQUEST) + head.count * sizeof(BATCH_ITEM);
 	req = kmalloc(total, GFP_KERNEL);
 	if (!req)
 		return -ENOMEM;
-
 	if (copy_from_user(req, (void __user *)arg, total) != 0) {
 		ret = -EFAULT;
 		goto out;
 	}
-
 	ret = is_write
 		? write_process_memory_batch(sess, req)
 		: read_process_memory_batch(sess, req);
@@ -132,20 +95,13 @@ out:
 	kfree(req);
 	return ret;
 }
-
-/* netlink 通道唯一入口: 直接转 dispatch_ioctl */
 long wind_dispatch_ioctl(unsigned int cmd, unsigned long arg);
-
 static long dispatch_ioctl(unsigned int cmd, unsigned long arg)
 {
 	COPY_MEMORY cm;
 	MODULE_BASE mb;
 	MODE_REQUEST mode_req;
 	char name[0x100] = {0};
-
-	/* 需要"已绑定目标会话"的操作。旧代码在未绑定时直接拿 g_sess->task 去取 mm,
-	 * 只要用户态先发一条 READ/MODULE_BASE 就是 NULL deref → 内核 panic。
-	 * 这里统一挡在 -ENOTCONN, 不再往下面走。 */
 	switch (cmd)
 	{
 	case OP_READ_MEM: case OP_WRITE_MEM:
@@ -158,18 +114,13 @@ static long dispatch_ioctl(unsigned int cmd, unsigned long arg)
 	default:
 		break;
 	}
-
 	switch (cmd)
 	{
 	case OP_BIND:
 	{
 		pid_t pid = (pid_t)arg;
-		/* 0/1 与负数都不是合法用户进程: 0 会撞到内核线程, 1 是 init。
-		 * 绑定失败就返回 -ESRCH, 绝不把一个没有 mm 的 task 缓存进会话。 */
 		if (pid <= 1)
 			return -EINVAL;
-		/* 打点: BIND 是用户态连接后第一条 op, 一旦它在驱动里炸,
-		 * pstore 里能看到这条就知道死在 session_bind 之前还是之后。 */
 		pr_info("wind: BIND pid=%d\n", pid);
 		if (!g_sess) {
 			g_sess = session_create();
@@ -182,8 +133,6 @@ static long dispatch_ioctl(unsigned int cmd, unsigned long arg)
 			return -ESRCH;
 		}
 		pr_info("wind: BIND pid=%d ok\n", pid);
-		/* 绑上之后按刷入器配置做反检测/隐藏。
-		 * pid 是用户态传进来的, 驱动不自己找游戏。 */
 		windcfg_bind_pid(pid);
 		return 0;
 	}
@@ -237,7 +186,6 @@ static long dispatch_ioctl(unsigned int cmd, unsigned long arg)
 	case OP_STATS:
 	{
 		struct wind_map_stats st;
-
 		wind_map_cache_get_stats(&st);
 		if (copy_to_user((void __user *)arg, &st, sizeof(st)) != 0)
 			return -EFAULT;
@@ -271,7 +219,6 @@ static long dispatch_ioctl(unsigned int cmd, unsigned long arg)
 	case OP_KGSL_HOOK:
 		return kgsl_hook_install();
 	case OP_GYRO_INSTALL:
-		/* 刷入器装了 gyro=0: 陀螺仪控制整体关闭, 用户态再调也不放行 */
 		if (!windcfg_gyro_on())
 			return -EOPNOTSUPP;
 		return gyro_install((pid_t)arg);
@@ -293,8 +240,6 @@ static long dispatch_ioctl(unsigned int cmd, unsigned long arg)
 		return gyro_stop();
 	case OP_GYRO_RESUME:
 		return gyro_resume();
-
-	/* ---- 克隆页断点 (同 VA 双物理页, 不占 BRP/WRP) ---- */
 	case OP_CLONEBP_SET:
 		return clonebp_set_pid((uint32_t)0, (const void __user *)arg);
 	case OP_CLONEBP_REMOVE:
@@ -302,7 +247,6 @@ static long dispatch_ioctl(unsigned int cmd, unsigned long arg)
 	case OP_CLONEBP_GET_CONFIG:
 	{
 		CLONEBP_CONFIG cfg;
-
 		if (clonebp_get_config(&cfg) != 0)
 			return -EINVAL;
 		if (copy_to_user((void __user *)arg, &cfg, sizeof(cfg)) != 0)
@@ -314,7 +258,6 @@ static long dispatch_ioctl(unsigned int cmd, unsigned long arg)
 		CLONEBP_RECORDS_REQUEST req;
 		CLONEBP_RECORD *recs;
 		uint32_t cnt = 0;
-
 		if (copy_from_user(&req, (void __user *)arg, sizeof(req)))
 			return -EFAULT;
 		if (!req.records || req.capacity == 0 || req.capacity > CLONEBP_RECORD_MAX)
@@ -345,10 +288,23 @@ static long dispatch_ioctl(unsigned int cmd, unsigned long arg)
 	case OP_CLONEBP_SET_RECORD:
 	{
 		CLONEBP_SET_RECORD_REQUEST req;
-
 		if (copy_from_user(&req, (void __user *)arg, sizeof(req)))
 			return -EFAULT;
 		return clonebp_set_record(req.pid, req.point_index, &req.point);
+	}
+	case OP_CLONEBP_DEL:
+	{
+		CLONEBP_SLOT_REQUEST req;
+		if (copy_from_user(&req, (void __user *)arg, sizeof(req)))
+			return -EFAULT;
+		return clonebp_del_slot(req.pid, req.slot);
+	}
+	case OP_CLONEBP_REARM:
+	{
+		CLONEBP_SLOT_REQUEST req;
+		if (copy_from_user(&req, (void __user *)arg, sizeof(req)))
+			return -EFAULT;
+		return clonebp_rearm_slot(req.pid, req.slot);
 	}
 	case OP_ACE_SET:
 		return ace_ctrl_set((const void __user *)arg);
@@ -360,7 +316,6 @@ static long dispatch_ioctl(unsigned int cmd, unsigned long arg)
 		struct mm_struct *mm;
 		u8 *kbuf;
 		int ret;
-
 		if (copy_from_user(&req, (void __user *)arg, sizeof(req)))
 			return -EFAULT;
 		if (!g_sess || !g_sess->bound || !g_sess->task || !g_sess->task->mm)
@@ -388,7 +343,6 @@ static long dispatch_ioctl(unsigned int cmd, unsigned long arg)
 	case OP_HOOK_VIEW:
 	{
 		HOOK_VIEW_REQUEST req;
-
 		if (copy_from_user(&req, (void __user *)arg, sizeof(req)))
 			return -EFAULT;
 		if (!g_sess || !g_sess->bound || !g_sess->task || !g_sess->task->mm)
@@ -398,7 +352,6 @@ static long dispatch_ioctl(unsigned int cmd, unsigned long arg)
 	case OP_PAGEHOOK_STAT:
 	{
 		PAGEHOOK_STAT st;
-
 		pagehook_get_stat(&st);
 		if (copy_to_user((void __user *)arg, &st, sizeof(st)))
 			return -EFAULT;
@@ -409,7 +362,6 @@ static long dispatch_ioctl(unsigned int cmd, unsigned long arg)
 		SHAREMEM_REQUEST req;
 		u64 tva = 0, cva = 0, sz = 0;
 		int ret;
-
 		if (copy_from_user(&req, (void __user *)arg, sizeof(req)))
 			return -EFAULT;
 		if (!g_sess || !g_sess->bound || !g_sess->task || !g_sess->task->mm)
@@ -428,7 +380,6 @@ static long dispatch_ioctl(unsigned int cmd, unsigned long arg)
 	case OP_MEM_FREE:
 	{
 		SHAREMEM_REQUEST req;
-
 		if (copy_from_user(&req, (void __user *)arg, sizeof(req)))
 			return -EFAULT;
 		if (!g_sess || !g_sess->bound)
@@ -436,12 +387,10 @@ static long dispatch_ioctl(unsigned int cmd, unsigned long arg)
 		return sharemem_free(g_sess->task ? g_sess->task->mm : NULL,
 				     req.target_address);
 	}
-	/* ---- 诊断: 不依赖 sysfs, 隐藏后仍可读 ---- */
 	case OP_DIAG:
 	{
 		char *kbuf;
 		int n;
-
 		if (!arg)
 			return -EINVAL;
 		kbuf = kmalloc(WIND_DIAG_MAX, GFP_KERNEL);
@@ -452,7 +401,6 @@ static long dispatch_ioctl(unsigned int cmd, unsigned long arg)
 			kfree(kbuf);
 			return n;
 		}
-		/* 连同结尾 NUL 一起拷, 用户态直接当字符串用 */
 		if (copy_to_user((void __user *)arg, kbuf,
 				 (size_t)n + 1 > WIND_DIAG_MAX
 					 ? WIND_DIAG_MAX : (size_t)n + 1)) {
@@ -465,7 +413,6 @@ static long dispatch_ioctl(unsigned int cmd, unsigned long arg)
 	case OP_PARAS_STATE:
 	{
 		PARAS_STATE st;
-
 		memset(&st, 0, sizeof(st));
 		st.host = paras_host_id();
 		st.hooks = paras_hooks();
@@ -476,19 +423,15 @@ static long dispatch_ioctl(unsigned int cmd, unsigned long arg)
 			return -EFAULT;
 		return 0;
 	}
-
-	/* ---- 模块自隐藏 ---- */
 	case OP_MODULE_HIDE:
 		return wind_modhide_init();
 	case OP_MODULE_SHOW:
 		return wind_modhide_restore();
 	case OP_MODULE_STATE:
 		return wind_modhide_state();
-
 	case OP_CLONEBP_TIMING:
 	{
 		CLONEBP_TIMING_CONFIG in, out;
-
 		if (copy_from_user(&in, (void __user *)arg, sizeof(in)))
 			return -EFAULT;
 		if (clonebp_set_timing(&in) != 0)
@@ -499,34 +442,23 @@ static long dispatch_ioctl(unsigned int cmd, unsigned long arg)
 			return -EFAULT;
 		return 0;
 	}
-
 	default:
 		return -ENOTTY;
 	}
 }
-
-/* netlink 通道唯一入口 */
 long wind_dispatch_ioctl(unsigned int cmd, unsigned long arg)
 {
 	return dispatch_ioctl(cmd, arg);
 }
-
 static int __init driver_entry(void)
 {
 	int ret;
-
 	strscpy(g_wind_diag_cb, "-", sizeof(g_wind_diag_cb));
 	strscpy(g_wind_diag_ph, "-", sizeof(g_wind_diag_ph));
 	strscpy(g_wind_diag_sm, "-", sizeof(g_wind_diag_sm));
 	printk("[+] wind driver_entry");
 	printk(KERN_INFO "wind: build by 川上富江Tomie | rev=p0fix-paras | transport=%d\n",
 	       transport);
-	/* 编译期结构体偏移打点。
-	 * 厂商内核的 config 会改 struct task_struct / struct inode 的布局,
-	 * 而本模块里 task->mm、current->mm->task_size、inode->i_fop 都是按
-	 * 编译期偏移直接取字段的。这两个数一比就知道偏移对不对:
-	 *   task_struct.mm 在设备 BTF 里的值  vs  这里打出来的值
-	 * 不一致就必须改成走导出函数(get_task_mm / get_pid_task), 不能再碰字段。 */
 	printk(KERN_INFO "wind: layout task_struct={size=%zu mm=%zu usage=%zu pid=%zu comm=%zu} inode={size=%zu i_fop=%zu} mm_struct={size=%zu task_size=%zu}\n",
 	       sizeof(struct task_struct),
 	       offsetof(struct task_struct, mm),
@@ -542,51 +474,31 @@ static int __init driver_entry(void)
 	ret = wind_sym_init();
 	if (ret)
 		return ret;
-
-	/* 刷入器配置: 反 ACE 各项默认全开, 目标进程由内核自己扫 task 绑定。
-	 * 放在 sym_init 之后 —— 它要用 kallsyms 和 ace/kgsl 的入口。 */
 	windcfg_init();
-
-	/* clonebp 的 g_cb_points 必须无条件初始化: transport 默认 3 时
-	 * 不走 transport==0 分支, 若只在分支里 init, g_cb_points 保持 NULL,
-	 * clonebp_set -> cb_alloc_point 解引用 NULL -> OOPS/看门狗重启。 */
 	sharemem_module_init();
 	pagehook_module_init();
 	if (clonebp_module_init() != 0)
 		pr_err("[wind] clonebp init failed\n");
-
 	if (transport == 0) {
 		printk(KERN_INFO "wind: transport=0, 只做符号解析, 不建通道\n");
 		if (ace_init() != 0)
 			pr_warn("[wind] ace init failed\n");
 		return 0;
 	}
-
-	/* 寄生通道在 netlink 之后挂: dispatch 是同一个入口, 两条通道可共存 */
 	if (paras_host[0] && strcmp(paras_host, "off"))
 		paras_init(paras_host);
-
 	ret = wind_nl_install();
 	if (ret) {
 		printk(KERN_ERR "wind: netlink 通道失败 %d\n", ret);
 		wind_sym_exit();
 		return ret;
 	}
-
-	/*
-	 * 自隐藏放最后: 必须等 netlink 通道建好, 否则隐藏后就没有任何
-	 * 用户态入口可以调 OP_MODULE_SHOW 恢复, rmmod 会永久失败。
-	 * 由 windcfg 的 hide_driver 开关控制 (hide_driver=0 时不隐藏)。
-	 */
 	if (windcfg_hide_driver_on())
 		wind_modhide_init();
 	return 0;
 }
-
 static void __exit driver_unload(void)
 {
-	/* 已经从 module 链表摘除的话, 正常 rmmod 根本走不到这里; 但要能卸载
-	 * 必须先 OP_MODULE_SHOW 恢复。这里再兜一次, 保证模块参数恢复。 */
 	wind_modhide_restore();
 	WRITE_ONCE(g_wind_unloading, true);
 	synchronize_rcu();
@@ -595,11 +507,6 @@ static void __exit driver_unload(void)
 	printk("[+] wind: -cfg\n");
 	wind_modhide_exit();
 	printk("[+] wind: -modhide\n");
-	/* hide.c 的 kp_filldir 在 windcfg_init 里因 hide_driver/oppo 后门被注册,
-	 * windcfg_exit 只清 g_bound_tgid 不摘它。这里必须 unregister, 否则模块
-	 * text 释放后 filldir64 的 kprobe 还指向已释放的 handler, 下一次任何进程
-	 * 列目录(getdents64)即 OOPS 重启。hide_driver/hide_pid 默认全开,
-	 * 每次 insmod 必注册, 所以 rmmod 是必现的。 */
 	unhide_all();
 	printk("[+] wind: -hide\n");
 	ace_exit();
@@ -608,7 +515,6 @@ static void __exit driver_unload(void)
 	pagehook_module_exit();
 	clonebp_module_exit();
 	printk("[+] wind: -clonebp\n");
-
 	printk("[+] wind driver_unload");
 	gyro_remove();
 	printk("[+] wind: -gyro\n");
@@ -629,10 +535,8 @@ static void __exit driver_unload(void)
 	wind_sym_exit();
 	printk("[+] wind: unload done\n");
 }
-
 module_init(driver_entry);
 module_exit(driver_unload);
-
 MODULE_DESCRIPTION("Wind Linux driver - kernel driver for all devices.");
 MODULE_LICENSE("GPL");
 MODULE_AUTHOR("川上富江Tomie");

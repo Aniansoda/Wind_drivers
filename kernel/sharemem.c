@@ -1,14 +1,10 @@
-// SPDX-License-Identifier: GPL-2.0
-
 #include <linux/module.h>
-
-/* 由 entry.c 定义: 卸载中标志 */
 extern bool g_wind_unloading;
 #include <linux/kernel.h>
 #include <linux/slab.h>
 #include <linux/mm.h>
 #include <linux/version.h>
-#include <linux/mman.h>   /* PROT_* / MAP_* / vm_mmap */
+#include <linux/mman.h>
 #include <linux/sched.h>
 #include <linux/sched/mm.h>
 #include <linux/sched/task.h>
@@ -20,7 +16,6 @@ extern bool g_wind_unloading;
 #include <linux/uaccess.h>
 #include <linux/pid.h>
 #include <linux/highmem.h>
-
 #include "compat.h"
 #include "sym.h"
 #include "sharemem.h"
@@ -30,10 +25,7 @@ extern bool g_wind_unloading;
 #else
 #include <asm/pgtable.h>
 #endif
-
 extern char g_wind_diag_sm[192];
-
-/* 取某个 mm 里 va 的 PTE 物理页帧号, 失败返回 0 */
 static unsigned long sm_va_pfn(struct mm_struct *mm, unsigned long va)
 {
 	pgd_t *pgd;
@@ -41,7 +33,6 @@ static unsigned long sm_va_pfn(struct mm_struct *mm, unsigned long va)
 	pud_t *pud;
 	pmd_t *pmd;
 	pte_t *ptep;
-
 	if (!mm)
 		return 0;
 	pgd = pgd_offset(mm, va);
@@ -65,9 +56,7 @@ static unsigned long sm_va_pfn(struct mm_struct *mm, unsigned long va)
 		return 0;
 	return pte_pfn(*ptep);
 }
-
 #define SM_MAX_REGIONS   SHAREMEM_MAX_REGIONS
-
 struct sm_region {
 	struct mm_struct *target_mm;
 	u64    target_va;
@@ -77,14 +66,8 @@ struct sm_region {
 	unsigned int nr_pages;
 	int    inited;
 };
-
 static DEFINE_MUTEX(g_sm_lock);
 static struct sm_region g_sm_regions[SM_MAX_REGIONS];
-
-/* ---- 用 kthread 借目标 mm 建 VMA ----
- * 进程上下文的 current->mm 不能直接换成目标 mm (会破坏 mm_users 计数,
- * 且 wind_vm_mmap 内部还要拿 mmap_write_lock)。放独立 kthread 里 use_mm 最稳。
- */
 struct sm_mmap_work {
 	struct mm_struct *mm;
 	unsigned long len;
@@ -93,13 +76,10 @@ struct sm_mmap_work {
 	int ret;
 	struct completion done;
 };
-
 static int sm_mmap_thread(void *arg)
 {
 	struct sm_mmap_work *w = arg;
-
 	wind_kthread_use_mm(w->mm);
-	
 	w->addr = wind_vm_mmap(NULL, 0, w->len, w->prot,
 			  MAP_SHARED | MAP_ANONYMOUS, 0);
 	wind_kthread_unuse_mm(w->mm);
@@ -109,63 +89,40 @@ static int sm_mmap_thread(void *arg)
 	complete(&w->done);
 	return 0;
 }
-
-/* 在 mm 里建一段 len 字节匿名 VMA, 返回 VA */
 static unsigned long sm_mmap_in(struct mm_struct *mm, unsigned long len,
 				unsigned long prot)
 {
 	struct sm_mmap_work w;
 	struct task_struct *t;
 	long wait;
-
 	if (!mm || !len)
 		return 0;
-
 	memset(&w, 0, sizeof(w));
 	w.mm = mm;
 	w.len = len;
 	w.prot = prot;
 	init_completion(&w.done);
-
 	t = kthread_run(sm_mmap_thread, &w, "wind-smmap");
 	if (IS_ERR(t))
 		return 0;
-
 	wait = wait_for_completion_killable(&w.done);
 	if (wait < 0) {
-		/* 被信号打断: 线程还会跑完, 但不能等太久 */
 		wait_for_completion(&w.done);
 	}
 	return w.ret ? 0 : w.addr;
 }
-
-/* 把 mm 里 [va, va+len) 的匿名页替换成我们持有的物理页 */
 static int sm_remap_in(struct mm_struct *mm, unsigned long va,
 		       struct page **pages, unsigned int nr)
 {
 	struct vm_area_struct *vma;
 	unsigned int i;
 	int ret = 0;
-
-	/* Android GKI 的导出符号表(KMI 白名单)里没有 down_write_killable,
-	 * 用 mmap_write_lock_killable 会在 insmod 时报
-	 *   Unknown symbol down_write_killable (err -2)
-	 * 这里临界区很短(就几页 PTE 重写), 直接用可阻塞的 down_write 即可,
-	 * 不必 killable。 */
 	mmap_write_lock(mm);
-
 	vma = wind_find_vma(mm, va);
 	if (!vma || vma->vm_start > va || vma->vm_end < va + nr * PAGE_SIZE) {
 		mmap_write_unlock(mm);
 		return -EFAULT;
 	}
-
-	/* 直接 remap 覆盖匿名页 PTE。zap_page_range_single 不导出给模块,
-	 * 这里不做显式 zap: wind_remap_pfn_range 会重写该范围 PTE, 被覆盖的
-	 * 匿名页随 vma 回收释放。 */
-	/* 6.1 起 vm_flags 是 const(vm_flags_t), 不能直接 |=. 6.3 才引入
-	 * vm_flags_set(), 所以 6.1/6.2 只能绕过 const 限定。
-	 * 字段本身是普通 unsigned long, 语义不变。 */
 #if (LINUX_VERSION_CODE >= KERNEL_VERSION(6, 3, 0))
 	vm_flags_set(vma, VM_PFNMAP | VM_DONTEXPAND | VM_DONTDUMP);
 #elif (LINUX_VERSION_CODE >= KERNEL_VERSION(6, 1, 0))
@@ -174,15 +131,11 @@ static int sm_remap_in(struct mm_struct *mm, unsigned long va,
 	vma->vm_flags |= VM_PFNMAP | VM_DONTEXPAND | VM_DONTDUMP;
 #endif
 	vma->vm_pgoff = 0;
-
 	{
-		/* 强制可写: 只读 PTE 上写会走 COW, 同样会脱钩 */
 		pgprot_t prot = vma->vm_page_prot;
-
 		if (vma->vm_flags & VM_WRITE)
 			prot = __pgprot(pgprot_val(prot) &
 					~(pteval_t)PTE_RDONLY);
-
 		for (i = 0; i < nr; ++i) {
 			ret = wind_remap_pfn_range(vma, va + i * PAGE_SIZE,
 					      page_to_pfn(pages[i]), PAGE_SIZE,
@@ -191,12 +144,9 @@ static int sm_remap_in(struct mm_struct *mm, unsigned long va,
 				break;
 		}
 	}
-
 	mmap_write_unlock(mm);
 	return ret;
 }
-
-/* ---- 对外接口 ---- */
 int sharemem_alloc(struct mm_struct *target_mm, struct mm_struct *caller_mm,
 		   u64 size, u32 prot, u64 *target_va_out, u64 *caller_va_out,
 		   u64 *size_out)
@@ -206,21 +156,17 @@ int sharemem_alloc(struct mm_struct *target_mm, struct mm_struct *caller_mm,
 	unsigned long len, tva, cva;
 	unsigned int nr, i;
 	int ret = 0;
-
 	if (!target_mm || !caller_mm || !size)
 		return -EINVAL;
 	if (size > SHAREMEM_MAX_SIZE)
 		return -EINVAL;
-
 	len = PAGE_ALIGN(size);
 	if (!len)
 		return -EINVAL;
 	nr = len >> PAGE_SHIFT;
-
 	pages = kvcalloc(nr, sizeof(*pages), GFP_KERNEL);
 	if (!pages)
 		return -ENOMEM;
-
 	for (i = 0; i < nr; ++i) {
 		pages[i] = alloc_page(GFP_KERNEL | __GFP_ZERO);
 		if (!pages[i]) {
@@ -228,8 +174,6 @@ int sharemem_alloc(struct mm_struct *target_mm, struct mm_struct *caller_mm,
 			goto free_pages;
 		}
 	}
-
-	/* 目标进程侧 */
 	tva = sm_mmap_in(target_mm, len, prot ? prot : (PROT_READ | PROT_WRITE));
 	if (!tva) {
 		ret = -ENOMEM;
@@ -238,8 +182,6 @@ int sharemem_alloc(struct mm_struct *target_mm, struct mm_struct *caller_mm,
 	ret = sm_remap_in(target_mm, tva, pages, nr);
 	if (ret)
 		goto free_pages;
-
-	/* 调用者进程侧 */
 	cva = sm_mmap_in(caller_mm, len, prot ? prot : (PROT_READ | PROT_WRITE));
 	if (!cva) {
 		ret = -ENOMEM;
@@ -248,7 +190,6 @@ int sharemem_alloc(struct mm_struct *target_mm, struct mm_struct *caller_mm,
 	ret = sm_remap_in(caller_mm, cva, pages, nr);
 	if (ret)
 		goto free_pages;
-
 	mutex_lock(&g_sm_lock);
 	for (i = 0; i < SM_MAX_REGIONS; ++i) {
 		if (!g_sm_regions[i].inited) {
@@ -269,18 +210,15 @@ int sharemem_alloc(struct mm_struct *target_mm, struct mm_struct *caller_mm,
 	r->nr_pages = nr;
 	r->inited = 1;
 	mutex_unlock(&g_sm_lock);
-
 	if (target_va_out)
 		*target_va_out = tva;
 	if (caller_va_out)
 		*caller_va_out = cva;
 	if (size_out)
 		*size_out = len;
-
 	{
 		unsigned long tp = sm_va_pfn(target_mm, tva);
 		unsigned long cp = sm_va_pfn(caller_mm, cva);
-
 		snprintf(g_wind_diag_sm, sizeof(g_wind_diag_sm),
 			 "alloc size=%lu tva=%llx cva=%llx t_pfn=%lx c_pfn=%lx want=%lx",
 			 len, (unsigned long long)tva,
@@ -290,7 +228,6 @@ int sharemem_alloc(struct mm_struct *target_mm, struct mm_struct *caller_mm,
 	pr_info("[sharemem] alloc target=%llx caller=%llx size=%lu\n",
 		(unsigned long long)tva, (unsigned long long)cva, len);
 	return 0;
-
 free_pages:
 	for (i = 0; i < nr; ++i) {
 		if (pages[i])
@@ -299,7 +236,6 @@ free_pages:
 	kvfree(pages);
 	return ret;
 }
-
 int sharemem_free(struct mm_struct *target_mm, u64 target_va)
 {
 	struct sm_region *r = NULL;
@@ -307,7 +243,6 @@ int sharemem_free(struct mm_struct *target_mm, u64 target_va)
 	unsigned int nr = 0, i;
 	struct page **pages = NULL;
 	int found = 0;
-
 	mutex_lock(&g_sm_lock);
 	for (i = 0; i < SM_MAX_REGIONS; ++i) {
 		if (g_sm_regions[i].inited &&
@@ -322,41 +257,30 @@ int sharemem_free(struct mm_struct *target_mm, u64 target_va)
 		mutex_unlock(&g_sm_lock);
 		return -ENOENT;
 	}
-	/* 复制出来再释放, 避免持锁做 munmap */
 	tva = r->target_va;
 	pages = r->pages;
 	nr = r->nr_pages;
 	memset(r, 0, sizeof(*r));
 	mutex_unlock(&g_sm_lock);
-
-	/* VMA 不在这里撤: vm_munmap/do_munmap 都不导出给模块。
-	 * 目标进程自行 munmap 或退出时回收。我们只释放自己持有的页引用,
-	 * 但必须保证释放后没人再访问 —— 所以页在 region 存续期内始终有效,
-	 * free 只做记账清除。 */
 	for (i = 0; i < nr; ++i) {
 		if (pages && pages[i])
 			__free_page(pages[i]);
 	}
 	if (pages)
 		kvfree(pages);
-
 	pr_info("[sharemem] free va=%llx pages=%u\n",
 		(unsigned long long)tva, nr);
 	return 0;
 }
-
 void sharemem_release_mm(struct mm_struct *mm)
 {
 	int i;
-
 	if (!mm)
 		return;
-
 	mutex_lock(&g_sm_lock);
 	for (i = 0; i < SM_MAX_REGIONS; ++i) {
 		struct sm_region *r = &g_sm_regions[i];
 		unsigned int k;
-
 		if (!r->inited)
 			continue;
 		if (r->target_mm != mm && r->caller_va == 0)
@@ -371,16 +295,13 @@ void sharemem_release_mm(struct mm_struct *mm)
 	}
 	mutex_unlock(&g_sm_lock);
 }
-
 void sharemem_module_exit(void)
 {
 	int i;
-
 	mutex_lock(&g_sm_lock);
 	for (i = 0; i < SM_MAX_REGIONS; ++i) {
 		struct sm_region *r = &g_sm_regions[i];
 		unsigned int k;
-
 		if (!r->inited)
 			continue;
 		for (k = 0; k < r->nr_pages; ++k) {
@@ -393,7 +314,6 @@ void sharemem_module_exit(void)
 	}
 	mutex_unlock(&g_sm_lock);
 }
-
 int sharemem_module_init(void)
 {
 	memset(g_sm_regions, 0, sizeof(g_sm_regions));

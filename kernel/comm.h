@@ -1,12 +1,8 @@
 #ifndef _COMM_H_
 #define _COMM_H_
-
 #include <linux/types.h>
-
 extern bool g_wind_unloading;
-
 #define WIND_OP_BASE 0x574E0000
-
 enum OPERATIONS
 {
 	OP_BIND         = WIND_OP_BASE + 0x01,
@@ -26,13 +22,9 @@ enum OPERATIONS
 	OP_GYRO_REMOVE  = WIND_OP_BASE + 0x11,
 	OP_GYRO_SET     = WIND_OP_BASE + 0x12,
 	OP_GYRO_ENABLE  = WIND_OP_BASE + 0x13,
-
-
 	OP_GYRO_STOP         = WIND_OP_BASE + 0x2C,
 	OP_GYRO_RESUME       = WIND_OP_BASE + 0x2D,
-
 	OP_STATS              = WIND_OP_BASE + 0x33,
-
 	OP_CLONEBP_SET          = WIND_OP_BASE + 0x40,
 	OP_CLONEBP_REMOVE       = WIND_OP_BASE + 0x41,
 	OP_CLONEBP_GET_CONFIG   = WIND_OP_BASE + 0x42,
@@ -41,33 +33,26 @@ enum OPERATIONS
 	OP_CLONEBP_CLEAR_RECORDS= WIND_OP_BASE + 0x45,
 	OP_CLONEBP_REFRESH      = WIND_OP_BASE + 0x46,
 	OP_CLONEBP_TIMING       = WIND_OP_BASE + 0x47,
+	OP_CLONEBP_DEL          = WIND_OP_BASE + 0x48,
+	OP_CLONEBP_REARM        = WIND_OP_BASE + 0x49,
 	OP_ACE_SET              = WIND_OP_BASE + 0x50,
 	OP_ACE_QUERY            = WIND_OP_BASE + 0x51,
-
 	OP_PAGE_HOOK            = WIND_OP_BASE + 0x57,
 	OP_HOOK_VIEW            = WIND_OP_BASE + 0x58,
 	OP_PAGEHOOK_STAT        = WIND_OP_BASE + 0x59,
-
 	OP_MEM_ALLOC            = WIND_OP_BASE + 0x5A,
 	OP_MEM_FREE             = WIND_OP_BASE + 0x5B,
-
-	/* 模块自隐藏: 摘 module 链表 + 摘 sysfs */
 	OP_MODULE_HIDE          = WIND_OP_BASE + 0x60,
 	OP_MODULE_SHOW          = WIND_OP_BASE + 0x61,
 	OP_MODULE_STATE         = WIND_OP_BASE + 0x62,
-
-	/* 诊断 (不依赖 sysfs; 模块自隐藏后 sysfs 已不可用) */
 	OP_DIAG                 = WIND_OP_BASE + 0x63,
 	OP_PARAS_STATE          = WIND_OP_BASE + 0x64,
-
 };
-
 enum READ_MODE
 {
 	MODE_FAST = 0,
 	MODE_SAFE = 1,
 };
-
 typedef struct _COPY_MEMORY
 {
 	pid_t pid;
@@ -75,43 +60,35 @@ typedef struct _COPY_MEMORY
 	void *buffer;
 	size_t size;
 } COPY_MEMORY, *PCOPY_MEMORY;
-
 typedef struct _MODULE_BASE
 {
 	pid_t pid;
 	char *name;
 	uintptr_t base;
 } MODULE_BASE, *PMODULE_BASE;
-
 typedef struct _BATCH_ITEM
 {
 	uintptr_t addr;
 	size_t size;
 	void *buffer;
 } BATCH_ITEM, *PBATCH_ITEM;
-
 typedef struct _BATCH_REQUEST
 {
 	uint32_t count;
 	uint32_t reserved;
 	BATCH_ITEM items[];
 } BATCH_REQUEST, *PBATCH_REQUEST;
-
 typedef struct _MODE_REQUEST
 {
 	uint32_t mode;
 } MODE_REQUEST, *PMODE_REQUEST;
-
 typedef struct _GYRO_REQUEST
 {
 	u32 rx, ry, rz;
 } GYRO_REQUEST, *PGYRO_REQUEST;
-
 #define MMAP_PID_SHIFT   32
 #define MMAP_OFF_MASK    0xFFFFFFFFULL
-
 #define WIND_NL_MAGIC 0x574E4C31u
-
 typedef struct _WIND_NL_MSG
 {
 	uint32_t magic;
@@ -119,10 +96,8 @@ typedef struct _WIND_NL_MSG
 	uint64_t arg;
 	int64_t  result;
 } WIND_NL_MSG, *PWIND_NL_MSG;
-
-#define CLONEBP_MAX_POINTS   32
+#define CLONEBP_MAX_POINTS   16
 #define CLONEBP_RECORD_MAX   256
-
 typedef struct _CLONEBP_TIMING_CONFIG
 {
 	uint32_t mode;
@@ -134,24 +109,19 @@ typedef struct _CLONEBP_TIMING_CONFIG
 	uint64_t evt_cnt;
 	uint32_t reserved[2];
 } CLONEBP_TIMING_CONFIG, *PCLONEBP_TIMING_CONFIG;
-
 #define CLONEBP_MAX_PAGES    64
 #define CLONEBP_PATCH_MAX    16
 #define CLONEBP_REG_MAX      8
 #define CLONEBP_FREG_MAX     8
 #define CLONEBP_BRK_IMM_BASE 0x1000
-
 #define FREG_WIDTH_S  0
 #define FREG_WIDTH_D  1
 #define FREG_WIDTH_Q  2
-
 #define CLONEBP_MODE_LOG     0
 #define CLONEBP_MODE_REWRITE 1
-
 #define CLONEBP_F_ONESHOT    0x1
 #define CLONEBP_F_KEEP_ORIG  0x2
 #define CLONEBP_F_NO_FLUSH   0x4
-
 enum CLONEBP_STAT_IDX
 {
 	CLONEBP_ST_IFAULT_IN = 0,
@@ -162,7 +132,6 @@ enum CLONEBP_STAT_IDX
 	CLONEBP_ST_CLONE_FAIL= 5,
 	CLONEBP_ST_MAX       = 6,
 };
-
 typedef struct _CLONEBP_POINT_CONFIG
 {
 	uint64_t addr;
@@ -174,43 +143,42 @@ typedef struct _CLONEBP_POINT_CONFIG
 	uint32_t imm;
 	uint32_t patch_len;
 	uint8_t  patch[CLONEBP_PATCH_MAX];
-
 	uint32_t freg_base;
 	uint32_t freg_mask;
 	uint32_t freg_val[CLONEBP_FREG_MAX];
-
 	uint32_t freg_width;
 	uint64_t freg_val64[CLONEBP_FREG_MAX];
 	uint64_t freg_val64_hi[CLONEBP_FREG_MAX];
 	uint32_t fpcr_mask;
 	uint32_t fpcr_val;
-
 	uint64_t tpidrro_val;
 	uint64_t tpidrro_mask;
 } CLONEBP_POINT_CONFIG, *PCLONEBP_POINT_CONFIG;
-
 typedef struct _CLONEBP_SET_REQUEST
 {
 	uint32_t pid;
 	uint32_t point_count;
 	CLONEBP_POINT_CONFIG points[];
 } CLONEBP_SET_REQUEST, *PCLONEBP_SET_REQUEST;
-
 typedef struct _CLONEBP_RECORD
 {
 	uint64_t trigger_pc;
 	uint64_t hit_addr;
 	uint32_t hits;
 	uint32_t reserved;
+	uint64_t regs[33];
 } CLONEBP_RECORD, *PCLONEBP_RECORD;
-
+typedef struct _CLONEBP_SLOT_REQUEST
+{
+	uint32_t pid;
+	uint32_t slot;
+} CLONEBP_SLOT_REQUEST, *PCLONEBP_SLOT_REQUEST;
 typedef struct _CLONEBP_SET_RECORD_REQUEST
 {
 	uint32_t pid;
 	uint32_t point_index;
 	CLONEBP_POINT_CONFIG point;
 } CLONEBP_SET_RECORD_REQUEST, *PCLONEBP_SET_RECORD_REQUEST;
-
 typedef struct _CLONEBP_CONFIG
 {
 	uint32_t active_count;
@@ -223,7 +191,6 @@ typedef struct _CLONEBP_CONFIG
 	uint64_t clone_fail;
 	uint32_t reserved[2];
 } CLONEBP_CONFIG, *PCLONEBP_CONFIG;
-
 typedef struct _CLONEBP_RECORDS_REQUEST
 {
 	uint32_t point_index;
@@ -233,9 +200,6 @@ typedef struct _CLONEBP_RECORDS_REQUEST
 	CLONEBP_RECORD *records;
 	uint32_t *count_out;
 } CLONEBP_RECORDS_REQUEST, *PCLONEBP_RECORDS_REQUEST;
-
-
-
 #define ACE_F_MAPS     (1u << 0)
 #define ACE_F_MODS     (1u << 1)
 #define ACE_F_KSYM     (1u << 2)
@@ -247,7 +211,6 @@ typedef struct _CLONEBP_RECORDS_REQUEST
 #define ACE_F_FD       (1u << 8)
 #define ACE_F_SMAPS    (1u << 9)
 #define ACE_F_MASK     0x3FFu
-
 typedef struct _ACE_STAT
 {
 	uint32_t tgid;
@@ -263,7 +226,6 @@ typedef struct _ACE_STAT
 	uint64_t fd_drop;
 	uint64_t prop_hit;
 } ACE_STAT, *PACE_STAT;
-
 typedef struct _ACE_SET_REQUEST
 {
 	uint32_t tgid;
@@ -271,17 +233,13 @@ typedef struct _ACE_SET_REQUEST
 	uint32_t verbose;
 	uint32_t inte;
 } ACE_SET_REQUEST, *PACE_SET_REQUEST;
-
 #define ACE_QUERY_STAT       1
 #define ACE_QUERY_FEATURES   2
 #define ACE_QUERY_PKGNAME    3
-
 #define ACE_PKGNAME_MAX      256
-
 #define PAGE_HOOK_REMOVE     0U
 #define PAGE_HOOK_INSTALL    1U
 #define PAGE_HOOK_PATCH_MAX  256U
-
 typedef struct _PAGE_HOOK_REQUEST
 {
 	int32_t  pid;
@@ -291,16 +249,13 @@ typedef struct _PAGE_HOOK_REQUEST
 	uint32_t patch_size;
 	uint32_t flags;
 } PAGE_HOOK_REQUEST, *PPAGE_HOOK_REQUEST;
-
 #define PAGE_HOOK_VIEW_DATA  0U
-
 typedef struct _HOOK_VIEW_REQUEST
 {
 	int32_t  pid;
 	uint32_t view;
 	uint64_t address;
 } HOOK_VIEW_REQUEST, *PHOOK_VIEW_REQUEST;
-
 typedef struct _ACE_QUERY_REQUEST
 {
 	uint32_t cmd;
@@ -311,9 +266,7 @@ typedef struct _ACE_QUERY_REQUEST
 	uint32_t features;
 	char     pkgname[ACE_PKGNAME_MAX];
 } ACE_QUERY_REQUEST, *PACE_QUERY_REQUEST;
-
 #define PAGEHOOK_STAT_MAX_PAGES 16
-
 typedef struct _PAGEHOOK_PAGE_INFO
 {
 	uint64_t va;
@@ -322,7 +275,6 @@ typedef struct _PAGEHOOK_PAGE_INFO
 	uint64_t ifault;
 	uint64_t dfault;
 } PAGEHOOK_PAGE_INFO;
-
 typedef struct _PAGEHOOK_STAT
 {
 	uint32_t page_cnt;
@@ -333,7 +285,6 @@ typedef struct _PAGEHOOK_STAT
 	uint64_t view_orig;
 	PAGEHOOK_PAGE_INFO pages[PAGEHOOK_STAT_MAX_PAGES];
 } PAGEHOOK_STAT, *PPAGEHOOK_STAT;
-
 typedef struct _SHAREMEM_REQUEST
 {
 	int32_t  pid;
@@ -343,23 +294,16 @@ typedef struct _SHAREMEM_REQUEST
 	uint64_t caller_address;
 	uint64_t allocated_size;
 } SHAREMEM_REQUEST, *PSHAREMEM_REQUEST;
-
 __attribute__((weak)) char g_wind_diag_cb[192] = "clonebp: uninit";
 __attribute__((weak)) char g_wind_diag_ph[192] = "pagehook: uninit";
 __attribute__((weak)) char g_wind_diag_sm[192] = "sharemem: uninit";
-
-
-
-/* ---- 诊断 (OP_DIAG / OP_PARAS_STATE) ---- */
 #define WIND_DIAG_MAX 1024
-
 typedef struct _PARAS_STATE
 {
-	int32_t  host;        /* 0=off 1=zygote 2=netd 3=both 4=uring 5=all */
-	int32_t  hooks;       /* 实际挂上的 kretprobe 数量, 0 表示寄生不可用 */
+	int32_t  host;
+	int32_t  hooks;
 	uint64_t reqs;
 	uint64_t bad;
 	char     host_name[24];
 } PARAS_STATE, *PPARAS_STATE;
-
 #endif
