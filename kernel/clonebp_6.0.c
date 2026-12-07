@@ -560,7 +560,6 @@ int clonebp_set_pid(uint32_t pid_arg, const void __user *ureq)
 	struct pid *p;
 	struct task_struct *task;
 	struct mm_struct *mm;
-	struct mm_struct *old_mm = NULL;
 	int i, ret = 0;
 	if (!ureq)
 		return -EINVAL;
@@ -597,19 +596,12 @@ int clonebp_set_pid(uint32_t pid_arg, const void __user *ureq)
 		goto out_free;
 	}
 	if (g_tlbp_mm && g_tlbp_mm != mm) {
-		/* 换目标进程: 旧 mm 必须真正放手, 否则 cb6_ptep 会拿旧地址
-		 * 空间去查新进程的页面, 一律返回 -EFAULT (第二次 SET 必失败) */
 		cb6_drop_all_pages();
 		if (g_tlbp_hooked) {
 			wind_el0t_unregister("clonebp");
 			g_tlbp_hooked = 0;
 		}
 		cb6_clear_monitors();
-		/* 旧 mm 的槽表一并作废, 否则反复换目标会把 16 个槽占满 */
-		for (i = 0; i < CB6_SLOTS; i++)
-			cb6_slot_reset(&g_slots[i]);
-		old_mm = g_tlbp_mm;
-		g_tlbp_mm = NULL;
 	}
 	if (!g_tlbp_mm)
 		g_tlbp_mm = mm;
@@ -629,8 +621,6 @@ int clonebp_set_pid(uint32_t pid_arg, const void __user *ureq)
 out_free:
 	mutex_unlock(&g_tlbp_mutex);
 	kfree(points);
-	if (old_mm)
-		mmput(old_mm);
 	return ret;
 }
 int clonebp_del_slot(uint32_t pid, uint32_t index)
@@ -690,8 +680,6 @@ int clonebp_rearm_slot(uint32_t pid, uint32_t index)
 }
 int clonebp_remove_all(struct mm_struct *mm)
 {
-	struct mm_struct *old = NULL;
-	int i;
 	mutex_lock(&g_tlbp_mutex);
 	cb6_drop_all_pages();
 	if (g_tlbp_hooked) {
@@ -699,17 +687,7 @@ int clonebp_remove_all(struct mm_struct *mm)
 		g_tlbp_hooked = 0;
 	}
 	cb6_clear_monitors();
-	/* 显式 REMOVE / 卸载模块: 连同 mm 引用一起放掉, 否则下次 SET
-	 * 会继续用这块已经失效的地址空间 */
-	if (!mm || mm == g_tlbp_mm) {
-		for (i = 0; i < CB6_SLOTS; i++)
-			cb6_slot_reset(&g_slots[i]);
-		old = g_tlbp_mm;
-		g_tlbp_mm = NULL;
-	}
 	mutex_unlock(&g_tlbp_mutex);
-	if (old)
-		mmput(old);
 	return 0;
 }
 int clonebp_clear_records(struct mm_struct *mm, int32_t point_index)
