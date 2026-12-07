@@ -430,7 +430,7 @@ noinline int cb_el0_sync_core(struct pt_regs *uregs)
 	struct cb6_slot *slot;
 	struct cb6_page *pg;
 	unsigned long flags;
-	u64 esr, pc, page;
+	u64 esr, pc, page, orig;
 	unsigned int iter;
 	struct emo_ctx ctx;
 	if (!uregs || !mm)
@@ -483,8 +483,15 @@ noinline int cb_el0_sync_core(struct pt_regs *uregs)
 		}
 	}
 	cb6_fp_restore(slot);
+	/* cb6_write_pte() 里要 ioremap 页表页, 可能睡: 先在锁里取快照,
+	 * 到锁外写回。旧代码是持着 g_tlbp_lock 直接写 PTE 的(自算 pte 指针,
+	 * 不睡), 换成内存那边统一的实现以后还这么写就是
+	 * "spinlock 里 sleep" -> BUG: scheduling while atomic -> 重启。 */
 	spin_lock_irqsave(&g_tlbp_lock, flags);
-	cb6_write_pte(mm, pg->va, pg->orig_pte);
+	orig = pg->orig_pte;
+	spin_unlock_irqrestore(&g_tlbp_lock, flags);
+	cb6_write_pte(mm, pg->va, orig);
+	spin_lock_irqsave(&g_tlbp_lock, flags);
 	pg->active = 0;
 	g_tlbp_stopping = 0;
 	spin_unlock_irqrestore(&g_tlbp_lock, flags);
