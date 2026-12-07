@@ -114,7 +114,7 @@ static int gyro_resolve_symbol(const char *path, unsigned long *out_offset)
 	char *shstrtab = NULL, *dynstr = NULL;
 	Elf64_Sym *dynsym = NULL;
 	unsigned long dynsym_off = 0, dynsym_size = 0;
-	unsigned long dynstr_off = 0, dynstr_size = 0;
+	unsigned long dynstr_off = 0, dynstr_size = 0, shstr_len = 0;
 	loff_t pos;
 	int ret = -ENOENT;
 	int i;
@@ -133,6 +133,14 @@ static int gyro_resolve_symbol(const char *path, unsigned long *out_offset)
 		ret = -ENOEXEC;
 		goto out;
 	}
+	/* 头字段全部校验过再用, 否则一个残缺/伪造的 .so 就能让下面的
+	 * shdrs[e_shstrndx]、shstrtab + sh_name 越界读 -> Oops */
+	if (!ehdr.e_shnum || ehdr.e_shstrndx >= ehdr.e_shnum ||
+	    ehdr.e_shentsize != sizeof(Elf64_Shdr) ||
+	    ehdr.e_shnum > 4096) {
+		ret = -ENOEXEC;
+		goto out;
+	}
 	shdrs = kmalloc_array(ehdr.e_shnum, ehdr.e_shentsize, GFP_KERNEL);
 	if (!shdrs)
 	{
@@ -148,6 +156,11 @@ static int gyro_resolve_symbol(const char *path, unsigned long *out_offset)
 	}
 	{
 		Elf64_Shdr *sh = &shdrs[ehdr.e_shstrndx];
+		if (!sh->sh_size || sh->sh_size > (16u << 20)) {
+			ret = -ENOEXEC;
+			goto out;
+		}
+		shstr_len = sh->sh_size;
 		shstrtab = kmalloc(sh->sh_size, GFP_KERNEL);
 		if (!shstrtab)
 		{
@@ -163,7 +176,10 @@ static int gyro_resolve_symbol(const char *path, unsigned long *out_offset)
 	}
 	for (i = 0; i < ehdr.e_shnum; i++)
 	{
-		const char *name = shstrtab + shdrs[i].sh_name;
+		const char *name;
+		if (shdrs[i].sh_name >= shstr_len)
+			continue;
+		name = shstrtab + shdrs[i].sh_name;
 		if (shdrs[i].sh_type == SHT_DYNSYM)
 		{
 			dynsym_off = shdrs[i].sh_offset;
@@ -178,6 +194,10 @@ static int gyro_resolve_symbol(const char *path, unsigned long *out_offset)
 	if (!dynsym_off || !dynstr_off)
 	{
 		ret = -ENOENT;
+		goto out;
+	}
+	if (dynstr_size > (16u << 20) || dynsym_size > (16u << 20)) {
+		ret = -ENOEXEC;
 		goto out;
 	}
 	dynstr = kmalloc(dynstr_size, GFP_KERNEL);
@@ -201,7 +221,10 @@ static int gyro_resolve_symbol(const char *path, unsigned long *out_offset)
 	}
 	for (i = 0; i < (int)(dynsym_size / sizeof(Elf64_Sym)); i++)
 	{
-		const char *name = dynstr + dynsym[i].st_name;
+		const char *name;
+		if (dynsym[i].st_name >= dynstr_size)
+			continue;
+		name = dynstr + dynsym[i].st_name;
 		if (!strcmp(name, GYRO_SENDOBJECTS_SYM))
 		{
 			*out_offset = (unsigned long)dynsym[i].st_value;

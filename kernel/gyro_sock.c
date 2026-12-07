@@ -11,6 +11,7 @@ extern bool g_wind_unloading;
 #include <linux/socket.h>
 #include <linux/atomic.h>
 #include "gyro.h"
+#include "sym.h"
 #define ASENSOR_EVENT_SIZE   0x68u
 #define ASENSOR_TYPE_OFF     0x08u
 #define ASENSOR_DATA_OFF     0x18u
@@ -68,6 +69,11 @@ static u32 gyro_rescale(u32 incoming, u32 target)
 	return (mant & 0x7fffffu) | ((u32)e_tgt << 23) |
 	       (incoming & 0x80000000u);
 }
+/*
+ * kretprobe 的处理函数跑在异常上下文里, get_user()/put_user()/copy_from_user()
+ * 一旦碰上没驻留的页会缺页 -> 睡 -> "BUG: scheduling while atomic" -> 设备
+ * 重启。这里全部换成 nofault 版本: 失败就当这次没读到, 不睡。
+ */
 static int iov_get_u32(struct iovec *iov, unsigned int n,
 		       unsigned long flat_off, u32 *out)
 {
@@ -76,8 +82,11 @@ static int iov_get_u32(struct iovec *iov, unsigned int n,
 	for (i = 0; i < n; i++) {
 		if (flat_off < acc + iov[i].iov_len) {
 			unsigned long in = flat_off - acc;
-			return get_user(*out,
-				(u32 __user *)((char __user *)iov[i].iov_base + in));
+			if (wind_copy_from_user_nofault(out,
+					(const void __user *)
+					((char __user *)iov[i].iov_base + in), 4))
+				return -EFAULT;
+			return 0;
 		}
 		acc += iov[i].iov_len;
 	}
@@ -91,8 +100,11 @@ static int iov_put_u32(struct iovec *iov, unsigned int n,
 	for (i = 0; i < n; i++) {
 		if (flat_off < acc + iov[i].iov_len) {
 			unsigned long in = flat_off - acc;
-			return put_user(val,
-				(u32 __user *)((char __user *)iov[i].iov_base + in));
+			if (wind_copy_to_user_nofault(
+					(void __user *)
+					((char __user *)iov[i].iov_base + in), &val, 4))
+				return -EFAULT;
+			return 0;
 		}
 		acc += iov[i].iov_len;
 	}
@@ -133,11 +145,20 @@ static void gyro_rewrite_iov(struct iovec *iov, unsigned int n, unsigned long to
 		atomic64_inc(&g_gyro_rewrites);
 	}
 }
+/* 解引用之前先确认这个指针像个内核心栈地址: wrapper 入口的 x0 是 pt_regs
+ * 指针, 万一探针落到的不是 syscall 入口(或 x0 已被污染), 直接 user_mode()
+ * 会读野指针 -> Oops。 */
+static bool gyro_kptr_ok(const void *p)
+{
+	unsigned long v = (unsigned long)p;
+
+	return (v >> 48) == 0xffffUL && !(v & 7);
+}
 static struct pt_regs *gyro_user_regs(bool wrapper, struct pt_regs *regs)
 {
 	if (wrapper) {
 		struct pt_regs *ur = (struct pt_regs *)regs->regs[0];
-		if (!ur || !user_mode(ur))
+		if (!gyro_kptr_ok(ur) || !user_mode(ur))
 			return NULL;
 		return ur;
 	}
@@ -177,7 +198,8 @@ static int gyro_recv_entry_common(struct kretprobe_instance *ri,
 		return 0;
 	}
 	ctx->flat = false;
-	if (copy_from_user(&umh, (void __user *)ur->regs[1], sizeof(umh)))
+	if (wind_copy_from_user_nofault(&umh, (const void __user *)ur->regs[1],
+					sizeof(umh)))
 		return 1;
 	if (!umh.msg_iov || !umh.msg_iovlen || umh.msg_iovlen > GYRO_IOV_MAX)
 		return 1;
@@ -224,7 +246,8 @@ static int gyro_recv_ret(struct kretprobe_instance *ri, struct pt_regs *regs)
 	n = (unsigned int)ctx->iovlen;
 	if (!n || n > GYRO_IOV_MAX)
 		return 0;
-	if (copy_from_user(kiov, ctx->iov, n * sizeof(struct iovec)))
+	if (wind_copy_from_user_nofault(kiov, (const void __user *)ctx->iov,
+					(size_t)n * sizeof(struct iovec)))
 		return 0;
 	for (i = 0; i < n; i++)
 		total += kiov[i].iov_len;

@@ -34,9 +34,8 @@
 #include <asm/cacheflush.h>
 #include <asm/sysreg.h>
 #define WIND_SELF_MAX (1u * 1024 * 1024)
-/* 单次跨进程读写上限。原来 batch 项完全不设上限: 一个 size=0xffffffffffff
- * 的请求会让 __read_mm 一直算下去, 中间跨到非内存物理页时直接把设备送走。 */
-#define WIND_XFER_MAX (64u * 1024 * 1024)
+/* 自读/自写一次最多 kvmalloc 这么多, 总长度不设上限(按块循环) */
+#define WIND_SELF_CHUNK (256u * 1024u)
 static struct wind_phys_map wind_map_phys(phys_addr_t pa, size_t size)
 {
 	struct wind_phys_map m = { .area = NULL, .addr = NULL };
@@ -308,6 +307,23 @@ phys_addr_t translate_linear_address(struct mm_struct *mm, uintptr_t va)
 		return 0;
 	if (wind_tr_lookup(va_page, &pa))
 		return pa + (va & (PAGE_SIZE - 1));
+	/* 快路径: 页表页走 map_cache, 不再每层 vmap 一次 */
+	{
+		int cerr = -EINVAL;
+		u64 v = wind_pte_read_cached(mm, (unsigned long)va, &cerr);
+
+		if (!cerr) {
+			if (!(v & 1))
+				return 0;
+			pa = (phys_addr_t)(v & KH_PTE_PA_MASK) +
+			     (va & (PAGE_SIZE - 1));
+			if (!wind_pa_is_ram(pa & PAGE_MASK))
+				return 0;
+			wind_tr_store(va_page, pa & PAGE_MASK);
+			return pa;
+		}
+		/* cerr == -EAGAIN: 抢不到缓存锁, 走下面的慢路径 */
+	}
 	pte = wind_mm_pte_locate(mm, va, &m);
 	if (!pte)
 		return 0;
@@ -988,15 +1004,125 @@ static void *wind_slot_lookup_locked(phys_addr_t pa_page)
 	s->stamp = now;
 	return s->addr;
 }
+/* 只在原子上下文用: 命中已有缓存才返回, 绝不分配(分配会睡) */
+static void *wind_slot_peek_locked(phys_addr_t pa_page)
+{
+	unsigned long now = jiffies;
+	struct wind_map_slot *s = wind_slot_of(pa_page);
+
+	if (s->area && s->pa == pa_page && !time_after(now, s->stamp + WIND_MAP_TTL)) {
+		s->stamp = now;
+		atomic64_inc(&g_stat_hits);
+		return s->addr;
+	}
+	return NULL;
+}
+/*
+ * 页表页也走上面这个 map_cache: 以前 wind_mm_pte_locate_at() 每往下走一层
+ * 都要 wind_map_phys(页表页), 一次 4KB 读要两次 vmap + 建页表 + TLB,
+ * 大范围读基本全花在建映射上。页表页必然是 RAM(前面 pfn_valid 保证),
+ * 所以复用缓存里的 kva 是安全的; 命中时整个遍历只剩几次内存读。
+ * 这些函数都在 g_map_mutex 里取指针, 返回前已经释放, 调用方拿不到野指针。
+ */
+static pteval_t *wind_walk_pte_ptr_locked(struct mm_struct *mm, unsigned long va,
+					  bool atomic, int *err)
+{
+	pgd_t *pgd;
+	phys_addr_t pa;
+	pteval_t val, *entry;
+	void *kva;
+	int levels, lv;
+
+	if (err)
+		*err = -EINVAL;
+	if (!mm)
+		return NULL;
+	levels = wind_pgtable_levels();
+	pgd = wind_mm_pgd(mm);
+	if (!pgd)
+		return NULL;
+	va &= PAGE_MASK;
+	val = pgd_val(pgd[wind_lidx(va, levels - 1)]);
+	if (!val || (val & 0x3) != 0x3)
+		return NULL;
+	pa = (phys_addr_t)(val & PHYS_MASK & (s32)PAGE_MASK);
+	if (!pa || !IS_ALIGNED(pa, PAGE_SIZE))
+		return NULL;
+	for (lv = levels - 2; lv >= 0; lv--) {
+		if (!wind_pa_is_ram(pa))
+			return NULL;
+		kva = atomic ? wind_slot_peek_locked(pa) : wind_slot_lookup_locked(pa);
+		if (!kva)
+			return NULL;
+		entry = (pteval_t *)kva + wind_lidx(va, lv);
+		val = READ_ONCE(*entry);
+		if (lv == 0) {
+			if (err)
+				*err = 0;
+			return entry;
+		}
+		if (!val || (val & 0x3) != 0x3)
+			return NULL;
+		pa = (phys_addr_t)(val & PHYS_MASK & (s32)PAGE_MASK);
+		if (!pa || !IS_ALIGNED(pa, PAGE_SIZE))
+			return NULL;
+	}
+	return NULL;
+}
+u64 wind_pte_read_cached(struct mm_struct *mm, unsigned long va, int *err)
+{
+	pteval_t *p;
+	u64 v = 0;
+
+	if (err)
+		*err = -EINVAL;
+	if (!mm)
+		return 0;
+	if (!mutex_trylock(&g_map_mutex))
+		return 0;		/* 拿不到缓存锁: 让调用方走慢路径 */
+	p = wind_walk_pte_ptr_locked(mm, va, in_atomic() || irqs_disabled(), err);
+	if (p)
+		v = READ_ONCE(*p);
+	mutex_unlock(&g_map_mutex);
+	return v;
+}
+int wind_pte_write_cached(struct mm_struct *mm, unsigned long va, pteval_t mask,
+			  pteval_t val)
+{
+	pteval_t *p, old;
+	int err = -EINVAL;
+
+	if (!mm)
+		return -EINVAL;
+	if (!mutex_trylock(&g_map_mutex))
+		return -EAGAIN;
+	p = wind_walk_pte_ptr_locked(mm, va, in_atomic() || irqs_disabled(), &err);
+	if (!p) {
+		mutex_unlock(&g_map_mutex);
+		return -ENOENT;
+	}
+	old = READ_ONCE(*p);
+	WRITE_ONCE(*p, (old & ~mask) | (val & mask));
+	mutex_unlock(&g_map_mutex);
+	asm volatile("dsb ishst\n"
+		     "\ttlbi vaae1is, %0\n"
+		     "\ttlbi vale1is, %0\n"
+		     "\tdsb ish\n"
+		     "\tisb\n"
+		     : : "r" ((va & PAGE_MASK) >> PAGE_SHIFT) : "memory");
+	return 0;
+}
+/* 整页缓存读: 以前只肯走 <=32 字节的 tmp 拷贝, 每页都要 ioremap 一次,
+ * 大范围读的速度就死在建/拆映射上。现在直接把缓存里的 kva 拷给用户,
+ * 命中就是一次哈希 + 一次 copy_to_user。 */
 static bool wind_read_cached_page(phys_addr_t pa_page, size_t off,
 				  void __user *buffer, size_t size, bool safe)
 {
-	u8 tmp[32];
 	void *kva;
 	bool ok = false;
 	if (!map_cache || in_atomic() || irqs_disabled())
 		return false;
-	if (off + size > PAGE_SIZE || size > sizeof(tmp))
+	if (off + size > PAGE_SIZE)
 		return false;
 	if (!mutex_trylock(&g_map_mutex))
 		return false;
@@ -1004,13 +1130,31 @@ static bool wind_read_cached_page(phys_addr_t pa_page, size_t off,
 	if (kva) {
 		if (safe)
 			kh_dcache_clean_inval_poc((char *)kva + off, size);
-		memcpy(tmp, (char *)kva + off, size);
-		ok = true;
+		ok = copy_to_user(buffer, (char *)kva + off, size) == 0;
 	}
 	mutex_unlock(&g_map_mutex);
-	if (!ok)
+	return ok;
+}
+/* 写方向同理: 命中缓存就不 ioremap */
+static bool wind_write_cached_page(phys_addr_t pa_page, size_t off,
+				   const void __user *buffer, size_t size)
+{
+	void *kva;
+	bool ok = false;
+	if (!map_cache || in_atomic() || irqs_disabled())
 		return false;
-	return copy_to_user(buffer, tmp, size) == 0;
+	if (off + size > PAGE_SIZE)
+		return false;
+	if (!mutex_trylock(&g_map_mutex))
+		return false;
+	kva = wind_slot_lookup_locked(pa_page);
+	if (kva) {
+		ok = copy_from_user((char *)kva + off, buffer, size) == 0;
+		if (ok)
+			kh_flush_dcache((char *)kva + off, size);
+	}
+	mutex_unlock(&g_map_mutex);
+	return ok;
 }
 static bool read_physical_direct(phys_addr_t pa, void __user *buffer, size_t size)
 {
@@ -1034,7 +1178,10 @@ static bool write_physical_direct(phys_addr_t pa, const void __user *buffer, siz
 {
 	phys_addr_t base = pa & PAGE_MASK;
 	size_t off = (size_t)(pa - base);
-	struct wind_phys_map m = wind_map_phys(base, PAGE_ALIGN(off + size));
+	struct wind_phys_map m;
+	if (off + size <= PAGE_SIZE && wind_write_cached_page(base, off, buffer, size))
+		return true;
+	m = wind_map_phys(base, PAGE_ALIGN(off + size));
 	if (!m.addr)
 		return false;
 	if (copy_from_user((char *)m.addr + off, buffer, size)) {
@@ -1068,7 +1215,10 @@ static bool write_physical_nocache(phys_addr_t pa, const void __user *buffer, si
 {
 	phys_addr_t base = pa & PAGE_MASK;
 	size_t off = (size_t)(pa - base);
-	struct wind_phys_map m = wind_map_phys(base, PAGE_ALIGN(off + size));
+	struct wind_phys_map m;
+	if (off + size <= PAGE_SIZE && wind_write_cached_page(base, off, buffer, size))
+		return true;
+	m = wind_map_phys(base, PAGE_ALIGN(off + size));
 	if (!m.addr)
 		return false;
 	if (copy_from_user((char *)m.addr + off, buffer, size)) {
@@ -1099,8 +1249,10 @@ static struct mm_struct *session_get_mm(struct driver_session *sess)
 }
 static bool __read_mm(struct mm_struct *mm, uintptr_t addr, void __user *buffer, size_t size, int mode)
 {
-	if (!mm || !buffer || !size || size > WIND_XFER_MAX)
+	if (!mm || !buffer || !size)
 		return false;
+	/* 长度不设上限: 循环每轮至少前进 1 字节, 翻译失败立刻退出,
+	 * 所以再大的 size 也只跑到目标映射边界为止。只挡地址回绕。 */
 	if (addr + size < addr)
 		return false;
 	while (size > 0)
@@ -1128,7 +1280,7 @@ static bool __read_mm(struct mm_struct *mm, uintptr_t addr, void __user *buffer,
 }
 static bool __write_mm(struct mm_struct *mm, uintptr_t addr, const void __user *buffer, size_t size, int mode)
 {
-	if (!mm || !buffer || !size || size > WIND_XFER_MAX)
+	if (!mm || !buffer || !size)
 		return false;
 	if (addr + size < addr)
 		return false;
@@ -1148,11 +1300,64 @@ static bool __write_mm(struct mm_struct *mm, uintptr_t addr, const void __user *
 	}
 	return size == 0;
 }
+/* 自读: 分块走 kvmalloc, 长度不设上限 */
+static bool wind_self_read(uintptr_t src, void __user *dst, size_t size)
+{
+	void *tmp;
+	size_t left = size, chunk;
+
+	if (!size || src + size < src)
+		return false;
+	tmp = kvmalloc(min_t(size_t, size, (size_t)WIND_SELF_CHUNK), GFP_KERNEL);
+	if (!tmp)
+		return false;
+	while (left) {
+		chunk = min_t(size_t, left, (size_t)WIND_SELF_CHUNK);
+		if (copy_from_user(tmp, (void __user *)src, chunk))
+			goto fail;
+		if (copy_to_user(dst, tmp, chunk))
+			goto fail;
+		src += chunk;
+		dst += chunk;
+		left -= chunk;
+	}
+	kvfree(tmp);
+	return true;
+fail:
+	kvfree(tmp);
+	return false;
+}
+static bool wind_self_write(uintptr_t dst, const void __user *src, size_t size)
+{
+	void *tmp;
+	size_t left = size, chunk;
+
+	if (!size || dst + size < dst)
+		return false;
+	tmp = kvmalloc(min_t(size_t, size, (size_t)WIND_SELF_CHUNK), GFP_KERNEL);
+	if (!tmp)
+		return false;
+	while (left) {
+		chunk = min_t(size_t, left, (size_t)WIND_SELF_CHUNK);
+		if (copy_from_user(tmp, src, chunk))
+			goto fail;
+		if (copy_to_user((void __user *)dst, tmp, chunk))
+			goto fail;
+		src += chunk;
+		dst += chunk;
+		left -= chunk;
+	}
+	kvfree(tmp);
+	return true;
+fail:
+	kvfree(tmp);
+	return false;
+}
 bool read_process_memory(struct driver_session *sess, uintptr_t addr, void __user *buffer, size_t size)
 {
 	struct mm_struct *mm;
 	bool result;
-	if (!size || size > WIND_XFER_MAX)
+	if (!size)
 		return false;
 	if (trace_read > 0) {
 		int n = atomic_inc_return(&g_trace_seq);
@@ -1160,24 +1365,8 @@ bool read_process_memory(struct driver_session *sess, uintptr_t addr, void __use
 			pr_info("wind: rd#%d va=%lx size=%zu mode=%d\n",
 				n, (unsigned long)addr, size, sess ? sess->read_mode : -1);
 	}
-	if (sess && sess->task && sess->task->mm == current->mm) {
-		void *tmp;
-		if (!size || size > WIND_SELF_MAX)
-			return false;
-		tmp = kvmalloc(size, GFP_KERNEL);
-		if (!tmp)
-			return false;
-		if (copy_from_user(tmp, (void __user *)addr, size) != 0) {
-			kvfree(tmp);
-			return false;
-		}
-		if (copy_to_user(buffer, tmp, size) != 0) {
-			kvfree(tmp);
-			return false;
-		}
-		kvfree(tmp);
-		return true;
-	}
+	if (sess && sess->task && sess->task->mm == current->mm)
+		return wind_self_read(addr, buffer, size);
 	mm = session_get_mm(sess);
 	if (!mm) {
 		if (wind_tracing())
@@ -1196,26 +1385,10 @@ bool write_process_memory(struct driver_session *sess, uintptr_t addr, const voi
 {
 	struct mm_struct *mm;
 	bool result;
-	if (!size || size > WIND_XFER_MAX)
+	if (!size)
 		return false;
-	if (sess && sess->task && sess->task->mm == current->mm) {
-		void *tmp;
-		if (!size || size > WIND_SELF_MAX)
-			return false;
-		tmp = kvmalloc(size, GFP_KERNEL);
-		if (!tmp)
-			return false;
-		if (copy_from_user(tmp, buffer, size) != 0) {
-			kvfree(tmp);
-			return false;
-		}
-		if (copy_to_user((void __user *)addr, tmp, size) != 0) {
-			kvfree(tmp);
-			return false;
-		}
-		kvfree(tmp);
-		return true;
-	}
+	if (sess && sess->task && sess->task->mm == current->mm)
+		return wind_self_write(addr, buffer, size);
 	mm = session_get_mm(sess);
 	if (!mm)
 		return false;
@@ -1233,7 +1406,7 @@ long read_process_memory_batch(struct driver_session *sess, PBATCH_REQUEST req)
 		return -ESRCH;
 	for (i = 0; i < req->count; i++) {
 		PBATCH_ITEM it = &req->items[i];
-		if (it->size == 0 || it->size > WIND_XFER_MAX || it->buffer == NULL)
+		if (it->size == 0 || it->buffer == NULL)
 			continue;
 		if (__read_mm(mm, it->addr, (void __user *)it->buffer, it->size, sess->read_mode))
 			done++;
@@ -1251,7 +1424,7 @@ long write_process_memory_batch(struct driver_session *sess, PBATCH_REQUEST req)
 		return -ESRCH;
 	for (i = 0; i < req->count; i++) {
 		PBATCH_ITEM it = &req->items[i];
-		if (it->size == 0 || it->size > WIND_XFER_MAX || it->buffer == NULL)
+		if (it->size == 0 || it->buffer == NULL)
 			continue;
 		if (__write_mm(mm, it->addr, (const void __user *)it->buffer, it->size, sess->read_mode))
 			done++;

@@ -73,6 +73,9 @@ struct cb6_page {
 	u64 orig_pte;
 	u64 va;
 	u8  active;
+	/* 页表项所在的页表页: 武装时 pin 一次, 之后改 PTE 全是裸内存写,
+	 * 不缺页、不 ioremap, 所以在缺页处理里也能直接改。 */
+	struct wind_pte_pin pin;
 };
 static struct cb6_slot g_slots[CB6_SLOTS];
 static struct cb6_page g_pages[CB6_PAGES];
@@ -110,7 +113,9 @@ static CLONEBP_TIMING_CONFIG g_cb_timing = {
 static void cb6_clear_pages(void);
 static void cb6_slot_reset(struct cb6_slot *s);
 static bool cb6_page_matches(struct cb6_page *pg, struct mm_struct *mm);
-static int  cb6_write_pte(struct mm_struct *mm, unsigned long va, u64 val);
+static void cb6_set_pte_now(struct cb6_page *pg, u64 val);
+static void cb6_page_release(struct cb6_page *pg);
+static void cb6_unpin_all(void);
 static struct cb6_page *cb6_find_page(u64 va);
 static void cb6_clear_monitors(void);
 static inline void cb6_stat_inc(int idx)
@@ -148,53 +153,16 @@ int clonebp_last_error(char *buf, size_t len)
 	return n < (int)len ? n : (int)len - 1;
 }
 /*
- * 页表遍历统一走 memory.c 的 wind_shadow_pte_get()/wind_shadow_pte_set():
- * 它们内部用 wind_mm_pte_locate() (iremap 页表页 -> 读写 -> vunmap), 和
- * READ_MEM/WRITE_MEM 用的是同一条已经跑通的路, 不依赖 pgd_bad()/pmd_bad()/
- * pmd_page_vaddr() 这些在不同页表级数下语义不一致的宏。
- *
- * 必须换掉旧实现的两个原因:
- *  1) 6.5 起 pte_unmap() 的语义变了, 6.6 里它直接展开成 rcu_read_unlock();
- *     而 >=6.5 分支是用 pmd_page_vaddr() 自己算 pte 指针、根本没有配对
- *     pte_offset_map() 里的 rcu_read_lock()。旧代码每写一次 PTE 就多一次
- *     rcu_read_unlock(), RCU 计数被拉负 -> Oops -> 设备重启。
- *  2) 页表走不到 / 页不在时旧代码一律返回 -EFAULT(-14), 现场看到的就是
- *     "CLONEBP_SET 安装 1 个点: ret=-14", 却看不出卡在哪一层。
+ * PTE 的操作分两步:
+ *  武装时 wind_pte_pin() 把 PTE 所在页表页 vmap 下来记住 (这一步可能睡眠),
+ *  之后读写都是对这块映射的裸内存操作 (wind_pte_pin_get / _write),
+ *  不缺页、不 ioremap、不拿 mmap_lock —— 所以缺页处理里也能直接改。
+ * 顺带避开旧实现的两个坑:
+ *  1) 6.5 起 pte_unmap() 在 6.6 直接展开成 rcu_read_unlock(); 旧代码用
+ *     pmd_page_vaddr() 算 pte 指针却仍调 pte_unmap(), 每写一次 PTE 多一次
+ *     rcu_read_unlock() -> RCU 计数失衡 -> Oops -> 重启。
+ *  2) 页表走不到/页不在时旧代码一律 -EFAULT, 现场只看到 ret=-14。
  */
-static int cb6_pte_get(struct mm_struct *mm, unsigned long va, u64 *out)
-{
-	int err = -EINVAL;
-	u64 v;
-
-	if (!mm || !out)
-		return -EINVAL;
-	v = wind_shadow_pte_get(mm, va, &err);
-	if (err) {
-		cb6_note_err(CB6_E_WALK, (u64)va, err);
-		return -ENOENT;		/* 页表走不到: va 根本没映射 */
-	}
-	if (!(v & 1)) {
-		cb6_note_err(CB6_E_NOPTE, (u64)va, -EFAULT);
-		return -EFAULT;		/* 页表项在但页不在: 没 touch / 被换出 */
-	}
-	*out = v;
-	return 0;
-}
-
-static int cb6_write_pte(struct mm_struct *mm, unsigned long va, u64 val)
-{
-	int ret;
-
-	if (!mm)
-		return -EINVAL;
-	ret = wind_shadow_pte_set(mm, va, ~0ULL, val & ~CB6_PTE_CONT);
-	if (ret) {
-		cb6_note_err(CB6_E_WRITE, (u64)va, ret);
-		return -EFAULT;
-	}
-	cb6_stat_inc(CLONEBP_ST_TLB_FLUSH);
-	return 0;
-}
 static struct cb6_page *cb6_find_page(u64 va)
 {
 	u64 base = va & CB6_VA_MASK;
@@ -217,6 +185,7 @@ static void cb6_clear_monitors(void)
 	struct mm_struct *mm;
 	unsigned long flags;
 	int i;
+
 	spin_lock_irqsave(&g_tlbp_lock, flags);
 	mm = g_tlbp_mm;
 	g_tlbp_mm = NULL;
@@ -225,6 +194,7 @@ static void cb6_clear_monitors(void)
 	cb6_clear_pages();
 	g_tlbp_stopping = 0;
 	spin_unlock_irqrestore(&g_tlbp_lock, flags);
+	cb6_unpin_all();		/* vunmap 会睡, 锁外做 */
 	if (mm)
 		mmput(mm);
 }
@@ -237,36 +207,72 @@ static void cb6_clear_pages(void)
 		g_pages[i].active = 0;
 	}
 }
+/* 直接改已 pin 的 PTE: 不取锁之外的任何东西, 不缺页, 可以在异常上下文调 */
+static void cb6_set_pte_now(struct cb6_page *pg, u64 val)
+{
+	if (!pg || !pg->pin.valid || !val)
+		return;
+	wind_pte_pin_write(&pg->pin, (unsigned long)pg->va, ~0ULL,
+			   val & ~CB6_PTE_CONT);
+}
+/* 放掉页记录 (含 vunmap): 只能在没持自旋锁的地方调 */
+static void cb6_page_release(struct cb6_page *pg)
+{
+	unsigned long flags;
+
+	if (!pg)
+		return;
+	spin_lock_irqsave(&g_tlbp_lock, flags);
+	pg->va = 0;
+	pg->orig_pte = 0;
+	pg->active = 0;
+	spin_unlock_irqrestore(&g_tlbp_lock, flags);
+	if (pg->pin.valid)
+		wind_pte_unpin(&pg->pin);
+}
+static void cb6_unpin_all(void)
+{
+	int i;
+
+	for (i = 0; i < CB6_PAGES; i++)
+		if (g_pages[i].pin.valid)
+			wind_pte_unpin(&g_pages[i].pin);
+}
 static void cb6_drop_all_pages(void)
 {
 	struct cb6_page snap[CB6_PAGES];
 	struct mm_struct *mm = g_tlbp_mm;
+	unsigned long flags;
 	int i;
+
 	if (!mm)
 		return;
 	memcpy(snap, g_pages, sizeof(snap));
 	g_tlbp_stopping = 1;
 	kh_mmap_read_lock(mm);
 	for (i = 0; i < CB6_PAGES; i++) {
+		struct cb6_page *pg = &g_pages[i];
+		bool restore;
+
 		if (!snap[i].va || !snap[i].active)
 			continue;
-		if (!cb6_page_matches(&snap[i], mm)) {
-			g_pages[i].active = 0;
-			continue;
-		}
-		if (!cb6_write_pte(mm, snap[i].va, snap[i].orig_pte))
-			g_pages[i].active = 0;
+		restore = cb6_page_matches(pg, mm);
+		spin_lock_irqsave(&g_tlbp_lock, flags);
+		if (restore)
+			cb6_set_pte_now(pg, pg->orig_pte);
+		pg->active = 0;
+		spin_unlock_irqrestore(&g_tlbp_lock, flags);
 	}
 	kh_mmap_read_unlock(mm);
+	cb6_unpin_all();
 }
 static bool cb6_page_matches(struct cb6_page *pg, struct mm_struct *mm)
 {
-	u64 pte = 0;
+	u64 pte;
 
-	if (!mm || !pg)
+	if (!mm || !pg || !pg->pin.valid)
 		return false;
-	if (cb6_pte_get(mm, (unsigned long)pg->va, &pte))
-		return false;
+	pte = (u64)wind_pte_pin_get(&pg->pin);
 	if (!(pte & CB6_PTE_UXN))
 		return false;
 	if ((pte & KH_PTE_PA_MASK) != (pg->orig_pte & KH_PTE_PA_MASK))
@@ -275,11 +281,11 @@ static bool cb6_page_matches(struct cb6_page *pg, struct mm_struct *mm)
 }
 int tlbp_rearm_index(uint32_t pid, uint32_t index)
 {
-	struct cb6_page *pg = NULL;
+	struct cb6_page *pg;
 	struct cb6_slot *slot;
 	struct mm_struct *mm;
 	unsigned long va, flags;
-	u64 pte = 0, prev_orig = 0;
+	u64 pte;
 	int ret;
 
 	spin_lock_irqsave(&g_tlbp_lock, flags);
@@ -300,62 +306,49 @@ int tlbp_rearm_index(uint32_t pid, uint32_t index)
 	va = (unsigned long)(slot->page & CB6_VA_MASK);
 	spin_unlock_irqrestore(&g_tlbp_lock, flags);
 
-	/* cb6_pte_get() 会 ioremap 页表页 -> 可能睡, 不能持 g_tlbp_lock */
 	kh_mmap_read_lock(mm);
-	ret = cb6_pte_get(mm, va, &pte);
-	if (ret)
-		goto out_unlock;
-
-	if (pte & CB6_PTE_UXN) {
-		/* 已经带着"不执行"标记: 当成幂等成功, 只把页记录补齐。
-		 * 旧代码这里返回 -EACCES, 客户端重装同一个点就会被当失败。 */
-		spin_lock_irqsave(&g_tlbp_lock, flags);
-		pg = cb6_find_page(va);
-		if (!pg)
-			pg = cb6_find_free_page();
-		if (pg) {
-			pg->va = va;
-			pg->orig_pte = pte & ~CB6_PTE_UXN;
-			pg->active = 1;
-		}
-		spin_unlock_irqrestore(&g_tlbp_lock, flags);
-		if (!pg)
-			ret = -ENOSPC;
-		goto out_unlock;
-	}
-
-	/* 先把页记录挂上再改 PTE: 勾上 UXN 之后目标线程马上就会缺页,
-	 * 缺页处理必须已经能看到 pg->active / pg->orig_pte */
 	spin_lock_irqsave(&g_tlbp_lock, flags);
 	pg = cb6_find_page(va);
 	if (!pg) {
 		pg = cb6_find_free_page();
-		if (!pg) {
-			spin_unlock_irqrestore(&g_tlbp_lock, flags);
-			ret = -ENOSPC;
-			goto out_unlock;
+		if (pg) {
+			pg->va = va;
+			pg->orig_pte = 0;
+			pg->active = 0;
 		}
-		pg->va = va;
-		pg->orig_pte = 0;
 	}
-	prev_orig = pg->orig_pte;
-	pg->orig_pte = pte;
+	spin_unlock_irqrestore(&g_tlbp_lock, flags);
+	if (!pg) {
+		kh_mmap_read_unlock(mm);
+		cb6_note_err(CB6_E_ADD, (u64)va, -ENOSPC);
+		return -ENOSPC;
+	}
+	/* 页表页 pin 一次: 之后缺页处理里改 PTE 就是一次裸写, 不再遍历页表、
+	 * 不再 ioremap, 异常上下文里也安全 */
+	if (!pg->pin.valid) {
+		ret = wind_pte_pin(mm, va, &pg->pin);
+		if (ret) {
+			cb6_note_err(CB6_E_WALK, (u64)va, ret);
+			kh_mmap_read_unlock(mm);
+			cb6_page_release(pg);
+			return -ENOENT;
+		}
+	}
+	pte = (u64)wind_pte_pin_get(&pg->pin);
+	if (!(pte & 1)) {
+		cb6_note_err(CB6_E_NOPTE, (u64)va, -EFAULT);
+		kh_mmap_read_unlock(mm);
+		cb6_page_release(pg);
+		return -EFAULT;
+	}
+	spin_lock_irqsave(&g_tlbp_lock, flags);
+	pg->orig_pte = pte & ~CB6_PTE_UXN;
 	pg->active = 1;
 	spin_unlock_irqrestore(&g_tlbp_lock, flags);
-
-	ret = cb6_write_pte(mm, va, pte | CB6_PTE_UXN);
-	if (ret) {
-		spin_lock_irqsave(&g_tlbp_lock, flags);
-		pg->orig_pte = prev_orig;
-		if (!prev_orig) {
-			pg->active = 0;
-			pg->va = 0;
-		}
-		spin_unlock_irqrestore(&g_tlbp_lock, flags);
-	}
-out_unlock:
+	if (!(pte & CB6_PTE_UXN))	/* 已带标记 = 幂等成功 */
+		cb6_set_pte_now(pg, pte | CB6_PTE_UXN);
 	kh_mmap_read_unlock(mm);
-	return ret;
+	return 0;
 }
 
 static void cb6_gpr_apply(struct cb6_slot *slot, struct pt_regs *regs)
@@ -430,7 +423,7 @@ noinline int cb_el0_sync_core(struct pt_regs *uregs)
 	struct cb6_slot *slot;
 	struct cb6_page *pg;
 	unsigned long flags;
-	u64 esr, pc, page, orig;
+	u64 esr, pc, page;
 	unsigned int iter;
 	struct emo_ctx ctx;
 	if (!uregs || !mm)
@@ -483,15 +476,9 @@ noinline int cb_el0_sync_core(struct pt_regs *uregs)
 		}
 	}
 	cb6_fp_restore(slot);
-	/* cb6_write_pte() 里要 ioremap 页表页, 可能睡: 先在锁里取快照,
-	 * 到锁外写回。旧代码是持着 g_tlbp_lock 直接写 PTE 的(自算 pte 指针,
-	 * 不睡), 换成内存那边统一的实现以后还这么写就是
-	 * "spinlock 里 sleep" -> BUG: scheduling while atomic -> 重启。 */
+	/* 恢复原 PTE: 走 pin 过的页表页, 不缺页也不 ioremap, 可以在锁里直接写 */
 	spin_lock_irqsave(&g_tlbp_lock, flags);
-	orig = pg->orig_pte;
-	spin_unlock_irqrestore(&g_tlbp_lock, flags);
-	cb6_write_pte(mm, pg->va, orig);
-	spin_lock_irqsave(&g_tlbp_lock, flags);
+	cb6_set_pte_now(pg, pg->orig_pte);
 	pg->active = 0;
 	g_tlbp_stopping = 0;
 	spin_unlock_irqrestore(&g_tlbp_lock, flags);
@@ -701,15 +688,20 @@ int clonebp_del_slot(uint32_t pid, uint32_t index)
 	}
 	pg = refs ? NULL : cb6_find_page(page_va);
 	spin_unlock_irqrestore(&g_tlbp_lock, flags);
-	if (pg && pg->active && g_tlbp_mm) {
-		kh_mmap_read_lock(g_tlbp_mm);
-		if (cb6_page_matches(pg, g_tlbp_mm) &&
-		    !cb6_write_pte(g_tlbp_mm, pg->va, pg->orig_pte)) {
-			pg->active = 0;
-			pg->va = 0;
-			pg->orig_pte = 0;
+	if (pg && pg->active) {
+		bool restore = false;
+
+		/* 这张页已经没有槽在用了: 还原原 PTE, 再放掉 pin */
+		if (g_tlbp_mm) {
+			kh_mmap_read_lock(g_tlbp_mm);
+			restore = cb6_page_matches(pg, g_tlbp_mm);
+			kh_mmap_read_unlock(g_tlbp_mm);
 		}
-		kh_mmap_read_unlock(g_tlbp_mm);
+		spin_lock_irqsave(&g_tlbp_lock, flags);
+		if (restore)
+			cb6_set_pte_now(pg, pg->orig_pte);
+		spin_unlock_irqrestore(&g_tlbp_lock, flags);
+		cb6_page_release(pg);
 	}
 	if (!any) {
 		if (g_tlbp_hooked) {

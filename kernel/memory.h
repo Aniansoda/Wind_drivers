@@ -40,6 +40,9 @@ void wind_tr_cache_purge(void);
 phys_addr_t translate_linear_address(struct mm_struct *mm, uintptr_t va);
 bool wind_is_user_va(struct mm_struct *mm, unsigned long va);
 bool wind_pa_is_ram(phys_addr_t pa);
+u64 wind_pte_read_cached(struct mm_struct *mm, unsigned long va, int *err);
+int wind_pte_write_cached(struct mm_struct *mm, unsigned long va, pteval_t mask,
+			  pteval_t val);
 int wind_force_kernel_page_rw(unsigned long va, bool writable);
 int wind_kernel_page_ro_state(unsigned long va, bool *is_ro);
 int wind_va_to_pa(unsigned long va, phys_addr_t *pa_out);
