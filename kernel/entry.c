@@ -56,8 +56,14 @@ int wind_diag_format(char *buf, size_t len)
 }
 static int wind_diag_get(char *buf, const struct kernel_param *kp)
 {
+	int n;
 	(void)kp;
-	return wind_diag_format(buf, PAGE_SIZE);
+	n = wind_diag_format(buf, PAGE_SIZE);
+	if (n < 0)
+		return n;
+	if ((size_t)n + 64u < PAGE_SIZE)
+		n += clonebp_last_error(buf + n, PAGE_SIZE - (size_t)n);
+	return n;
 }
 static const struct kernel_param_ops wind_diag_ops = {
 	.get = wind_diag_get,

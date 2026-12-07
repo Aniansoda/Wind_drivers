@@ -70,5 +70,6 @@ int cb_el0_sync_core(struct pt_regs *uregs);
 int tlbp_rearm_index(uint32_t pid, uint32_t index);
 int clonebp_del_slot(uint32_t pid, uint32_t index);
 int clonebp_rearm_slot(uint32_t pid, uint32_t index);
+int clonebp_last_error(char *buf, size_t len);
 #endif
 #endif

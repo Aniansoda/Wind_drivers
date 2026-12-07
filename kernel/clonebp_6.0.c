@@ -118,69 +118,80 @@ static inline void cb6_stat_inc(int idx)
 	if (idx >= 0 && idx < CLONEBP_ST_MAX)
 		atomic64_inc(&g_cb_stat[idx]);
 }
-static pte_t *cb6_ptep(struct mm_struct *mm, unsigned long va)
+#define CB6_E_NONE	0
+#define CB6_E_WALK	1
+#define CB6_E_NOPTE	2
+#define CB6_E_WRITE	3
+#define CB6_E_ADD	4
+static atomic_t g_cb_err_stage = ATOMIC_INIT(CB6_E_NONE);
+static atomic_t g_cb_err_code;
+static atomic64_t g_cb_err_va;
+/* 这个 ko 的 pr_*/printk 全被 windlog.h 编译成空, 所以失败现场只能从这里
+ * 掏: /sys/module/wind/parameters/diag 的 clonebp-lasterr 一行。 */
+static void cb6_note_err(int stage, u64 va, int code)
 {
-	pgd_t *pgd;
-	p4d_t *p4d;
-	pud_t *pud;
-	pmd_t *pmd;
-	if (!mm || !mm->pgd)
-		return NULL;
-	pgd = pgd_offset(mm, va);
-	if (pgd_none(*pgd) || pgd_bad(*pgd))
-		return NULL;
-	p4d = p4d_offset(pgd, va);
-	if (p4d_none(*p4d) || p4d_bad(*p4d))
-		return NULL;
-	pud = pud_offset(p4d, va);
-	if (pud_none(*pud) || pud_bad(*pud))
-		return NULL;
-#if CONFIG_PGTABLE_LEVELS > 3
-	pmd = pmd_offset(pud, va);
-#else
-	pmd = (pmd_t *)pud;
-#endif
-	if (pmd_none(*pmd) || pmd_bad(*pmd))
-		return NULL;
-#if (LINUX_VERSION_CODE >= KERNEL_VERSION(6, 5, 0))
-	return (pte_t *)pmd_page_vaddr(*pmd) + pte_index(va);
-#else
-	return pte_offset_map(pmd, va);
-#endif
+	atomic_set(&g_cb_err_stage, stage);
+	atomic_set(&g_cb_err_code, code);
+	atomic64_set(&g_cb_err_va, (s64)va);
 }
-static inline u64 cb6_pte_read(pte_t *ptep)
+int clonebp_last_error(char *buf, size_t len)
 {
-	return (u64)READ_ONCE(*(unsigned long long *)ptep);
+	int n;
+
+	if (!buf || len < 24)
+		return 0;
+	if (atomic_read(&g_cb_err_stage) == CB6_E_NONE)
+		return snprintf(buf, len, "clonebp-lasterr: none\n");
+	n = snprintf(buf, len, "clonebp-lasterr: stage=%d err=%d va=%#llx\n",
+		     atomic_read(&g_cb_err_stage), atomic_read(&g_cb_err_code),
+		     (unsigned long long)atomic64_read(&g_cb_err_va));
+	return n < (int)len ? n : (int)len - 1;
 }
-static void cb6_flush_va(unsigned long va)
+/*
+ * 页表遍历统一走 memory.c 的 wind_shadow_pte_get()/wind_shadow_pte_set():
+ * 它们内部用 wind_mm_pte_locate() (iremap 页表页 -> 读写 -> vunmap), 和
+ * READ_MEM/WRITE_MEM 用的是同一条已经跑通的路, 不依赖 pgd_bad()/pmd_bad()/
+ * pmd_page_vaddr() 这些在不同页表级数下语义不一致的宏。
+ *
+ * 必须换掉旧实现的两个原因:
+ *  1) 6.5 起 pte_unmap() 的语义变了, 6.6 里它直接展开成 rcu_read_unlock();
+ *     而 >=6.5 分支是用 pmd_page_vaddr() 自己算 pte 指针、根本没有配对
+ *     pte_offset_map() 里的 rcu_read_lock()。旧代码每写一次 PTE 就多一次
+ *     rcu_read_unlock(), RCU 计数被拉负 -> Oops -> 设备重启。
+ *  2) 页表走不到 / 页不在时旧代码一律返回 -EFAULT(-14), 现场看到的就是
+ *     "CLONEBP_SET 安装 1 个点: ret=-14", 却看不出卡在哪一层。
+ */
+static int cb6_pte_get(struct mm_struct *mm, unsigned long va, u64 *out)
 {
-	dsb(ishst);
-	asm volatile("tlbi vaale1is, %0" :: "r" (va >> 12) : "memory");
-	dsb(ish);
-	isb();
+	int err = -EINVAL;
+	u64 v;
+
+	if (!mm || !out)
+		return -EINVAL;
+	v = wind_shadow_pte_get(mm, va, &err);
+	if (err) {
+		cb6_note_err(CB6_E_WALK, (u64)va, err);
+		return -ENOENT;		/* 页表走不到: va 根本没映射 */
+	}
+	if (!(v & 1)) {
+		cb6_note_err(CB6_E_NOPTE, (u64)va, -EFAULT);
+		return -EFAULT;		/* 页表项在但页不在: 没 touch / 被换出 */
+	}
+	*out = v;
+	return 0;
 }
+
 static int cb6_write_pte(struct mm_struct *mm, unsigned long va, u64 val)
 {
-	struct vm_area_struct *vma;
-	pte_t *ptep;
-	u64 new;
+	int ret;
+
 	if (!mm)
 		return -EINVAL;
-	vma = find_vma(mm, va);
-	if (!vma || vma->vm_start > va)
+	ret = wind_shadow_pte_set(mm, va, ~0ULL, val & ~CB6_PTE_CONT);
+	if (ret) {
+		cb6_note_err(CB6_E_WRITE, (u64)va, ret);
 		return -EFAULT;
-	ptep = cb6_ptep(mm, va);
-	if (!ptep)
-		return -EFAULT;
-	new = val & ~CB6_PTE_CONT;
-	WRITE_ONCE(*(unsigned long long *)ptep, new);
-	pte_unmap(ptep);
-	if ((new & (CB6_PTE_UXN | (1ULL << 6) | 1ULL)) ==
-	    (CB6_PTE_UXN | 1ULL)) {
-		dsb(ishst);
-		isb();
 	}
-	cb6_flush_va(va);
 	cb6_stat_inc(CLONEBP_ST_TLB_FLUSH);
 	return 0;
 }
@@ -250,18 +261,13 @@ static void cb6_drop_all_pages(void)
 }
 static bool cb6_page_matches(struct cb6_page *pg, struct mm_struct *mm)
 {
-	pte_t *ptep;
-	u64 pte;
+	u64 pte = 0;
+
 	if (!mm || !pg)
 		return false;
-	ptep = cb6_ptep(mm, pg->va);
-	if (!ptep)
+	if (cb6_pte_get(mm, (unsigned long)pg->va, &pte))
 		return false;
-	pte = cb6_pte_read(ptep);
-	pte_unmap(ptep);
-	if (!(pte & 1))
-		return false;
-	if ((pte & CB6_PTE_UXN) != CB6_PTE_UXN)
+	if (!(pte & CB6_PTE_UXN))
 		return false;
 	if ((pte & KH_PTE_PA_MASK) != (pg->orig_pte & KH_PTE_PA_MASK))
 		return false;
@@ -269,69 +275,89 @@ static bool cb6_page_matches(struct cb6_page *pg, struct mm_struct *mm)
 }
 int tlbp_rearm_index(uint32_t pid, uint32_t index)
 {
-	struct cb6_page *pg;
+	struct cb6_page *pg = NULL;
 	struct cb6_slot *slot;
 	struct mm_struct *mm;
 	unsigned long va, flags;
-	pte_t *ptep;
-	u64 pte;
-	int ret = 0;
+	u64 pte = 0, prev_orig = 0;
+	int ret;
+
 	spin_lock_irqsave(&g_tlbp_lock, flags);
 	if (index >= CB6_SLOTS) {
-		ret = -EINVAL;
-		goto out;
+		spin_unlock_irqrestore(&g_tlbp_lock, flags);
+		return -EINVAL;
 	}
 	slot = &g_slots[index];
 	if (!slot->active || (pid && slot->pid != pid)) {
-		ret = -ENOENT;
-		goto out;
+		spin_unlock_irqrestore(&g_tlbp_lock, flags);
+		return -ENOENT;
 	}
 	mm = g_tlbp_mm;
 	if (!mm) {
-		ret = -ENOENT;
-		goto out;
+		spin_unlock_irqrestore(&g_tlbp_lock, flags);
+		return -ENOENT;
 	}
-	va = slot->page & CB6_VA_MASK;
+	va = (unsigned long)(slot->page & CB6_VA_MASK);
 	spin_unlock_irqrestore(&g_tlbp_lock, flags);
+
+	/* cb6_pte_get() 会 ioremap 页表页 -> 可能睡, 不能持 g_tlbp_lock */
 	kh_mmap_read_lock(mm);
+	ret = cb6_pte_get(mm, va, &pte);
+	if (ret)
+		goto out_unlock;
+
+	if (pte & CB6_PTE_UXN) {
+		/* 已经带着"不执行"标记: 当成幂等成功, 只把页记录补齐。
+		 * 旧代码这里返回 -EACCES, 客户端重装同一个点就会被当失败。 */
+		spin_lock_irqsave(&g_tlbp_lock, flags);
+		pg = cb6_find_page(va);
+		if (!pg)
+			pg = cb6_find_free_page();
+		if (pg) {
+			pg->va = va;
+			pg->orig_pte = pte & ~CB6_PTE_UXN;
+			pg->active = 1;
+		}
+		spin_unlock_irqrestore(&g_tlbp_lock, flags);
+		if (!pg)
+			ret = -ENOSPC;
+		goto out_unlock;
+	}
+
+	/* 先把页记录挂上再改 PTE: 勾上 UXN 之后目标线程马上就会缺页,
+	 * 缺页处理必须已经能看到 pg->active / pg->orig_pte */
 	spin_lock_irqsave(&g_tlbp_lock, flags);
 	pg = cb6_find_page(va);
 	if (!pg) {
 		pg = cb6_find_free_page();
 		if (!pg) {
+			spin_unlock_irqrestore(&g_tlbp_lock, flags);
 			ret = -ENOSPC;
 			goto out_unlock;
 		}
 		pg->va = va;
+		pg->orig_pte = 0;
 	}
-	ptep = cb6_ptep(mm, va);
-	if (!ptep) {
-		ret = -EFAULT;
-		goto out_unlock;
-	}
-	pte = cb6_pte_read(ptep);
-	pte_unmap(ptep);
-	if (!(pte & 1)) {
-		ret = -EFAULT;
-		goto out_unlock;
-	}
-	if (pte & CB6_PTE_UXN) {
-		ret = -EACCES;
-		goto out_unlock;
-	}
+	prev_orig = pg->orig_pte;
 	pg->orig_pte = pte;
-	ret = cb6_write_pte(mm, va, pte | CB6_PTE_UXN);
-	if (ret)
-		goto out_unlock;
 	pg->active = 1;
-out_unlock:
 	spin_unlock_irqrestore(&g_tlbp_lock, flags);
+
+	ret = cb6_write_pte(mm, va, pte | CB6_PTE_UXN);
+	if (ret) {
+		spin_lock_irqsave(&g_tlbp_lock, flags);
+		pg->orig_pte = prev_orig;
+		if (!prev_orig) {
+			pg->active = 0;
+			pg->va = 0;
+		}
+		spin_unlock_irqrestore(&g_tlbp_lock, flags);
+	}
+out_unlock:
 	kh_mmap_read_unlock(mm);
 	return ret;
-out:
-	spin_unlock_irqrestore(&g_tlbp_lock, flags);
-	return ret;
 }
+
 static void cb6_gpr_apply(struct cb6_slot *slot, struct pt_regs *regs)
 {
 	int i;
@@ -531,28 +557,37 @@ static int cb6_add_one(struct mm_struct *mm, u32 pid,
 	u64 addr = cfg->addr & ~(0xffULL << 56);
 	u64 insn = addr & ~3ULL;
 	int ret;
-	if (!addr || addr & 3)
+
+	if (!cfg)
 		return -EINVAL;
-	if (addr >= mm->task_size)
+	if (!addr || (addr & 3))
+		return -EINVAL;
+	/* 原来这里是 addr >= mm->task_size 就直接 -EFAULT; task_size 读成 0
+	 * 时(结构布局对不上/内核线程)所有合法地址都会被判死, 改用兜底判定 */
+	if (!wind_is_user_va(mm, (unsigned long)addr))
 		return -EFAULT;
 	slot = cb6_slot_get(pid, insn, &is_new);
 	if (!slot)
 		return -ENOSPC;
-	if (!is_new && slot->active)
-		return -EEXIST;
 	if (is_new)
 		cb6_slot_reset(slot);
 	slot->pid = pid;
 	slot->insn = insn;
 	slot->page = insn & CB6_VA_MASK;
+	slot->mode = cfg->mode;
+	slot->flags = cfg->flags;
+	/* 旧代码只在 SET_RECORD 里套寄存器配置, SET 时漏了: 装上去了但一次
+	 * 都不会改寄存器(x0 还是原值), 就是自测里说的"假成功" */
+	cb6_apply_reg_req(slot, cfg);
+	cb6_apply_freg_req(slot, cfg);
+	slot->sp_en = 0;
 	slot->active = 1;
-	if (cb6_find_page(insn & CB6_VA_MASK))
-		return 0;
 	ret = tlbp_rearm_index(0, (u32)(slot - g_slots));
 	if (ret)
-		slot->active = 0;
+		cb6_slot_reset(slot);
 	return ret;
 }
+
 int clonebp_set_pid(uint32_t pid_arg, const void __user *ureq)
 {
 	CLONEBP_SET_REQUEST req;
@@ -560,7 +595,7 @@ int clonebp_set_pid(uint32_t pid_arg, const void __user *ureq)
 	struct pid *p;
 	struct task_struct *task;
 	struct mm_struct *mm;
-	int i, ret = 0;
+	int i, ret = 0, ok = 0;
 	if (!ureq)
 		return -EINVAL;
 	if (copy_from_user(&req, ureq, sizeof(req)))
@@ -609,19 +644,26 @@ int clonebp_set_pid(uint32_t pid_arg, const void __user *ureq)
 		mmput(mm);
 	for (i = 0; i < req.point_count; i++) {
 		ret = cb6_add_one(g_tlbp_mm, pid_arg, &points[i]);
-		if (ret)
+		if (ret) {
+			cb6_note_err(CB6_E_ADD, (u64)points[i].addr, ret);
 			break;
+		}
+		ok++;
 	}
-	if (!ret && !g_tlbp_hooked) {
-		if (wind_el0t_register("clonebp", cb_el0_sync_core) == 0)
+	if (ok && !g_tlbp_hooked) {
+		if (wind_el0t_register("clonebp", cb_el0_sync_core) == 0) {
 			g_tlbp_hooked = 1;
-		else
+		} else {
 			ret = -ENODEV;
+			ok = 0;
+		}
 	}
 out_free:
 	mutex_unlock(&g_tlbp_mutex);
 	kfree(points);
-	return ret;
+	/* 客户端契约(自测/App 都按这个判): 返回实际装上的点数, >=1 才算成功;
+	 * 一个都没装上才回错误码。旧代码成功也返回 0, 于是永远 FAIL。 */
+	return ok ? ok : ret;
 }
 int clonebp_del_slot(uint32_t pid, uint32_t index)
 {

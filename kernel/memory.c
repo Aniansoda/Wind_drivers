@@ -34,6 +34,9 @@
 #include <asm/cacheflush.h>
 #include <asm/sysreg.h>
 #define WIND_SELF_MAX (1u * 1024 * 1024)
+/* 单次跨进程读写上限。原来 batch 项完全不设上限: 一个 size=0xffffffffffff
+ * 的请求会让 __read_mm 一直算下去, 中间跨到非内存物理页时直接把设备送走。 */
+#define WIND_XFER_MAX (64u * 1024 * 1024)
 static struct wind_phys_map wind_map_phys(phys_addr_t pa, size_t size)
 {
 	struct wind_phys_map m = { .area = NULL, .addr = NULL };
@@ -42,6 +45,8 @@ static struct wind_phys_map wind_map_phys(phys_addr_t pa, size_t size)
 	pa &= PAGE_MASK;
 	size = PAGE_ALIGN(size);
 	if (!size)
+		return m;
+	if (!wind_pa_is_ram(pa))
 		return m;
 	m.area = wind_get_vm_area_caller(size, VM_IOREMAP, VMALLOC_START, VMALLOC_END,
 					__builtin_return_address(0));
@@ -125,6 +130,28 @@ static inline unsigned long wind_mm_task_size(struct mm_struct *mm)
 		return *(unsigned long *)((char *)mm + mm_task_size_off);
 	return mm->task_size;
 }
+/* 用户态地址判定: 不再直接用 mm->task_size 硬比。
+ * task_size 读成 0(结构体布局对不上/PF_KTHREAD)时旧代码会把所有合法用户
+ * 地址都判成 -EFAULT, 这是 clonebp SET 返回 -14 的一个来源。 */
+bool wind_is_user_va(struct mm_struct *mm, unsigned long va)
+{
+	unsigned long ts = wind_mm_task_size(mm);
+
+	if (!ts || ts > (1UL << 52))
+		ts = 1UL << 48;
+	if (va < (1UL << 12))
+		return false;
+	return va < ts;
+}
+/* 物理地址必须落在 RAM 里才允许 ioremap/memcpy: pte_pfn() 对设备内存、
+ * ZONE_DEVICE、PGTABLE 之类的页也会返回看着正常的 pfn, 拿它去 memcpy 会
+ * 触发 external abort, 表现就是"读到某个地址设备直接重启"。 */
+bool wind_pa_is_ram(phys_addr_t pa)
+{
+	unsigned long pfn = __phys_to_pfn(pa & PAGE_MASK);
+
+	return pfn_valid(pfn);
+}
 static int trace_read;
 module_param(trace_read, int, 0644);
 MODULE_PARM_DESC(trace_read, ">0 时前 N 次读打印 va/pa/结果, 定位读路径 panic 用");
@@ -164,9 +191,9 @@ static struct wind_tr_slot g_tr_slots[WIND_TR_SLOTS];
 static DEFINE_SPINLOCK(g_tr_lock);
 static atomic64_t g_stat_tr_hits = ATOMIC64_INIT(0);
 static atomic64_t g_stat_tr_misses = ATOMIC64_INIT(0);
-static int tr_cache = 1;
+static int tr_cache = 0;
 module_param(tr_cache, int, 0644);
-MODULE_PARM_DESC(tr_cache, "1=缓存 VA->PA 翻译(默认) 0=每次重新遍历页表");
+MODULE_PARM_DESC(tr_cache, "1=缓存 VA->PA 翻译(快, 但 2s 内目标可能已经 remap/释放, 读到旧页) 0=每次重新遍历页表(默认, 安全)");
 static int tr_ttl_ms = 2000;
 module_param(tr_ttl_ms, int, 0644);
 MODULE_PARM_DESC(tr_ttl_ms, "翻译缓存存活毫秒数, 默认 2000");
@@ -291,6 +318,8 @@ phys_addr_t translate_linear_address(struct mm_struct *mm, uintptr_t va)
 	pa = (phys_addr_t)(pte_pfn(wind_ptep_get(pte)) << PAGE_SHIFT) +
 	     (va & (PAGE_SIZE - 1));
 	wind_unmap_phys(&m);
+	if (!wind_pa_is_ram(pa & PAGE_MASK))
+		return 0;
 	wind_tr_store(va_page, pa & PAGE_MASK);
 	return pa;
 }
@@ -1070,6 +1099,10 @@ static struct mm_struct *session_get_mm(struct driver_session *sess)
 }
 static bool __read_mm(struct mm_struct *mm, uintptr_t addr, void __user *buffer, size_t size, int mode)
 {
+	if (!mm || !buffer || !size || size > WIND_XFER_MAX)
+		return false;
+	if (addr + size < addr)
+		return false;
 	while (size > 0)
 	{
 		phys_addr_t pa;
@@ -1095,6 +1128,10 @@ static bool __read_mm(struct mm_struct *mm, uintptr_t addr, void __user *buffer,
 }
 static bool __write_mm(struct mm_struct *mm, uintptr_t addr, const void __user *buffer, size_t size, int mode)
 {
+	if (!mm || !buffer || !size || size > WIND_XFER_MAX)
+		return false;
+	if (addr + size < addr)
+		return false;
 	while (size > 0)
 	{
 		phys_addr_t pa;
@@ -1115,6 +1152,8 @@ bool read_process_memory(struct driver_session *sess, uintptr_t addr, void __use
 {
 	struct mm_struct *mm;
 	bool result;
+	if (!size || size > WIND_XFER_MAX)
+		return false;
 	if (trace_read > 0) {
 		int n = atomic_inc_return(&g_trace_seq);
 		if (n <= trace_read)
@@ -1157,6 +1196,8 @@ bool write_process_memory(struct driver_session *sess, uintptr_t addr, const voi
 {
 	struct mm_struct *mm;
 	bool result;
+	if (!size || size > WIND_XFER_MAX)
+		return false;
 	if (sess && sess->task && sess->task->mm == current->mm) {
 		void *tmp;
 		if (!size || size > WIND_SELF_MAX)
@@ -1192,7 +1233,7 @@ long read_process_memory_batch(struct driver_session *sess, PBATCH_REQUEST req)
 		return -ESRCH;
 	for (i = 0; i < req->count; i++) {
 		PBATCH_ITEM it = &req->items[i];
-		if (it->size == 0 || it->buffer == NULL)
+		if (it->size == 0 || it->size > WIND_XFER_MAX || it->buffer == NULL)
 			continue;
 		if (__read_mm(mm, it->addr, (void __user *)it->buffer, it->size, sess->read_mode))
 			done++;
@@ -1210,7 +1251,7 @@ long write_process_memory_batch(struct driver_session *sess, PBATCH_REQUEST req)
 		return -ESRCH;
 	for (i = 0; i < req->count; i++) {
 		PBATCH_ITEM it = &req->items[i];
-		if (it->size == 0 || it->buffer == NULL)
+		if (it->size == 0 || it->size > WIND_XFER_MAX || it->buffer == NULL)
 			continue;
 		if (__write_mm(mm, it->addr, (const void __user *)it->buffer, it->size, sess->read_mode))
 			done++;
