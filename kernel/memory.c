@@ -165,11 +165,19 @@ bool wind_pa_is_ram(phys_addr_t pa)
 		return false;
 	if (!page_count(page))
 		return false;
-	/* 用户 PTE 翻出来的页一定是被映射着的(mapcount>=1); 不是就说明
-	 * 这个 PA 是从陈旧/错误的页表项解出来的, 写下去就是在改别人的内存。 */
-	if (page_mapcount(page) < 1)
-		return false;
 	return true;
+}
+/* 写方向再严一档: 用户 PTE 翻出来的页一定是被映射着的(mapcount>=1),
+ * 不是就说明这个 PA 是从陈旧/错误的页表项解出来的, 写下去就是改别人的内存。
+ * 读不套这一条: VM_PFNMAP 之类(ashmem/graphics buffer)没有 rmap, 但读是安全的,
+ * 只管住"写"这一侧, 免得把正常的读也拒掉。 */
+bool wind_pa_may_write(phys_addr_t pa)
+{
+	unsigned long pfn = __phys_to_pfn(pa & PAGE_MASK);
+
+	if (!wind_pa_is_ram(pa))
+		return false;
+	return page_mapcount(pfn_to_page(pfn)) > 0;
 }
 /* 最近一次跨进程读写的现场。这个 ko 里 pr_info / pr_err / printk 全被
  * windlog.h 编译成空, 设备重启之后就什么都没了; 这几个原子变量挂在 diag
@@ -1362,6 +1370,10 @@ static bool __write_mm(struct mm_struct *mm, uintptr_t addr, const void __user *
 		}
 		chunk = min(size, (size_t)(PAGE_SIZE - (addr & (PAGE_SIZE - 1))));
 		wind_xfer_note(2, addr, pa, chunk, 0);
+		if (!wind_pa_may_write(pa & PAGE_MASK)) {
+			wind_xfer_note(2, addr, pa, chunk, -EPERM);
+			break;
+		}
 		if (!write_physical_address(pa, buffer, chunk, mode)) {
 			wind_xfer_note(2, addr, pa, chunk, -EIO);
 			break;
