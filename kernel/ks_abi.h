@@ -24,12 +24,6 @@ struct touch_event_req {
 };
 
 /* 拒绝原因（touch.c 的 g_touch_status.last_reject_reason） */
-#define TOUCH_REJECT_NONE	0
-#define TOUCH_REJECT_INSTALLED	1	/* 已经装过 */
-#define TOUCH_REJECT_UID	2	/* 调用者 uid 不对 */
-#define TOUCH_REJECT_NAME	3	/* 进程名不匹配 */
-#define TOUCH_REJECT_PATH	4	/* 模块路径不匹配 */
-#define TOUCH_REJECT_CAPS	5	/* capability 不够 */
 
 #define TOUCH_STATUS_PATH_MAX	96
 #define TOUCH_STATUS_COMM_MAX	16
@@ -90,10 +84,18 @@ struct ks_gyro_state {
 };
 
 /* ============================ udp capture ========================== */
+#ifndef UDP_CAP_MAX_PAYLOAD
 #define UDP_CAP_MAX_PAYLOAD	2048
+#endif
+#ifndef UDP_CAP_READ_MAX
 #define UDP_CAP_READ_MAX	32
+#endif
+#ifndef UDP_CAP_RING
 #define UDP_CAP_RING		256
+#endif
+#ifndef UDP_CAP_F_TRUNC
 #define UDP_CAP_F_TRUNC		0x1
+#endif
 
 struct udp_cap_packet {
 	__u32 src_ip;
@@ -102,6 +104,9 @@ struct udp_cap_packet {
 	__u16 dst_port;
 	__u16 payload_len;
 	__u16 flags;			/* UDP_CAP_F_TRUNC */
+	__u32 sock_uid;			/* 抓包归属的 uid        */
+	__u64 seq;			/* 全局序号（从 1 开始） */
+	__u64 ts_ns;			/* 抓到的时刻（ktime）   */
 	__u32 reserved;
 	__u8  payload[UDP_CAP_MAX_PAYLOAD];
 };

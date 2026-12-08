@@ -26,6 +26,7 @@ jobs:
             llvm_unprefixed: "1"
             no_lto: "1"
             mode: full
+            host_common: "0"
           - name: android12-5.10.198
             kernel_version: "5.10.198"
             urls: >-
@@ -39,6 +40,7 @@ jobs:
             llvm_unprefixed: "1"
             no_lto: "1"
             mode: full
+            host_common: "0"
           - name: android13-5.15.149
             kernel_version: "5.15.149"
             urls: >-
@@ -53,6 +55,7 @@ jobs:
             llvm_unprefixed: "1"
             no_lto: "1"
             mode: full
+            host_common: "0"
           # ---- 4.x 老内核（非 GKI，用 defconfig；mode=full 才有 Module.symvers） ----
           - name: android11-4.19.157
             kernel_version: "4.19.157"
@@ -63,8 +66,10 @@ jobs:
             ref: v4.19.157
             zero_versions: "1"
             config: defconfig
-            cc: "LLVM=-14"
+            cc: "LLVM=1"
             llvmver: "14"
+            llvm_unprefixed: "1"
+            host_common: "1"
             no_lto: "1"
             mode: full
           - name: android10-4.14.190
@@ -76,8 +81,10 @@ jobs:
             ref: v4.14.190
             zero_versions: "1"
             config: defconfig
-            cc: "LLVM=-14"
+            cc: "LLVM=1"
             llvmver: "14"
+            llvm_unprefixed: "1"
+            host_common: "1"
             no_lto: "1"
             mode: full
           - name: android9-4.9.186
@@ -89,8 +96,10 @@ jobs:
             ref: v4.9.186
             zero_versions: "1"
             config: defconfig
-            cc: "LLVM=-14"
+            cc: "LLVM=1"
             llvmver: "14"
+            llvm_unprefixed: "1"
+            host_common: "1"
             no_lto: "1"
             mode: full
           - name: android14-6.1
@@ -103,7 +112,9 @@ jobs:
             config: gki_defconfig
             cc: "LLVM=-17"
             llvmver: "17"
+            llvm_unprefixed: "0"
             mode: modpost
+            host_common: "0"
           - name: android15-6.6
             kernel_version: "6.6.66"
             urls: >-
@@ -114,7 +125,9 @@ jobs:
             config: gki_defconfig
             cc: "LLVM=-18"
             llvmver: "18"
+            llvm_unprefixed: "0"
             mode: modpost
+            host_common: "0"
           - name: android16-6.12.58-device
             kernel_version: "6.12.58"
             device_sha: "7704a1ae279b"
@@ -130,7 +143,9 @@ jobs:
             zero_versions: "1"
             cc: "LLVM=-19"
             llvmver: "19"
+            llvm_unprefixed: "0"
             mode: modpost
+            host_common: "0"
           - name: android17-6.18.21
             kernel_version: "6.18.21"
             urls: >-
@@ -141,7 +156,9 @@ jobs:
             config: gki_defconfig
             cc: "LLVM=-21"
             llvmver: "21"
+            llvm_unprefixed: "0"
             mode: modpost
+            host_common: "0"
 
     steps:
       - name: Checkout driver source
@@ -400,12 +417,18 @@ jobs:
       - name: Prepare kernel modules
         run: |
           cd kernel-src
+          # 4.x 的 host 工具（dtc 等）用新 gcc 会报 yylloc 多重定义，加 -fcommon
+          if [ "${{ matrix.host_common }}" = "1" ]; then
+            export HOSTCFLAGS="-fcommon -w"
+            echo "HOSTCFLAGS=$HOSTCFLAGS"
+          fi
           if [ -n "${{ matrix.llvmver }}" ]; then
             clang-${{ matrix.llvmver }} --version | head -1
           else
             aarch64-linux-gnu-gcc --version | head -1
           fi
-          make ARCH=arm64 ${{ matrix.cc }} CROSS_COMPILE=aarch64-linux-gnu- -j"$(nproc)" -O modules_prepare \
+          HCF=""; [ "${{ matrix.host_common }}" = "1" ] && HCF="HOSTCFLAGS=-fcommon -w"
+          make ARCH=arm64 ${{ matrix.cc }} CROSS_COMPILE=aarch64-linux-gnu- $HCF -j"$(nproc)" -O modules_prepare \
             > /tmp/prepare.log 2>&1 \
             || { echo "=== prepare FAILED, tail 120 lines ==="; tail -120 /tmp/prepare.log; exit 1; }
 
@@ -413,7 +436,7 @@ jobs:
         run: |
           cd kernel-src
           if [ "${{ matrix.mode }}" = "full" ]; then
-            make ARCH=arm64 ${{ matrix.cc }} CROSS_COMPILE=aarch64-linux-gnu- -j"$(nproc)" modules \
+            make ARCH=arm64 ${{ matrix.cc }} CROSS_COMPILE=aarch64-linux-gnu- $HCF -j"$(nproc)" modules \
               || echo "!! 完整构建非零退出，先看有没有 symvers"
             if [ -s vmlinux.symvers ]; then
               cp vmlinux.symvers Module.symvers
@@ -424,7 +447,7 @@ jobs:
               echo "!! 没有产出 symvers"; exit 1
             fi
           else
-            make ARCH=arm64 ${{ matrix.cc }} CROSS_COMPILE=aarch64-linux-gnu- -j"$(nproc)" modpost
+            make ARCH=arm64 ${{ matrix.cc }} CROSS_COMPILE=aarch64-linux-gnu- $HCF -j"$(nproc)" modpost
             test -s vmlinux.symvers
             cp vmlinux.symvers Module.symvers
           fi
@@ -445,10 +468,13 @@ jobs:
           done
 
       - name: Verify config matches device
-        if: ${{ matrix.config_file }}
         run: |
           cd kernel-src
           DEV="$GITHUB_WORKSPACE/${{ matrix.config_file }}"
+          if [ -z "${{ matrix.config_file }}" ]; then
+            echo "本行用 kernel 自带 defconfig/gki_defconfig，跳过设备 config 核对"
+            exit 0
+          fi
           bad=0
           for k in CFI_CLANG CFI_ICALL_NORMALIZE_INTEGERS CFI_PERMISSIVE \
                    LTO_NONE RANDSTRUCT_NONE RANDSTRUCT_FULL \

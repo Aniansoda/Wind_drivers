@@ -1,3 +1,6 @@
+#ifdef pr_fmt
+#undef pr_fmt
+#endif
 #define pr_fmt(fmt) KBUILD_MODNAME ": touch-v2: " fmt
 
 #include <linux/atomic.h>
