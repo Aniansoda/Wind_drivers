@@ -129,11 +129,11 @@ jobs:
             host_common: "0"
             no_lto: "0"
             mode: modpost
-          - name: android16-6.12.58-device
+          - name: android16-6.12.58
             kernel_version: "6.12.58"
             urls: >-
               https://github.com/aosp-mirror/kernel_common.git
-            ref: android16-6.12.58_r00
+            ref: android16-6.12-2025-06_r49
             device_sha: "7704a1ae279b"
             config_file: tools/device/config/android16-6.12.58-device.config
             zero_versions: "1"
