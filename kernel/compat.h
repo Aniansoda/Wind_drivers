@@ -60,6 +60,13 @@ static inline struct mm_struct *kh_get_task_mm(struct task_struct *task)
 	get_user_pages_remote(current, mm, start, nr, flags, pages, NULL, NULL)
 #endif
 
+/* 4.19 及更早没有 regs_set_return_value()（4.20 才有），直接写 regs[0] */
+#if (LINUX_VERSION_CODE >= KERNEL_VERSION(4, 20, 0))
+#define kh_regs_set_return_value(regs, v)	regs_set_return_value((regs), (v))
+#else
+#define kh_regs_set_return_value(regs, v)	((regs)->regs[0] = (unsigned long)(v))
+#endif
+
 #define KH_DCACHE_LINE 64
 static inline void kh_dcache_clean_inval_poc(void *addr, size_t size)
 {

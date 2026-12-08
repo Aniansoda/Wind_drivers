@@ -9,6 +9,7 @@
 #include <linux/limits.h>
 #include <asm/ptrace.h>
 #include "process.h"
+#include "compat.h"
 #include "sym.h"
 #define MAX_HIDDEN_FILES 16
 #define MAX_HIDDEN_PIDS  64
@@ -225,7 +226,7 @@ static int hide_gd_ret(struct kretprobe_instance *ri, struct pt_regs *regs)
 		wpos += reclen;
 		rpos += reclen;
 	}
-	regs_set_return_value(regs, wpos);
+	kh_regs_set_return_value(regs, wpos);
 	return 0;
 }
 static const char *const hide_gd_syms[HIDE_GD_MAX] = {
