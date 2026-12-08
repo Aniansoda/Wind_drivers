@@ -24,9 +24,9 @@ jobs:
             cc: "LLVM=1"
             llvmver: "14"
             llvm_unprefixed: "1"
+            host_common: "0"
             no_lto: "1"
             mode: full
-            host_common: "0"
           - name: android12-5.10.198
             kernel_version: "5.10.198"
             urls: >-
@@ -38,9 +38,9 @@ jobs:
             cc: "LLVM=1"
             llvmver: "14"
             llvm_unprefixed: "1"
+            host_common: "0"
             no_lto: "1"
             mode: full
-            host_common: "0"
           - name: android13-5.15.149
             kernel_version: "5.15.149"
             urls: >-
@@ -53,10 +53,9 @@ jobs:
             cc: "LLVM=1"
             llvmver: "14"
             llvm_unprefixed: "1"
+            host_common: "0"
             no_lto: "1"
             mode: full
-            host_common: "0"
-          # ---- 4.x 老内核（非 GKI，用 defconfig；mode=full 才有 Module.symvers） ----
           - name: android11-4.19.157
             kernel_version: "4.19.157"
             urls: >-
@@ -102,10 +101,6 @@ jobs:
             host_common: "1"
             no_lto: "1"
             mode: full
-            no_lto: "1"
-            mode: full
-            no_lto: "1"
-            mode: full
           - name: android14-6.1
             kernel_version: ""
             urls: >-
@@ -117,8 +112,9 @@ jobs:
             cc: "LLVM=-17"
             llvmver: "17"
             llvm_unprefixed: "0"
-            mode: modpost
             host_common: "0"
+            no_lto: "0"
+            mode: modpost
           - name: android15-6.6
             kernel_version: "6.6.66"
             urls: >-
@@ -130,39 +126,38 @@ jobs:
             cc: "LLVM=-18"
             llvmver: "18"
             llvm_unprefixed: "0"
-            mode: modpost
             host_common: "0"
+            no_lto: "0"
+            mode: modpost
           - name: android16-6.12.58-device
             kernel_version: "6.12.58"
-            device_sha: "7704a1ae279b"
-            device_vermagic_prefix: "6.12.58-android16-6-g7704a1ae279b-ab15213644-4k"
             urls: >-
-              https://android.googlesource.com/kernel/common
               https://github.com/aosp-mirror/kernel_common.git
-              https://mirrors.tuna.tsinghua.edu.cn/git/AOSP/kernel/common.git
             ref: android16-6.12.58_r00
-            config: ""
+            device_sha: "7704a1ae279b"
             config_file: tools/device/config/android16-6.12.58-device.config
-            localversion: "-android16-6-g7704a1ae279b-ab15213644-4k"
             zero_versions: "1"
+            config: ""
             cc: "LLVM=-19"
             llvmver: "19"
             llvm_unprefixed: "0"
-            mode: modpost
             host_common: "0"
+            no_lto: "0"
+            mode: modpost
           - name: android17-6.18.21
             kernel_version: "6.18.21"
             urls: >-
               https://android.googlesource.com/kernel/common
-              https://mirrors.tuna.tsinghua.edu.cn/git/AOSP/kernel/common.git
+              https://github.com/aosp-mirror/kernel_common.git
             ref: android17-6.18-2026-06_r82
             zero_versions: "1"
             config: gki_defconfig
             cc: "LLVM=-21"
             llvmver: "21"
             llvm_unprefixed: "0"
-            mode: modpost
             host_common: "0"
+            no_lto: "0"
+            mode: modpost
 
     steps:
       - name: Checkout driver source
