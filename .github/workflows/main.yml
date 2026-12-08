@@ -72,13 +72,13 @@ jobs:
             host_common: "1"
             no_lto: "1"
             mode: full
-          - name: android10-4.14.190
-            kernel_version: "4.14.190"
+          - name: android11-4.19.191
+            kernel_version: "4.19.191"
             urls: >-
               https://kernel.googlesource.com/pub/scm/linux/kernel/git/stable/linux
               https://github.com/torvalds/linux
               https://mirrors.tuna.tsinghua.edu.cn/git/linux-stable.git
-            ref: v4.14.190
+            ref: v4.19.191
             zero_versions: "1"
             config: defconfig
             cc: "LLVM=1"
@@ -87,19 +87,23 @@ jobs:
             host_common: "1"
             no_lto: "1"
             mode: full
-          - name: android9-4.9.186
-            kernel_version: "4.9.186"
+          - name: android11-4.19.113
+            kernel_version: "4.19.113"
             urls: >-
               https://kernel.googlesource.com/pub/scm/linux/kernel/git/stable/linux
               https://github.com/torvalds/linux
               https://mirrors.tuna.tsinghua.edu.cn/git/linux-stable.git
-            ref: v4.9.186
+            ref: v4.19.113
             zero_versions: "1"
             config: defconfig
             cc: "LLVM=1"
             llvmver: "14"
             llvm_unprefixed: "1"
             host_common: "1"
+            no_lto: "1"
+            mode: full
+            no_lto: "1"
+            mode: full
             no_lto: "1"
             mode: full
           - name: android14-6.1

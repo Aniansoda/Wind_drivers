@@ -216,7 +216,9 @@ static int ver3(const char *in, long *maj, long *min, long *pat)
  * 选包顺序（与"刷入器只认大版本、不认小版本"的约定一致）:
  *   1) release 全等                     -> 最精确
  *   2) 主次版本相同（如 6.6）           -> 同版本线里 patch 最大
- *   3) 只比大版本（4 / 5 / 6 …）        -> minor 最接近的，其次 patch 最大
+ *   3) 4 系内核（4.x）：在全部 4.y.z 包里挑**版本号最接近**实机的那个
+ *      （4.19.100 会挑 4.19.113，4.19.200 会挑 4.19.191），距离相同取 patch 大的
+ *   4) 其它大版本（5 / 6 …）只比大版本，minor 最接近、其次 patch 最大
  * 第 3 档就是为了"设备跑的是没编过的 minor（例如 4.19.300 / 6.2.x）也能刷"。
  */
 static const struct wind_payload *pick_payload(const char *release)
@@ -258,7 +260,7 @@ static const struct wind_payload *pick_payload(const char *release)
 			continue;
 		}
 
-		if (rel_maj >= 0) {			/* 第 3 档：只比大版本 */
+		if (rel_maj >= 0) {			/* 第 3/4 档 */
 			long hmaj = -1, hmin = -1, hpat = -1;
 			long gap, pl;
 
@@ -266,7 +268,14 @@ static const struct wind_payload *pick_payload(const char *release)
 				continue;
 			if (hmaj != rel_maj)
 				continue;
-			gap = hmin > rel_min ? hmin - rel_min : rel_min - hmin;
+			if (rel_maj < 5) {
+				/* 4 系：按完整版本号算距离，挑最接近的 */
+				long rv = rel_maj * 1000000 + rel_min * 1000 + rel_pat;
+				long hv = hmaj * 1000000 + hmin * 1000 + hpat;
+				gap = (hv > rv ? hv - rv : rv - hv) / 1000 + 1;
+			} else {
+				gap = hmin > rel_min ? hmin - rel_min : rel_min - hmin;
+			}
 			pl = hpat;
 			if (major_min_gap < 0 || gap < major_min_gap ||
 			    (gap == major_min_gap && pl > major_patch)) {

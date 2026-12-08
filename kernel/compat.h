@@ -55,42 +55,11 @@ static inline struct mm_struct *kh_get_task_mm(struct task_struct *task)
 #elif (LINUX_VERSION_CODE >= KERNEL_VERSION(5, 9, 0))
 #define kh_get_user_pages_remote(mm, start, nr, flags, pages) \
 	get_user_pages_remote(mm, start, nr, flags, pages, NULL, NULL)
-#elif (LINUX_VERSION_CODE >= KERNEL_VERSION(4, 20, 0))
+#else
 #define kh_get_user_pages_remote(mm, start, nr, flags, pages) \
 	get_user_pages_remote(current, mm, start, nr, flags, pages, NULL, NULL)
-#else
-/* 4.9 ~ 4.19: 都没有 locked 指针参数，7 个参数（4.9 也已经是 gup_flags 形式） */
-#define kh_get_user_pages_remote(mm, start, nr, flags, pages) \
-	get_user_pages_remote(current, mm, start, nr, flags, pages, NULL)
 #endif
 
-/* --- 4.9 缺的 API / 常量（后面几个是 4.10~4.17 才有的） --- */
-#ifndef PageTable
-#define PageTable(page)	0		/* 4.10 才提供页表页判定 */
-#endif
-
-#ifndef MAP_FIXED_NOREPLACE
-#define MAP_FIXED_NOREPLACE	MAP_FIXED	/* 4.17 才引入，退化成强制定位 */
-#endif
-
-#if (LINUX_VERSION_CODE < KERNEL_VERSION(4, 12, 0))
-/* 4.12 才有 kvmalloc：老内核退化成 kmalloc（大块走 vmalloc 的分支不启用） */
-static inline void *kh_kvmalloc(size_t size, gfp_t flags)
-{
-	if (size > (8u << 20))
-		return NULL;
-	return kmalloc(size, flags);
-}
-#define kvmalloc(size, flags)	kh_kvmalloc((size), (flags))
-#define kvfree(ptr)		kfree(ptr)
-#endif
-
-/* arm64 thread_struct：5.x 起是 thread.uw.fpsimd_state，4.9~4.19 是 thread.fpsimd_state */
-#if (LINUX_VERSION_CODE >= KERNEL_VERSION(5, 0, 0))
-#define kh_fpsimd_state(thread)	((thread).uw.fpsimd_state)
-#else
-#define kh_fpsimd_state(thread)	((thread).fpsimd_state)
-#endif
 #define KH_DCACHE_LINE 64
 static inline void kh_dcache_clean_inval_poc(void *addr, size_t size)
 {
