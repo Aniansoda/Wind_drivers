@@ -148,19 +148,26 @@ bool wind_is_user_va(struct mm_struct *mm, unsigned long va)
 bool wind_pa_is_ram(phys_addr_t pa)
 {
 	unsigned long pfn = __phys_to_pfn(pa & PAGE_MASK);
-	struct page *page;
 
 	if (!pfn_valid(pfn))
 		return false;
-	page = pfn_to_page(pfn);
-	if (!page)
+	return pfn_to_page(pfn) != NULL;
+}
+/*
+ * 从用户 PTE 翻出来的数据页才走这一档。
+ * 注意不能拿它去过滤页表页: 页表页本身带 PageTable 标志, 而遍历页表时
+ * 必须先把页表页 ioremap 下来 —— 早前把这两件事混在一起, 结果所有
+ * 跨进程读写/clonebp/pagehook 的页表遍历全被自己挡死(实测 ret=-5/-2/-14)。
+ */
+bool wind_pa_is_user_data(phys_addr_t pa)
+{
+	unsigned long pfn = __phys_to_pfn(pa & PAGE_MASK);
+	struct page *page;
+
+	if (!wind_pa_is_ram(pa))
 		return false;
-	/* pfn_valid 是 mem_section 粒度, 段的空洞/保留区/MMIO 也会返回 1;
-	 * 再按 struct page 的标志确认一遍:
-	 *  - Reserved: 空洞、固件保留区、MMIO 区
-	 *  - Table   : 页表页 —— 往里写就是直接改页表, 必崩
-	 *  - 引用计数 0: 已经释放的页, 说明 PTE 是旧的/错的
-	 * 这三个都不拦的话, 一次走错的翻译就能把设备写崩。 */
+	page = pfn_to_page(pfn);
+	/* Reserved: 空洞/固件保留区/MMIO; Table: 页表页; count==0: 已释放 */
 	if (PageReserved(page) || PageTable(page))
 		return false;
 	if (!page_count(page))
@@ -176,7 +183,7 @@ bool wind_pa_may_write(phys_addr_t pa)
 	unsigned long pfn = __phys_to_pfn(pa & PAGE_MASK);
 	struct page *page;
 
-	if (!wind_pa_is_ram(pa))
+	if (!wind_pa_is_user_data(pa))
 		return false;
 	page = pfn_to_page(pfn);
 	/* 6.12 起 page_mapcount() 被撤了(改 folio API), 这里直接读 _mapcount:
@@ -386,7 +393,7 @@ phys_addr_t translate_linear_address(struct mm_struct *mm, uintptr_t va)
 			tv = __pte(v);
 			pa = (phys_addr_t)(pte_pfn(tv) << PAGE_SHIFT) +
 			     (va & (PAGE_SIZE - 1));
-			if (!wind_pa_is_ram(pa & PAGE_MASK))
+			if (!wind_pa_is_user_data(pa & PAGE_MASK))
 				return 0;
 			wind_tr_store(va_page, pa & PAGE_MASK);
 			return pa;
@@ -403,7 +410,7 @@ phys_addr_t translate_linear_address(struct mm_struct *mm, uintptr_t va)
 	pa = (phys_addr_t)(pte_pfn(wind_ptep_get(pte)) << PAGE_SHIFT) +
 	     (va & (PAGE_SIZE - 1));
 	wind_unmap_phys(&m);
-	if (!wind_pa_is_ram(pa & PAGE_MASK))
+	if (!wind_pa_is_user_data(pa & PAGE_MASK))
 		return 0;
 	wind_tr_store(va_page, pa & PAGE_MASK);
 	return pa;
@@ -1397,6 +1404,7 @@ static bool wind_self_read(uintptr_t src, void __user *dst, size_t size)
 
 	if (!size || src + size < src)
 		return false;
+	atomic64_inc(&g_stat_reads);
 	tmp = kvmalloc(min_t(size_t, size, (size_t)WIND_SELF_CHUNK), GFP_KERNEL);
 	if (!tmp)
 		return false;

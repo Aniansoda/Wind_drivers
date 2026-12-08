@@ -11,6 +11,7 @@ void pagehook_module_exit(void);
 int  pagehook_install(struct mm_struct *mm, u64 addr, const u8 *patch, u32 patch_len);
 int  pagehook_remove(struct mm_struct *mm, u64 addr);
 int  pagehook_set_view(struct mm_struct *mm, u64 addr, u32 view);
+bool pagehook_page_armed(u64 addr);
 void pagehook_get_stat(PAGEHOOK_STAT *out);
 struct pt_regs;
 int ph_el0_sync_core(struct pt_regs *uregs);

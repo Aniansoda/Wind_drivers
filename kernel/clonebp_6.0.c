@@ -31,6 +31,7 @@ extern bool g_wind_unloading;
 #include "compat.h"
 #include "el0t.h"
 #include "clonebp.h"
+#include "pagehook.h"
 #include "emo_vm.h"
 bool g_wind_fp_writeback = true;
 module_param_named(wind_fp_writeback, g_wind_fp_writeback, bool, 0644);
@@ -560,6 +561,8 @@ static int cb6_add_one(struct mm_struct *mm, u32 pid,
 	 * 时(结构布局对不上/内核线程)所有合法地址都会被判死, 改用兜底判定 */
 	if (!wind_is_user_va(mm, (unsigned long)addr))
 		return -EFAULT;
+	if (pagehook_page_armed(addr))
+		return -EBUSY;		/* 同一页已被 pagehook 挂住 */
 	slot = cb6_slot_get(pid, insn, &is_new);
 	if (!slot)
 		return -ENOSPC;
@@ -658,6 +661,21 @@ out_free:
 	/* 客户端契约(自测/App 都按这个判): 返回实际装上的点数, >=1 才算成功;
 	 * 一个都没装上才回错误码。旧代码成功也返回 0, 于是永远 FAIL。 */
 	return ok ? ok : ret;
+}
+/*
+ * 同一页不能同时被 clonebp 和 pagehook 挂: 两边都是靠"改这一页的 PTE +
+ * 共享 el0 同步钩子"来拦取的, 一起挂会互相踩 PTE/影子页, 表现为随机崩。
+ * 这里给 pagehook 一侧做互斥查询。
+ */
+bool clonebp_page_armed(unsigned long va)
+{
+	u64 page = (u64)va & CB6_VA_MASK;
+	int i;
+
+	for (i = 0; i < CB6_SLOTS; i++)
+		if (READ_ONCE(g_slots[i].active) && g_slots[i].page == page)
+			return true;
+	return false;
 }
 int clonebp_del_slot(uint32_t pid, uint32_t index)
 {

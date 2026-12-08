@@ -336,6 +336,9 @@ static long dispatch_ioctl(unsigned int cmd, unsigned long arg)
 		if (!req.patch_buffer || !req.patch_size ||
 		    req.patch_size > PAGE_HOOK_PATCH_MAX)
 			return -EINVAL;
+		/* 同一页不能同时被 clonebp 和 pagehook 挂 */
+		if (clonebp_page_armed(req.address))
+			return -EBUSY;
 		kbuf = kmalloc(req.patch_size, GFP_KERNEL);
 		if (!kbuf)
 			return -ENOMEM;

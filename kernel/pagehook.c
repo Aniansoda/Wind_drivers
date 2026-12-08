@@ -122,6 +122,16 @@ static void ph_flush_page_local(struct mm_struct *mm, unsigned long va)
 		ph_flush_va_local(va);
 	preempt_enable();
 }
+bool pagehook_page_armed(u64 addr)
+{
+	u64 page = addr & PAGE_MASK;
+	int i;
+
+	for (i = 0; i < g_ph_page_cnt; ++i)
+		if (g_ph_pages[i].inited && g_ph_pages[i].va_page == page)
+			return true;
+	return false;
+}
 static struct ph_page *ph_find(u64 page_base)
 {
 	int i;

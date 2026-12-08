@@ -40,6 +40,7 @@ void wind_tr_cache_purge(void);
 phys_addr_t translate_linear_address(struct mm_struct *mm, uintptr_t va);
 bool wind_is_user_va(struct mm_struct *mm, unsigned long va);
 bool wind_pa_is_ram(phys_addr_t pa);
+bool wind_pa_is_user_data(phys_addr_t pa);
 bool wind_pa_may_write(phys_addr_t pa);
 int wind_xfer_last(char *buf, size_t len);
 u64 wind_pte_read_cached(struct mm_struct *mm, unsigned long va, int *err);

@@ -71,5 +71,6 @@ int tlbp_rearm_index(uint32_t pid, uint32_t index);
 int clonebp_del_slot(uint32_t pid, uint32_t index);
 int clonebp_rearm_slot(uint32_t pid, uint32_t index);
 int clonebp_last_error(char *buf, size_t len);
+bool clonebp_page_armed(unsigned long va);
 #endif
 #endif
