@@ -67,6 +67,13 @@ static inline struct mm_struct *kh_get_task_mm(struct task_struct *task)
 #define kh_regs_set_return_value(regs, v)	((regs)->regs[0] = (unsigned long)(v))
 #endif
 
+/* arm64 thread_struct：5.x 起是 thread.uw.fpsimd_state，4.x 是 thread.fpsimd_state */
+#if (LINUX_VERSION_CODE >= KERNEL_VERSION(5, 0, 0))
+#define kh_fpsimd_state(thread)	((thread).uw.fpsimd_state)
+#else
+#define kh_fpsimd_state(thread)	((thread).fpsimd_state)
+#endif
+
 #define KH_DCACHE_LINE 64
 static inline void kh_dcache_clean_inval_poc(void *addr, size_t size)
 {

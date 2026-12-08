@@ -135,7 +135,7 @@ jobs:
               https://github.com/aosp-mirror/kernel_common.git
             ref: android16-6.12-2025-06_r49
             zero_versions: "1"
-            config: ""
+            config: gki_defconfig
             cc: "LLVM=-19"
             llvmver: "19"
             llvm_unprefixed: "0"
