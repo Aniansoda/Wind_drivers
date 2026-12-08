@@ -21,7 +21,7 @@
  * 协议 (TCP, 每帧 = [u32 LE 长度][密文||16字节tag]):
  *   请求明文 = [u32 seq][u32 op][payload...]
  *   响应明文 = [u32 seq][i64 result][u32 out_len][out bytes]
- *   nonce(12B) = [u64 大端计数][u32 方向], 方向 0=请求 1=响应, 计数从 1 起。
+ *   nonce(12B) = [u64 大端计数][u32 方向], 方向 0=请求 1=响应, 计数从 1 起
  */
 
 #include <stdio.h>
