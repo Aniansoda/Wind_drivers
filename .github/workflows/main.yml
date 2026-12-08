@@ -428,13 +428,18 @@ jobs:
             aarch64-linux-gnu-gcc --version | head -1
           fi
           HCF=""; [ "${{ matrix.host_common }}" = "1" ] && HCF="HOSTCFLAGS=-fcommon -w"
-          make ARCH=arm64 ${{ matrix.cc }} CROSS_COMPILE=aarch64-linux-gnu- $HCF -j"$(nproc)" -O modules_prepare \
+          OMK="-O"; [ "${{ matrix.host_common }}" = "1" ] && OMK=""
+          make ARCH=arm64 ${{ matrix.cc }} CROSS_COMPILE=aarch64-linux-gnu- $HCF -j"$(nproc)" $OMK modules_prepare \
             > /tmp/prepare.log 2>&1 \
             || { echo "=== prepare FAILED, tail 120 lines ==="; tail -120 /tmp/prepare.log; exit 1; }
 
       - name: Get Module.symvers
         run: |
           cd kernel-src
+          # kbuild 的 HOSTCFLAGS 是 := 赋值，环境变量会被 Makefile 覆盖，
+          # 必须作为 make 的命令行变量传；4.x 的 dtc 需要 -fcommon
+          HCF=""
+          [ "${{ matrix.host_common }}" = "1" ] && HCF="HOSTCFLAGS=-fcommon -w"
           if [ "${{ matrix.mode }}" = "full" ]; then
             make ARCH=arm64 ${{ matrix.cc }} CROSS_COMPILE=aarch64-linux-gnu- $HCF -j"$(nproc)" modules \
               || echo "!! 完整构建非零退出，先看有没有 symvers"
@@ -516,7 +521,7 @@ jobs:
           mkdir -p kernel-src/drivers/wind
           cp -r kernel/* kernel-src/drivers/wind/
           cd kernel-src
-          make ARCH=arm64 ${{ matrix.cc }} CROSS_COMPILE=aarch64-linux-gnu- -j"$(nproc)" M=drivers/wind modules
+          make ARCH=arm64 ${{ matrix.cc }} CROSS_COMPILE=aarch64-linux-gnu- $HCF -j"$(nproc)" M=drivers/wind modules
 
       - name: Zero __versions (no-CRC route)
         if: matrix.zero_versions
