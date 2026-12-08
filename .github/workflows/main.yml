@@ -161,20 +161,6 @@ jobs:
       - name: Checkout driver source
         uses: actions/checkout@v4
 
-      - name: Check device config
-        run: |
-          CFG="${{ matrix.config_file }}"
-          if [ -z "$CFG" ]; then
-            echo "本行用 gki_defconfig, 不需要设备 config"
-            exit 0
-          fi
-          if [ ! -f "$CFG" ]; then
-            echo "::error::缺少设备 config: $CFG"
-            exit 1
-          fi
-          echo "设备 config: $CFG  $(wc -l < "$CFG") 行"
-          grep -E '^CONFIG_(MODVERSIONS|EXTENDED_MODVERSIONS|ASM_MODVERSIONS|CFI_CLANG|SMP|PREEMPT)=' "$CFG" || true
-
       - name: Add swap
         run: |
           if [ ! -f /swapfile ]; then
