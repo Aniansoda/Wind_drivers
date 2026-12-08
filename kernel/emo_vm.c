@@ -143,7 +143,7 @@ void emo_vm_ctx_sync(struct emo_ctx *ctx, struct pt_regs *regs, void *page)
 	ctx->sp = regs->sp;
 	ctx->pc = regs->pc;
 	if (wind_fpsimd_preserve_current_state())
-		memcpy(ctx->fpsimd, &current->thread.uw.fpsimd_state,
+		memcpy(ctx->fpsimd, &kh_fpsimd_state(current->thread),
 		       sizeof(ctx->fpsimd));
 	ctx->page_va = regs->pc & ~0xfffULL;
 	ctx->page_pte = page ? *(u64 *)page : 0;

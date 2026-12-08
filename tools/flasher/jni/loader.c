@@ -183,17 +183,57 @@ static long patch_level(const char *in)
 	return -1;
 }
 
-/* 先找版本段全等, 再退回同版本线; 同线里取 patch 最大的那条 */
+/* 取版本号的三段: "6.6.118" -> {6,6,118}; 解析不到返回 -1 */
+static int ver3(const char *in, long *maj, long *min, long *pat)
+{
+	long v[3] = { 0, 0, 0 };
+	int seg = 0;
+
+	if (!in)
+		return -1;
+	while (*in) {
+		if (*in >= '0' && *in <= '9') {
+			v[seg] = v[seg] * 10 + (*in - '0');
+			in++;
+			continue;
+		}
+		if (*in == '.' && seg < 2) {
+			seg++;
+			in++;
+			continue;
+		}
+		break;			/* 遇到 '-'（android 后缀）等就停 */
+	}
+	if (seg == 0 && v[0] == 0)
+		return -1;
+	*maj = v[0];
+	*min = v[1];
+	*pat = v[2];
+	return 0;
+}
+
+/*
+ * 选包顺序（与"刷入器只认大版本、不认小版本"的约定一致）:
+ *   1) release 全等                     -> 最精确
+ *   2) 主次版本相同（如 6.6）           -> 同版本线里 patch 最大
+ *   3) 只比大版本（4 / 5 / 6 …）        -> minor 最接近的，其次 patch 最大
+ * 第 3 档就是为了"设备跑的是没编过的 minor（例如 4.19.300 / 6.2.x）也能刷"。
+ */
 static const struct wind_payload *pick_payload(const char *release)
 {
 	char want[8];
 	const struct wind_payload *exact = NULL;
 	const struct wind_payload *loose = NULL;
+	const struct wind_payload *major = NULL;
 	long loose_patch = -1;
+	long rel_maj = -1, rel_min = -1, rel_pat = -1;
+	long major_min_gap = -1;
+	long major_patch = -1;
 	int i;
 
 	if (major_minor(release, want, sizeof(want)) != 0)
 		return NULL;
+	ver3(release, &rel_maj, &rel_min, &rel_pat);
 
 	for (i = 0; i < wind_payload_cnt; i++) {
 		char have[8];
@@ -207,18 +247,40 @@ static const struct wind_payload *pick_payload(const char *release)
 		}
 		if (major_minor(p->kver, have, sizeof(have)) != 0)
 			continue;
-		if (strcmp(have, want) != 0)
-			continue;
-		{
+
+		if (!strcmp(have, want)) {		/* 第 2 档：同主次版本 */
 			long pl = patch_level(p->kver);
 
 			if (pl > loose_patch) {
 				loose_patch = pl;
 				loose = p;
 			}
+			continue;
+		}
+
+		if (rel_maj >= 0) {			/* 第 3 档：只比大版本 */
+			long hmaj = -1, hmin = -1, hpat = -1;
+			long gap, pl;
+
+			if (ver3(p->kver, &hmaj, &hmin, &hpat) != 0)
+				continue;
+			if (hmaj != rel_maj)
+				continue;
+			gap = hmin > rel_min ? hmin - rel_min : rel_min - hmin;
+			pl = hpat;
+			if (major_min_gap < 0 || gap < major_min_gap ||
+			    (gap == major_min_gap && pl > major_patch)) {
+				major_min_gap = gap;
+				major_patch = pl;
+				major = p;
+			}
 		}
 	}
-	return exact ? exact : loose;
+	if (exact)
+		return exact;
+	if (loose)
+		return loose;
+	return major;			/* 大版本兜底 */
 }
 
 struct modinfo_loc {

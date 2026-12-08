@@ -10,7 +10,11 @@
 #include <linux/perf_event.h>
 #include <linux/hw_breakpoint.h>
 #include <linux/sched.h>
+/* 4.9 没有 linux/sched/mm.h（4.11 才拆出去），统一用版本宏兜住 */
+#include <linux/version.h>
+#if (LINUX_VERSION_CODE >= KERNEL_VERSION(4, 11, 0))
 #include <linux/sched/mm.h>
+#endif
 #include <linux/mm.h>
 #include <linux/uaccess.h>
 #include <linux/mman.h>

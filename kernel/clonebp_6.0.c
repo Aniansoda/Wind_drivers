@@ -4,7 +4,11 @@ extern bool g_wind_unloading;
 #include <linux/slab.h>
 #include <linux/mm.h>
 #include <linux/sched.h>
+/* 4.9 没有 linux/sched/mm.h（4.11 才拆出去），统一用版本宏兜住 */
+#include <linux/version.h>
+#if (LINUX_VERSION_CODE >= KERNEL_VERSION(4, 11, 0))
 #include <linux/sched/mm.h>
+#endif
 #include <linux/sched/task.h>
 #include <linux/mmu_context.h>
 #include <linux/spinlock.h>
@@ -388,7 +392,7 @@ static void cb6_fp_save(struct cb6_slot *slot)
 		return;
 	if (!wind_fpsimd_preserve_current_state())
 		return;
-	memcpy(slot->fpsimd, &current->thread.uw.fpsimd_state, sizeof(slot->fpsimd));
+	memcpy(slot->fpsimd, &kh_fpsimd_state(current->thread), sizeof(slot->fpsimd));
 }
 static void cb6_fp_apply(struct cb6_slot *slot)
 {
@@ -409,7 +413,7 @@ static void cb6_fp_restore(struct cb6_slot *slot)
 		return;
 	if (!wind_fpsimd_preserve_current_state())
 		return;
-	memcpy(&current->thread.uw.fpsimd_state, slot->fpsimd, sizeof(slot->fpsimd));
+	memcpy(&kh_fpsimd_state(current->thread), slot->fpsimd, sizeof(slot->fpsimd));
 }
 static void cb6_push_record(struct cb6_slot *slot, struct pt_regs *regs)
 {

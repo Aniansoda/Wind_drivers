@@ -5,7 +5,9 @@
 #include <linux/rwsem.h>
 #include <linux/io.h>
 #include <linux/sched.h>
+#if (LINUX_VERSION_CODE >= KERNEL_VERSION(4, 11, 0))
 #include <linux/sched/mm.h>
+#endif
 #include <linux/highmem.h>
 #include <asm/cacheflush.h>
 #include <asm/cache.h>
@@ -53,9 +55,26 @@ static inline struct mm_struct *kh_get_task_mm(struct task_struct *task)
 #elif (LINUX_VERSION_CODE >= KERNEL_VERSION(5, 9, 0))
 #define kh_get_user_pages_remote(mm, start, nr, flags, pages) \
 	get_user_pages_remote(mm, start, nr, flags, pages, NULL, NULL)
-#else
+#elif (LINUX_VERSION_CODE >= KERNEL_VERSION(4, 20, 0))
 #define kh_get_user_pages_remote(mm, start, nr, flags, pages) \
 	get_user_pages_remote(current, mm, start, nr, flags, pages, NULL, NULL)
+#elif (LINUX_VERSION_CODE >= KERNEL_VERSION(4, 14, 0))
+/* 4.14 ~ 4.19: 少了 locked 指针参数 */
+#define kh_get_user_pages_remote(mm, start, nr, flags, pages) \
+	get_user_pages_remote(current, mm, start, nr, flags, pages, NULL)
+#else
+/* 4.9: 还没有 gup_flags，write/force 是两个独立 int */
+#define kh_get_user_pages_remote(mm, start, nr, flags, pages) \
+	get_user_pages_remote(current, mm, start, nr, \
+			      (int)((flags) & FOLL_WRITE), \
+			      (int)((flags) & FOLL_FORCE), pages, NULL)
+#endif
+
+/* arm64 thread_struct：5.x 起是 thread.uw.fpsimd_state，4.9~4.19 是 thread.fpsimd_state */
+#if (LINUX_VERSION_CODE >= KERNEL_VERSION(5, 0, 0))
+#define kh_fpsimd_state(thread)	((thread).uw.fpsimd_state)
+#else
+#define kh_fpsimd_state(thread)	((thread).fpsimd_state)
 #endif
 #define KH_DCACHE_LINE 64
 static inline void kh_dcache_clean_inval_poc(void *addr, size_t size)

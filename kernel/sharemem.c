@@ -6,7 +6,11 @@ extern bool g_wind_unloading;
 #include <linux/version.h>
 #include <linux/mman.h>
 #include <linux/sched.h>
+/* 4.9 没有 linux/sched/mm.h（4.11 才拆出去），统一用版本宏兜住 */
+#include <linux/version.h>
+#if (LINUX_VERSION_CODE >= KERNEL_VERSION(4, 11, 0))
 #include <linux/sched/mm.h>
+#endif
 #include <linux/sched/task.h>
 #include <linux/kthread.h>
 #include <linux/wait.h>
