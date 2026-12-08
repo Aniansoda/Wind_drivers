@@ -267,6 +267,10 @@ static void cb6_drop_all_pages(void)
 	kh_mmap_read_unlock(mm);
 	cb6_unpin_all();
 }
+/*
+ * emo tlbp_page_matches 原样：必须仍是 VALID + 带私有 MARK + 带 UXN 陷阱位，
+ * 且映射的物理页没变（别人 mmap/munmap 过就不能再认）
+ */
 static bool cb6_page_matches(struct cb6_page *pg, struct mm_struct *mm)
 {
 	u64 pte;
@@ -274,7 +278,11 @@ static bool cb6_page_matches(struct cb6_page *pg, struct mm_struct *mm)
 	if (!mm || !pg || !pg->pin.valid)
 		return false;
 	pte = (u64)wind_pte_pin_get(&pg->pin);
-	if (!(pte & CB6_PTE_UXN))
+	if (!(pte & 1))				/* PTE_VALID */
+		return false;
+	if ((pte & CB6_PTE_MARK) != CB6_PTE_MARK)	/* 私有标记 */
+		return false;
+	if ((pte & CB6_PTE_UXN) != CB6_PTE_UXN)	/* 陷阱位 */
 		return false;
 	if ((pte & KH_PTE_PA_MASK) != (pg->orig_pte & KH_PTE_PA_MASK))
 		return false;
@@ -342,12 +350,23 @@ int tlbp_rearm_index(uint32_t pid, uint32_t index)
 		cb6_page_release(pg);
 		return -EFAULT;
 	}
+	/*
+	 * emo tlbp_rearm_index 原样：
+	 *   已带 PRIVATE MARK -> 说明陷阱已经在我们手里, 只刷新 orig_pte(幂等)
+	 *   未带            -> orig_pte 捕获干净的 PTE, 然后写回 UXN|MARK
+	 */
 	spin_lock_irqsave(&g_tlbp_lock, flags);
-	pg->orig_pte = pte & ~CB6_PTE_UXN;
+	if (pte & CB6_PTE_MARK) {
+		pg->orig_pte = pte & ~CB6_PTE_UXN;
+		pg->active = 1;
+		spin_unlock_irqrestore(&g_tlbp_lock, flags);
+		kh_mmap_read_unlock(mm);
+		return 0;
+	}
+	pg->orig_pte = pte;
 	pg->active = 1;
 	spin_unlock_irqrestore(&g_tlbp_lock, flags);
-	if (!(pte & CB6_PTE_UXN))	/* 已带标记 = 幂等成功 */
-		cb6_set_pte_now(pg, pte | CB6_PTE_UXN);
+	cb6_set_pte_now(pg, pte | CB6_PTE_UXN | CB6_PTE_MARK);
 	kh_mmap_read_unlock(mm);
 	return 0;
 }

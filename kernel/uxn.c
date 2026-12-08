@@ -1,0 +1,242 @@
+/*
+ * uxn.c —— UXN(EL0 execute-never) 页级拦截接口
+ *
+ * 只做三件事：把某页 PTE 打上 UXN|MARK（取指就会 instruction abort）、
+ * 还原原始 PTE、查询当前状态。PTE 读写与 TLB 刷新复用 memory.c 的
+ * wind_pte_read_cached / wind_pte_write_cached（后者自带 tlbi vaae1is/vale1is）。
+ */
+#define pr_fmt(fmt) KBUILD_MODNAME ": uxn: " fmt
+
+#include <linux/errno.h>
+#include <linux/mm.h>
+#include <linux/pid.h>
+#include <linux/sched.h>
+#include <linux/sched/mm.h>
+#include <linux/slab.h>
+#include <linux/spinlock.h>
+#include <linux/string.h>
+#include <linux/uaccess.h>
+
+#include "compat.h"
+#include "memory.h"
+#include "uxn.h"
+
+struct uxn_page {
+	unsigned long va;		/* 页基址，0 = 空闲     */
+	u64 orig_pte;			/* 原始 PTE（无 UXN）    */
+	__s32 pid;			/* 属于哪个进程，卸载时用来还原 */
+	u8  active;			/* 1 = 已置 UXN|MARK     */
+	u8  pad[3];
+};
+
+static DEFINE_SPINLOCK(g_uxn_lock);
+static struct uxn_page g_uxn_pages[UXN_MAX_PAGES];
+static bool g_uxn_inited;
+
+static struct uxn_page *uxn_find(unsigned long va_page)
+{
+	int i;
+
+	for (i = 0; i < UXN_MAX_PAGES; i++)
+		if (g_uxn_pages[i].va == va_page && va_page)
+			return &g_uxn_pages[i];
+	return NULL;
+}
+
+static struct uxn_page *uxn_free(void)
+{
+	int i;
+
+	for (i = 0; i < UXN_MAX_PAGES; i++)
+		if (!g_uxn_pages[i].va)
+			return &g_uxn_pages[i];
+	return NULL;
+}
+
+static struct mm_struct *uxn_mm_of(__s32 pid)
+{
+	struct task_struct *task;
+	struct mm_struct *mm;
+
+	if (pid <= 0) {
+		mm = current->mm;
+		if (mm)
+			mmget(mm);
+		return mm;
+	}
+
+	rcu_read_lock();
+	task = pid_task(find_vpid(pid), PIDTYPE_PID);
+	if (task)
+		get_task_struct(task);
+	rcu_read_unlock();
+	if (!task)
+		return NULL;
+
+	mm = kh_get_task_mm(task);
+	put_task_struct(task);
+	return mm;
+}
+
+int uxn_module_init(void)
+{
+	spin_lock_bh(&g_uxn_lock);
+	memset(g_uxn_pages, 0, sizeof(g_uxn_pages));
+	spin_unlock_bh(&g_uxn_lock);
+	g_uxn_inited = true;
+	return 0;
+}
+
+void uxn_module_exit(void)
+{
+	int i;
+
+	/* 卸载前尽力还原：记着 pid，能拿到 mm 就把原始 PTE 写回去 */
+	for (i = 0; i < UXN_MAX_PAGES; i++) {
+		struct uxn_page pg;
+		struct mm_struct *mm;
+
+		spin_lock_bh(&g_uxn_lock);
+		pg = g_uxn_pages[i];
+		spin_unlock_bh(&g_uxn_lock);
+		if (!pg.va || !pg.active || !pg.orig_pte)
+			continue;
+
+		mm = uxn_mm_of(pg.pid);
+		if (!mm)
+			continue;
+		wind_pte_write_cached(mm, pg.va, UXN_BIT | UXN_MARK, pg.orig_pte);
+		mmput(mm);
+	}
+
+	spin_lock_bh(&g_uxn_lock);
+	memset(g_uxn_pages, 0, sizeof(g_uxn_pages));
+	spin_unlock_bh(&g_uxn_lock);
+	g_uxn_inited = false;
+}
+
+int uxn_page_armed(unsigned long va)
+{
+	struct uxn_page *pg;
+
+	spin_lock_bh(&g_uxn_lock);
+	pg = uxn_find(va & ~0xfffUL);
+	spin_unlock_bh(&g_uxn_lock);
+	return pg && pg->active;
+}
+
+long uxn_control(void __user *arg)
+{
+	struct uxn_request req;
+	struct uxn_page *pg;
+	struct mm_struct *mm;
+	unsigned long va_page;
+	u64 pte = 0;
+	int err = 0, ret = 0;
+
+	if (!g_uxn_inited)
+		return -ENODEV;
+	if (!arg)
+		return -EINVAL;
+	if (copy_from_user(&req, arg, sizeof(req)))
+		return -EFAULT;
+	if (!req.addr)
+		return -EINVAL;
+
+	va_page = (unsigned long)req.addr & ~0xfffUL;
+
+	mm = uxn_mm_of(req.pid);
+	if (!mm)
+		return -ESRCH;
+	if (!wind_is_user_va(mm, (unsigned long)req.addr)) {
+		mmput(mm);
+		return -EFAULT;
+	}
+
+	switch (req.action) {
+	case UXN_ACTION_ARM:
+		spin_lock_bh(&g_uxn_lock);
+		pg = uxn_find(va_page);
+		if (!pg) {
+			pg = uxn_free();
+			if (pg) {
+				pg->va = va_page;
+				pg->active = 0;
+				pg->orig_pte = 0;
+			}
+		}
+		spin_unlock_bh(&g_uxn_lock);
+		if (!pg) {
+			ret = -ENOSPC;
+			break;
+		}
+
+		pte = wind_pte_read_cached(mm, va_page, &err);
+		if (err || !(pte & 1)) {
+			ret = -EFAULT;
+			break;
+		}
+		spin_lock_bh(&g_uxn_lock);
+		if (!(pte & UXN_MARK))
+			pg->orig_pte = pte & ~UXN_BIT;
+		pg->pid = req.pid;
+		pg->active = 1;
+		spin_unlock_bh(&g_uxn_lock);
+
+		if (!(pte & UXN_BIT)) {
+			ret = wind_pte_write_cached(mm, va_page,
+						    UXN_BIT | UXN_MARK,
+						    pte | UXN_BIT | UXN_MARK);
+			if (ret)
+				break;
+		}
+		req.state = 1;
+		req.orig_pte = pg->orig_pte;
+		break;
+
+	case UXN_ACTION_DISARM:
+		spin_lock_bh(&g_uxn_lock);
+		pg = uxn_find(va_page);
+		spin_unlock_bh(&g_uxn_lock);
+		if (!pg) {
+			ret = -ENOENT;
+			break;
+		}
+		if (pg->active && pg->orig_pte)
+			ret = wind_pte_write_cached(mm, va_page,
+						    UXN_BIT | UXN_MARK,
+						    pg->orig_pte);
+		spin_lock_bh(&g_uxn_lock);
+		pg->active = 0;
+		pg->orig_pte = 0;
+		pg->va = 0;
+		spin_unlock_bh(&g_uxn_lock);
+		req.state = 0;
+		break;
+
+	case UXN_ACTION_QUERY:
+		spin_lock_bh(&g_uxn_lock);
+		pg = uxn_find(va_page);
+		if (pg) {
+			req.state = pg->active ? 1 : 0;
+			req.orig_pte = pg->orig_pte;
+		} else {
+			req.state = 0;
+			req.orig_pte = 0;
+		}
+		spin_unlock_bh(&g_uxn_lock);
+		break;
+
+	default:
+		ret = -EINVAL;
+		break;
+	}
+
+	mmput(mm);
+
+	if (ret)
+		return ret;
+	if (copy_to_user(arg, &req, sizeof(req)))
+		return -EFAULT;
+	return 0;
+}

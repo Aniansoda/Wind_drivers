@@ -26,6 +26,7 @@
 #include "pagehook.h"
 #include "sharemem.h"
 #include "modhide.h"
+#include "ks_api.h"
 #include <linux/rcupdate.h>
 bool g_wind_unloading;
 static struct driver_session *g_sess;
@@ -421,6 +422,28 @@ static long dispatch_ioctl(unsigned int cmd, unsigned long arg)
 		kfree(kbuf);
 		return n;
 	}
+	case OP_TOUCH:
+		return ks_api_touch((void __user *)arg);
+	case OP_TOUCH_STATUS:
+		return ks_api_touch_status((void __user *)arg);
+	case OP_TOUCH_V2:
+		return ks_api_touch_v2((void __user *)arg);
+	case OP_KSGYRO_SETUP:
+		return ks_api_ksgyro_setup((void __user *)arg);
+	case OP_KSGYRO_MOTION:
+		return ks_api_ksgyro_motion((void __user *)arg);
+	case OP_KSGYRO_GET:
+		return ks_api_ksgyro_get((void __user *)arg);
+	case OP_KSGYRO_DISABLE:
+		return ks_api_ksgyro_disable();
+	case OP_UDP_INIT:
+		return ks_api_udp_init((void __user *)arg);
+	case OP_UDP_READ:
+		return ks_api_udp_read((void __user *)arg);
+	case OP_UDP_STOP:
+		return ks_api_udp_stop();
+	case OP_UXN:
+		return ks_api_uxn((void __user *)arg);
 	case OP_PARAS_STATE:
 	{
 		PARAS_STATE st;
@@ -506,6 +529,7 @@ static int __init driver_entry(void)
 	}
 	if (windcfg_hide_driver_on())
 		wind_modhide_init();
+	ks_api_init();
 	return 0;
 }
 static void __exit driver_unload(void)
@@ -522,6 +546,8 @@ static void __exit driver_unload(void)
 	printk("[+] wind: -hide\n");
 	ace_exit();
 	printk("[+] wind: -ace\n");
+	ks_api_exit();
+	printk("[+] wind: -ks\n");
 	sharemem_module_exit();
 	pagehook_module_exit();
 	clonebp_module_exit();

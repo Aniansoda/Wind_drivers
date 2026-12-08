@@ -47,6 +47,18 @@ enum OPERATIONS
 	OP_MODULE_STATE         = WIND_OP_BASE + 0x62,
 	OP_DIAG                 = WIND_OP_BASE + 0x63,
 	OP_PARAS_STATE          = WIND_OP_BASE + 0x64,
+	/* ---- KS(1) 移植模块 ---- */
+	OP_TOUCH                = WIND_OP_BASE + 0x70,	/* 触摸按下/抬起        */
+	OP_TOUCH_STATUS         = WIND_OP_BASE + 0x71,	/* 触摸状态快照         */
+	OP_TOUCH_V2             = WIND_OP_BASE + 0x72,	/* 触摸 v2（事件缓存池）*/
+	OP_KSGYRO_SETUP         = WIND_OP_BASE + 0x73,	/* uprobe 陀螺仪-安装   */
+	OP_KSGYRO_MOTION        = WIND_OP_BASE + 0x74,	/* uprobe 陀螺仪-注入   */
+	OP_KSGYRO_GET           = WIND_OP_BASE + 0x75,	/* uprobe 陀螺仪-状态   */
+	OP_KSGYRO_DISABLE       = WIND_OP_BASE + 0x76,	/* uprobe 陀螺仪-卸载   */
+	OP_UDP_INIT             = WIND_OP_BASE + 0x77,	/* UDP 抓包-开始        */
+	OP_UDP_READ             = WIND_OP_BASE + 0x78,	/* UDP 抓包-取包        */
+	OP_UDP_STOP             = WIND_OP_BASE + 0x79,	/* UDP 抓包-停止        */
+	OP_UXN                  = WIND_OP_BASE + 0x7A,	/* UXN 页级拦截接口     */
 };
 enum READ_MODE
 {
