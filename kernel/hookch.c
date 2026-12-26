@@ -101,6 +101,19 @@ static int chan_install = 1;
  *   3 定位 sys_call_table 后返回
  */
 static int chan_step;
+
+/*
+ * 直接由用户态传入符号地址，绕开模块内的 kprobe/kallsyms 解析。
+ * root 可以直接 grep /proc/kallsyms 取值，比模块自己去解析更可靠：
+ * kprobe 解析出来的指针若非法，第一次调用就会跳飞重启。
+ */
+static unsigned long sct_addr;
+module_param(sct_addr, ulong, 0444);
+MODULE_PARM_DESC(sct_addr, "sys_call_table 地址（16 进制）");
+
+static unsigned long ioctl_addr;
+module_param(ioctl_addr, ulong, 0444);
+MODULE_PARM_DESC(ioctl_addr, "__arm64_sys_ioctl 地址（16 进制）");
 module_param_named(chan_step, chan_step, int, 0444);
 MODULE_PARM_DESC(chan_step, "0完整 1立即返回 2只解析入口 3只定位表");
 module_param_named(chan_install, chan_install, int, 0444);
@@ -388,7 +401,9 @@ static int table_install(void)
 	unsigned long shim = (unsigned long)wind_table_c;
 	int r;
 
-	sct = wind_kallsyms_lookup_name("sys_call_table");
+	sct = READ_ONCE(sct_addr);
+	if (!sct)
+		sct = wind_kallsyms_lookup_name("sys_call_table");
 	if (!sct) {
 		hook_log(PFX "kallsyms 取不到 sys_call_table\n");
 		return -ENOENT;
@@ -522,7 +537,9 @@ int wind_hook_install(void)
 		return 0;
 	}
 
-	target = wind_kallsyms_lookup_name("__arm64_sys_ioctl.cfi_jt");
+	target = READ_ONCE(ioctl_addr);
+	if (!target)
+		target = wind_kallsyms_lookup_name("__arm64_sys_ioctl.cfi_jt");
 	if (!target)
 		target = wind_kallsyms_lookup_name("__arm64_sys_ioctl");
 	if (!target)
