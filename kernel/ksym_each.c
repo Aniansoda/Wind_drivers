@@ -17,10 +17,15 @@
  * 可定位的失败，而不是运行期崩溃。
  */
 
+/*
+ * 用弱引用：并非所有内核都导出这个符号（实测 5.10.209 就没有）。
+ * 强引用会让整个模块加载失败（insmod 报 ENOENT = Unknown symbol），
+ * 弱引用在缺失时解析为 NULL，由调用方判断后走别的路径。
+ */
 extern int kallsyms_on_each_symbol(int (*fn)(void *data, const char *name,
 					     struct module *mod,
 					     unsigned long addr),
-				   void *data);
+				   void *data) __attribute__((weak));
 
 struct ksym_want {
 	const char *name;
@@ -49,6 +54,8 @@ unsigned long wind_ksym_addr(const char *name)
 
 	if (!name || !*name)
 		return 0;
+	if (!kallsyms_on_each_symbol)
+		return 0;	/* 内核未导出：交给上层其他路径 */
 	kallsyms_on_each_symbol(ksym_cb, &w);
 	return w.addr;
 }
