@@ -5,6 +5,7 @@
 #include <linux/smp.h>
 #include <linux/sched.h>
 #include <linux/sched/signal.h>
+#include <linux/rcupdate.h>
 #include <linux/ktime.h>
 #include <linux/timer.h>
 #include <linux/workqueue.h>
@@ -48,9 +49,21 @@ static struct {
 	struct wind_ipi_stats st;
 } g_ipi;
 
+/*
+ * 不用 find_get_task_by_vpid：它在目标内核上没有导出，
+ * 直接引用会让整个模块加载失败（Unknown symbol，insmod 报 ENOENT）。
+ * find_task_by_vpid 是导出的，配合 get_task_struct 达到同样效果。
+ */
 static struct task_struct *wind_ipi_task(void)
 {
-	return find_get_task_by_vpid(g_ipi.tid);
+	struct task_struct *t;
+
+	rcu_read_lock();
+	t = find_task_by_vpid(g_ipi.tid);
+	if (t)
+		get_task_struct(t);
+	rcu_read_unlock();
+	return t;
 }
 
 /* IPI 回调：在目标 CPU 上取该任务用户态现场 */
