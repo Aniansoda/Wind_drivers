@@ -32,7 +32,6 @@
  */
 #define PFX "[wind-hook] "
 
-static int (*g_raw_printk)(const char *fmt, ...);
 
 static void hook_log(const char *fmt, ...)
 {
@@ -40,20 +39,17 @@ static void hook_log(const char *fmt, ...)
 	va_list ap;
 	int n;
 
-	if (!g_raw_printk) {
-		unsigned long a = wind_kallsyms_lookup_name("printk");
-
-		if (!a)
-			a = wind_kallsyms_lookup_name("_printk");
-		g_raw_printk = (int (*)(const char *, ...))a;
-	}
-	if (!g_raw_printk)
-		return;
+	/*
+	 * 直接调用内核 printk。
+	 * 原来是通过 kallsyms 解析 printk 指针再间接调用 ——
+	 * 那条解析路径在这台机器上第一次调用就崩（chan_step=2 必崩），
+	 * 而 printk 本来就是模块能直接链接的符号，没必要绕。
+	 */
 	va_start(ap, fmt);
 	n = vsnprintf(buf, sizeof(buf), fmt, ap);
 	va_end(ap);
 	if (n > 0)
-		g_raw_printk("%s", buf);
+		printk("%s", buf);
 }
 
 static unsigned int g_chan_seen;
@@ -410,10 +406,9 @@ static int table_install(void)
 	int r;
 
 	sct = READ_ONCE(sct_addr);
-	if (!sct)
-		sct = wind_kallsyms_lookup_name("sys_call_table");
 	if (!sct) {
-		hook_log(PFX "kallsyms 取不到 sys_call_table\n");
+		hook_log(PFX "未提供 sct_addr，无法定位 sys_call_table"
+			 "（insmod ... sct_addr=0x...）\n");
 		return -ENOENT;
 	}
 	slot = sct + (unsigned long)__NR_ioctl * sizeof(unsigned long);
@@ -545,40 +540,23 @@ int wind_hook_install(void)
 		return 0;
 	}
 
+	/*
+	 * 只认用户态传入的地址。
+	 *
+	 * 模块内的 wind_kallsyms_lookup_name() 是靠一次性 kprobe 解析出
+	 * kallsyms_lookup_name 的函数指针再调用；实测在这台机器上
+	 * 第一次调用就崩（chan_step=2 必崩、chan_step=1 正常），
+	 * 说明解析出来的指针不可用。它同时也会往目标函数首字节写 BRK，
+	 * 属于改内核文本，在 EL2 机器上同样致命。
+	 * 因此这里彻底不再调用它：没传地址就直接失败，绝不去试。
+	 */
 	target = READ_ONCE(ioctl_addr);
-	if (!target)
-		target = wind_kallsyms_lookup_name("__arm64_sys_ioctl.cfi_jt");
-	if (!target)
-		target = wind_kallsyms_lookup_name("__arm64_sys_ioctl");
-	if (!target)
-		target = wind_kallsyms_lookup_name("sys_ioctl");
 
-	if (!target) {
-		/*
-		 * 不用一次性 kprobe 兜底：register_kprobe 会往目标函数首字节写 BRK，
-		 * 属于改内核文本；在 Gunyah(EL2) 机器上会触发 EL2 故障直接重启。
-		 * 改成读 /proc/kallsyms（纯只读）。
-		 */
-		static const char *const probe_syms[] = {
-			"__arm64_sys_ioctl.cfi_jt",
-			"__arm64_sys_ioctl",
-			"__se_sys_ioctl",
-			"sys_ioctl",
-		};
-		int i;
-
-		for (i = 0; i < ARRAY_SIZE(probe_syms); i++) {
-			target = wind_kallsyms_file_lookup(probe_syms[i]);
-			if (target) {
-				hook_log(PFX "kallsyms 取到 %s=%lx\n", probe_syms[i], target);
-				break;
-			}
-		}
-	}
 	if (!target) {
 		/* 取不到就明确退出，绝不尝试任何"补救"手段 */
 		strscpy(g_chan_engine, "off(no-sym)", sizeof(g_chan_engine));
-		hook_log(PFX "取不到 ioctl 入口，放弃装 hook\n");
+		hook_log(PFX "未提供 ioctl_addr，放弃装 hook（"
+			 "请用 /proc/kallsyms 取值后 insmod ... ioctl_addr=0x...）\n");
 		wind_hook_stage("no-sym");
 		return -ENOENT;
 	}
