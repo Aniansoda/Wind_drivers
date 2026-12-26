@@ -27,6 +27,11 @@ struct wind_ipi_fp_regs {
 	u32 fp_source;
 } __packed;
 
+struct wind_ipi_req {
+	u32 tid;		/* 目标线程 tid */
+	u32 capacity;		/* 采样缓冲容量，0=默认 256 */
+} __packed;
+
 struct wind_ipi_stats {
 	u64 attempts, valid, not_running, invalid, send_errors;
 	u64 coalesced, overwritten;

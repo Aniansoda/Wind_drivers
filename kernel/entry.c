@@ -35,6 +35,7 @@
 #define WIND_FULL_EMU_FLAG	0
 #endif
 #include "ipibp.h"
+#include "windipi.h"
 #include "paras.h"
 #include "pagehook.h"
 #include "hookch.h"
@@ -497,6 +498,41 @@ static long dispatch_ioctl(unsigned int cmd, unsigned long arg)
 	}
 	case OP_VINPUT_ACTIVE:
 		return wind_vinput_active();
+	case OP_IPI_SESSION: {
+		struct wind_ipi_req *q = (struct wind_ipi_req *)arg;
+
+		if (!q || !q->tid)
+			return -EINVAL;
+		return wind_ipi_session_create(q->tid, q->capacity);
+	}
+	case OP_IPI_START:
+		return wind_ipi_sampler_start((u32)(uintptr_t)arg);
+	case OP_IPI_STOP:
+		return wind_ipi_sampler_stop();
+	case OP_IPI_STATS: {
+		struct wind_ipi_stats *st = (struct wind_ipi_stats *)arg;
+
+		if (!st)
+			return -EINVAL;
+		return wind_ipi_stats_get(st);
+	}
+	case OP_IPI_READ: {
+		struct wind_ipi_fp_regs *fr = (struct wind_ipi_fp_regs *)arg;
+
+		if (!fr)
+			return -EINVAL;
+		return wind_ipi_read_one(fr);
+	}
+	case OP_IPI_WRITE: {
+		struct wind_ipi_fp_regs *fr = (struct wind_ipi_fp_regs *)arg;
+
+		if (!fr)
+			return -EINVAL;
+		if (fr->valid)
+			return wind_ipi_write_fp(fr);
+		return wind_ipi_write_regs(&fr->gp);
+	}
+
 	case OP_GYRO_SCK_START:
 		return wind_gyro_sck_start();
 	case OP_GYRO_SCK_STOP:

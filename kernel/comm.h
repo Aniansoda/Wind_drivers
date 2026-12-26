@@ -61,6 +61,14 @@ enum OPERATIONS
 	OP_VINPUT_EVENT         = WIND_OP_BASE + 0xB9,
 	OP_VINPUT_ACTIVE        = WIND_OP_BASE + 0xBA,
 	/* 陀螺仪侧信道对抗（socket sendmsg 改写） */
+	/* IPI 层（按 paradise_api.h ABI 移植，0xC8..0xCD） */
+	OP_IPI_SESSION           = WIND_OP_BASE + 0xC8,
+	OP_IPI_START             = WIND_OP_BASE + 0xC9,
+	OP_IPI_STOP              = WIND_OP_BASE + 0xCA,
+	OP_IPI_STATS             = WIND_OP_BASE + 0xCB,
+	OP_IPI_READ              = WIND_OP_BASE + 0xCC,
+	OP_IPI_WRITE             = WIND_OP_BASE + 0xCD,
+
 	OP_GYRO_SCK_START       = WIND_OP_BASE + 0xC0,
 	OP_GYRO_SCK_STOP        = WIND_OP_BASE + 0xC1,
 	OP_GYRO_SCK_CFG         = WIND_OP_BASE + 0xC2,

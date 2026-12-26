@@ -22,6 +22,41 @@
 
 
 
+
+/* ===== IPI 层结构（与 kernel/windipi.h 逐字段一致） ===== */
+#pragma pack(push, 1)
+struct wind_ipi_regs {          /* 280 */
+	uint64_t x[31];         /*   0 */
+	uint64_t sp;            /* 248 */
+	uint64_t pc;            /* 256 */
+	uint64_t pstate;        /* 264 */
+	uint32_t valid;         /* 272 */
+	uint32_t is_user;       /* 276 */
+};
+
+struct wind_ipi_fp_regs {
+	struct wind_ipi_regs gp;
+	uint8_t  q_pad[8];
+	uint8_t  q[32][16];
+	uint32_t fpsr;
+	uint32_t fpcr;
+	uint64_t timestamp_ns;
+	uint32_t valid;
+	uint32_t fp_source;     /* 0=memory 1=hardware 2=unsupported */
+};
+
+struct wind_ipi_stats {
+	uint64_t attempts, valid, not_running, invalid, send_errors;
+	uint64_t coalesced, overwritten;
+	uint32_t tid, running, capacity, buffered;
+};
+
+struct wind_ipi_req {
+	uint32_t tid;
+	uint32_t capacity;
+};
+#pragma pack(pop)
+
 #define WIND_OP_BASE 0x574E0000
 #define WIND_HOOK_OPT        0x5744u
 #define WIND_CHAN_FD         0x5745u
@@ -165,6 +200,14 @@ enum OPERATIONS
 	OP_KSGYRO_DISABLE = WIND_OP_BASE + 0x76,
 
 	OP_STATS = WIND_OP_BASE + 0x33,
+
+	/* IPI 层（0xC8..0xCD） */
+	OP_IPI_SESSION          = WIND_OP_BASE + 0xC8,
+	OP_IPI_START            = WIND_OP_BASE + 0xC9,
+	OP_IPI_STOP             = WIND_OP_BASE + 0xCA,
+	OP_IPI_STATS            = WIND_OP_BASE + 0xCB,
+	OP_IPI_READ             = WIND_OP_BASE + 0xCC,
+	OP_IPI_WRITE            = WIND_OP_BASE + 0xCD,
 
 	OP_PT_ADD               = WIND_OP_BASE + 0x90,
 	OP_PT_DEL               = WIND_OP_BASE + 0x91,
