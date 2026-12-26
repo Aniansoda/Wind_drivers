@@ -92,6 +92,17 @@ MODULE_PARM_DESC(chan_engine, "只读: 当前通道引擎 inline / kretprobe / o
  * 用户态 probe 必然失败（“加载了但连不上”）。要隔离崩溃时显式给 chan_install=0。
  */
 static int chan_install = 1;
+
+/*
+ * 通道分级开关：把"一装就崩"切成可验证的几步。
+ *   0 完整（默认）
+ *   1 进入即返回
+ *   2 只解析 ioctl 入口符号后返回
+ *   3 定位 sys_call_table 后返回
+ */
+static int chan_step;
+module_param_named(chan_step, chan_step, int, 0444);
+MODULE_PARM_DESC(chan_step, "0完整 1立即返回 2只解析入口 3只定位表");
 module_param_named(chan_install, chan_install, int, 0444);
 MODULE_PARM_DESC(chan_install, "0=不安装任何 hook 1=安装通道(默认)");
 
@@ -498,6 +509,11 @@ int wind_hook_install(void)
 		strscpy(g_chan_engine, "disabled(chan_install=0)", sizeof(g_chan_engine));
 		return 0;
 	}
+	if (READ_ONCE(chan_step) == 1) {
+		g_engine = "step1";
+		strscpy(g_chan_engine, "step1", sizeof(g_chan_engine));
+		return 0;
+	}
 	wind_hook_stage("hook-enter");
 	strscpy(g_chan_engine, "enter", sizeof(g_chan_engine));
 	chan_key_build();
@@ -543,6 +559,11 @@ int wind_hook_install(void)
 	}
 
 	g_target = target;
+	if (READ_ONCE(chan_step) == 2) {
+		g_engine = "step2";
+		strscpy(g_chan_engine, "step2", sizeof(g_chan_engine));
+		return 0;
+	}
 
 	WRITE_ONCE(g_on, true);
 
