@@ -330,6 +330,12 @@ extern char wind_hook_tramp[];
 extern char wind_hook_tramp_back[];
 extern char wind_hook_shim[];
 
+/*
+ * 注意：asm 里不能写 "ldr xN, <symbol>"（字面量加载），它会生成
+ * R_AARCH64_LD_PREL_LO19(263)；arm64 模块加载器不支持这个类型，
+ * 命中一处就整包拒收，insmod 表现为 Exec format error。
+ * 统一改成 adrp + add(:lo12:) + ldr，三者都在支持列表内。
+ */
 asm(
 ".pushsection .text\n"
 ".global wind_hook_shim\n"
@@ -354,7 +360,9 @@ asm(
 "	.word 0\n"
 "	.word 0\n"
 "	.word 0\n"
-"	ldr	x16, wind_hook_tramp_back\n"
+"	adrp	x16, wind_hook_tramp_back\n"
+"	add	x16, x16, :lo12:wind_hook_tramp_back\n"
+"	ldr	x16, [x16]\n"
 "	br	x16\n"
 ".global wind_hook_tramp_back\n"
 ".align 3\n"
