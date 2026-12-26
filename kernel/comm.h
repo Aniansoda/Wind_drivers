@@ -108,9 +108,6 @@ typedef struct _MODE_REQUEST
 {
 	uint32_t mode;
 } MODE_REQUEST, *PMODE_REQUEST;
-#define MMAP_PID_SHIFT   32
-#define MMAP_OFF_MASK    0xFFFFFFFFULL
-#define WIND_NL_MAGIC 0x574E4C31u
 typedef struct _WIND_NL_MSG
 {
 	uint32_t magic;
@@ -118,9 +115,6 @@ typedef struct _WIND_NL_MSG
 	uint64_t arg;
 	int64_t  result;
 } WIND_NL_MSG, *PWIND_NL_MSG;
-#define FREG_WIDTH_S  0
-#define FREG_WIDTH_D  1
-#define FREG_WIDTH_Q  2
 #define ACE_F_MAPS     (1u << 0)
 #define ACE_F_MODS     (1u << 1)
 #define ACE_F_KSYM     (1u << 2)

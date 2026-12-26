@@ -6,8 +6,6 @@
 #define IPIBP_MAX_POINTS	16
 #define IPIBP_IDX_BVR		0
 #define IPIBP_IDX_BCR		16
-#define IPIBP_IDX_WVR		32
-#define IPIBP_IDX_WCR		48
 
 #define IPIBP_ACT_SET		0
 #define IPIBP_ACT_ENABLE	1
@@ -17,8 +15,6 @@
 
 #define IPIBP_BCR_E		(1u << 0)
 #define IPIBP_BCR_PMC		(0x2u << 1)
-#define IPIBP_BCR_BAS_ANY	(0u << 5)
-#define IPIBP_BCR_BAS_MATCH	(0x3u << 5)
 
 struct ipibp_req {
 	u32 action;

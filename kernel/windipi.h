@@ -12,8 +12,6 @@ struct wind_ipi_regs {
 	u32 is_user;	/* 276 */
 } __packed;		/* 280 */
 
-#define WIND_IPI_FP_MEMORY      0
-#define WIND_IPI_FP_HARDWARE    1
 #define WIND_IPI_FP_UNSUPPORTED 2
 
 struct wind_ipi_fp_regs {

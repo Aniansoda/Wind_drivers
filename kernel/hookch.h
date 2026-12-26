@@ -17,7 +17,6 @@ struct wind_ioctl_hdr {
 	u64 c;
 } __packed;
 #define WIND_HOOK_PROBE_OP	0x574E00FFu
-#define WIND_HOOK_FRAME_OP	0x574E00FEu
 #define WIND_CHAN_VER		1u
 #define WIND_CHAN_FRAME_LEN	44u
 #define WIND_CHAN_MAC_LEN	8u

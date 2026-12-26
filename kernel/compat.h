@@ -44,7 +44,6 @@ static inline struct mm_struct *kh_get_task_mm(struct task_struct *task)
 #define kh_copy_from_kernel_nofault(dst, src, size) \
 	probe_kernel_read(dst, src, size)
 #endif
-#define KH_HAVE_P4D 1
 #if (LINUX_VERSION_CODE >= KERNEL_VERSION(5, 10, 0))
 #define kh_ptep_get(ptep) ptep_get(ptep)
 #else

@@ -26,9 +26,6 @@
 
 
 /* 断点类型 */
-#define WIND_BP_EXEC	0
-#define WIND_BP_WRITE	1
-#define WIND_BP_READ	2
 
 struct wind_abi_attach {
 	s32 pid;		/*   0 */
