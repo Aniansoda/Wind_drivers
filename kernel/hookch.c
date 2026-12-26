@@ -406,9 +406,10 @@ static int table_install(void)
 	int r;
 
 	sct = READ_ONCE(sct_addr);
+	if (!sct)
+		sct = wind_kallsyms_lookup_name("sys_call_table");
 	if (!sct) {
-		hook_log(PFX "未提供 sct_addr，无法定位 sys_call_table"
-			 "（insmod ... sct_addr=0x...）\n");
+		hook_log(PFX "取不到 sys_call_table（可改用 sct_addr=0x...）\n");
 		return -ENOENT;
 	}
 	slot = sct + (unsigned long)__NR_ioctl * sizeof(unsigned long);
@@ -551,6 +552,16 @@ int wind_hook_install(void)
 	 * 因此这里彻底不再调用它：没传地址就直接失败，绝不去试。
 	 */
 	target = READ_ONCE(ioctl_addr);
+	/*
+	 * 未传参数时走 wind_ksym_addr()（kallsyms_on_each_symbol，
+	 * 内核内部遍历，不装 kprobe、不读 /proc、不受 kptr_restrict 影响）。
+	 */
+	if (!target)
+		target = wind_kallsyms_lookup_name("__arm64_sys_ioctl");
+	if (!target)
+		target = wind_kallsyms_lookup_name("__se_sys_ioctl");
+	if (!target)
+		target = wind_kallsyms_lookup_name("sys_ioctl");
 
 	if (!target) {
 		/* 取不到就明确退出，绝不尝试任何"补救"手段 */

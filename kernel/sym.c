@@ -115,8 +115,15 @@ void wind_kprobe_unregister_symbol(struct kprobe *kp)
 }
 typedef unsigned long (*kallsyms_lookup_name_fn)(const char *name);
 static kallsyms_lookup_name_fn g_kallsyms_lookup_name = NULL;
+extern unsigned long wind_ksym_addr(const char *name);
+
 unsigned long wind_kallsyms_lookup_name(const char *name)
 {
+	unsigned long a = wind_ksym_addr(name);
+
+	if (a)
+		return a;
+
 	if (!g_kallsyms_lookup_name || !name)
 		return 0;
 	return g_kallsyms_lookup_name(name);
