@@ -692,3 +692,60 @@ int wind_payload_extract(const char *dest)
 	       hit->kver, dest, plainlen);
 	return rc;
 }
+
+/*
+ * 内核符号地址获取（刷入前自动准备）
+ *
+ * 背景：kptr_restrict=2 时 /proc/kallsyms 里的地址恒为 0，模块内部又
+ * 不能用 kprobe 解析（往内核文本写 BRK，一调用就重启），也不能用
+ * kallsyms_on_each_symbol（弱符号产生 GOT 重定位，加载器不支持 311）。
+ * 所以改由刷入器在这里读地址，再作为 sct_addr / ioctl_addr 传给模块。
+ */
+void wind_kptr_unrestrict(void)
+{
+	int fd = open("/proc/sys/kernel/kptr_restrict", O_WRONLY);
+
+	if (fd >= 0) {
+		if (write(fd, "0", 1) < 0) { /* 只读时忽略 */ }
+		close(fd);
+	}
+}
+
+int wind_kptr_read(void)
+{
+	char b[16] = {0};
+	int fd = open("/proc/sys/kernel/kptr_restrict", O_RDONLY);
+	ssize_t n;
+
+	if (fd < 0)
+		return -1;
+	n = read(fd, b, sizeof(b) - 1);
+	close(fd);
+	if (n <= 0)
+		return -1;
+	return atoi(b);
+}
+
+unsigned long wind_ksym_addr(const char *name)
+{
+	FILE *f;
+	char line[256], sym[160];
+	char type;
+	unsigned long addr;
+
+	if (!name || !*name)
+		return 0;
+	f = fopen("/proc/kallsyms", "r");
+	if (!f)
+		return 0;
+	while (fgets(line, sizeof(line), f)) {
+		if (sscanf(line, "%lx %c %159s", &addr, &type, sym) != 3)
+			continue;
+		if (strcmp(sym, name) != 0)
+			continue;
+		fclose(f);
+		return addr;
+	}
+	fclose(f);
+	return 0;
+}
