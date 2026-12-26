@@ -1,6 +1,5 @@
 #include <linux/module.h>
 #include <linux/kernel.h>
-#include <linux/kprobes.h>
 #include <linux/sched.h>
 #include <linux/sched/mm.h>
 #include <linux/sched/task.h>
@@ -12,29 +11,22 @@
 #include "resolve.h"
 #include "sym.h"
 
+/*
+ * 只走 kallsyms（当前恒返回 0）。
+ *
+ * 这里原来有一条一次性 kprobe 兜底，已删除：
+ * register_kprobe 会往目标函数首字节写 BRK 指令，属于改内核文本。
+ * 在带 Gunyah(EL2) 的机型上，通道建立过程中一旦触发这一步立即重启。
+ * 实测现象：init_level=1 带地址参数，一 insmod 就卡死重启。
+ *
+ * 依赖这些符号的功能（set_memory_rw / set_memory_ro 等）如果解析不到，
+ * 应当直接返回失败，由调用方走不需要符号的路径，而不是冒险写内核文本。
+ */
 unsigned long wind_resolve_sym(const char *name)
 {
-	unsigned long a;
-	struct kprobe kp;
-
 	if (!name || !name[0])
 		return 0;
-
-	/* 1) kallsyms（已导出则最快） */
-	a = wind_kallsyms_lookup_name(name);
-	if (a)
-		return a;
-
-	/* 2) 一次性 kprobe：能拿到未被 kallsyms 暴露的内部符号 */
-	memset(&kp, 0, sizeof(kp));
-	kp.symbol_name = name;
-	if (register_kprobe(&kp) == 0) {
-		a = (unsigned long)kp.addr;
-		unregister_kprobe(&kp);
-		if (a)
-			return a;
-	}
-	return 0;
+	return wind_kallsyms_lookup_name(name);
 }
 
 unsigned long wind_resolve_sym_each(const char *const *names, int n)

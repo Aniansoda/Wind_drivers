@@ -697,15 +697,15 @@ typedef int (*wind_stop_machine_fn)(int (*fn)(void *), void *data,
 				    const struct cpumask *cpus);
 static wind_stop_machine_fn g_wind_stop_machine;
 
+/*
+ * stop_machine 是导出符号，直接链接即可：
+ * 加载时内核填好地址，既不需要 kallsyms，也不会产生 GOT 重定位。
+ * 之前用 kallsyms 解析，取不到时退化成非串行写，留下竞争窗口。
+ */
 static wind_stop_machine_fn wind_stop_machine_get(void)
 {
-	wind_stop_machine_fn fn = READ_ONCE(g_wind_stop_machine);
-
-	if (fn)
-		return fn;
-	fn = (wind_stop_machine_fn)wind_kallsyms_lookup_name("stop_machine");
-	WRITE_ONCE(g_wind_stop_machine, fn);
-	return fn;
+	g_wind_stop_machine = (wind_stop_machine_fn)&stop_machine;
+	return g_wind_stop_machine;
 }
 
 int wind_patch_kernel_text(unsigned long va, const void *buf, size_t len)
