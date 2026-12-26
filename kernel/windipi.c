@@ -252,7 +252,7 @@ int wind_ipi_read_one(struct wind_ipi_fp_regs *out)
 int wind_ipi_read_regs(struct wind_ipi_regs *out)
 {
 	struct wind_ipi_fp_regs fr;
-	int r = wind_ipi_execute_on_task(&fr.gp);
+	int r = wind_ipi_execute_on_task(&fr);
 
 	if (r)
 		return r;
