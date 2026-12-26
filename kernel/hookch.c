@@ -161,11 +161,19 @@ static unsigned long g_target;
  */
 static void chan_key_build(void)
 {
-	static const char tag[] = "WIND-CHAN-V1";
-	unsigned int tl = sizeof(tag) - 1;
+	/*
+	 * 原版通道没有密钥派生这一步，这里改成常量填充：
+	 * 去掉 HMAC 之后，level 1 在补丁之前就只剩"读符号地址"一件事，
+	 * 便于把崩溃范围压到最小。
+	 */
+	static const u8 k[32] = {
+		0x57,0x49,0x4e,0x44,0x2d,0x43,0x48,0x41,
+		0x4e,0x2d,0x56,0x31,0x00,0x01,0x02,0x03,
+		0x04,0x05,0x06,0x07,0x08,0x09,0x0a,0x0b,
+		0x0c,0x0d,0x0e,0x0f,0x10,0x11,0x12,0x13
+	};
 
-	lic_hmac_sha256((const lic_u8 *)tag, tl, (const lic_u8 *)tag, tl,
-			g_chan_key);
+	memcpy(g_chan_key, k, sizeof(g_chan_key));
 	g_chan_key_ok = true;
 }
 
