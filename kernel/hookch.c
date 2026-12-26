@@ -553,8 +553,10 @@ int wind_hook_install(void)
 	 */
 	target = READ_ONCE(ioctl_addr);
 	/*
-	 * 未传参数时走 wind_ksym_addr()（kallsyms_on_each_symbol，
-	 * 内核内部遍历，不装 kprobe、不读 /proc、不受 kptr_restrict 影响）。
+	 * 未传参数时走 wind_kallsyms_lookup_name()；它当前恒返回 0
+	 * （内核内部遍历方案因弱符号产生 GOT 重定位已被移除，
+	 *  kprobe 解析出的指针调用会崩，两者都不再用），
+	 * 因此实际有效路径是传入 sct_addr / ioctl_addr。
 	 */
 	if (!target)
 		target = wind_kallsyms_lookup_name("__arm64_sys_ioctl");

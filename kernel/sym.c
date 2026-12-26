@@ -115,19 +115,20 @@ void wind_kprobe_unregister_symbol(struct kprobe *kp)
 }
 typedef unsigned long (*kallsyms_lookup_name_fn)(const char *name);
 static kallsyms_lookup_name_fn g_kallsyms_lookup_name = NULL;
-extern unsigned long wind_ksym_addr(const char *name);
-
+/*
+ * 符号解析：
+ *  - kallsyms_on_each_symbol 方案已移除（弱符号会生成 GOT 重定位，
+ *    arm64 模块加载器不支持 R_AARCH64_ADR_GOT_PAGE=311，整包拒收）
+ *  - kprobe 解析出的函数指针在部分机型上一调用就崩，因此这里不调用它
+ * 统一返回 0，由调用方改用用户态传入的地址参数。
+ */
 unsigned long wind_kallsyms_lookup_name(const char *name)
 {
-	unsigned long a = wind_ksym_addr(name);
-
-	if (a)
-		return a;
-
-	if (!g_kallsyms_lookup_name || !name)
-		return 0;
-	return g_kallsyms_lookup_name(name);
+	(void)name;
+	(void)g_kallsyms_lookup_name;
+	return 0;
 }
+
 static inline bool wind_pte_valid_cont(pte_t pte)
 {
 	return (pte_val(pte) & PTE_VALID) && (pte_val(pte) & PTE_CONT);
