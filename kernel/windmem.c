@@ -193,28 +193,23 @@ bool wind_ng_mappings(void)
  * 也就是说 rodata（sys_call_table 这类）走的是"改页权限 + 直接写"，
  * 不是文本用的 fixmap 路径。
  */
-typedef int (*wind_setmem_fn)(unsigned long, int);
+/*
+ * 直接链接 set_memory_rw / set_memory_ro。
+ * 它们是 arm64 的导出符号，加载时内核自动填地址：
+ *   - 不需要 kallsyms（现在恒返回 0）
+ *   - 不需要 kprobe（会写内核文本，EL2 机型必崩）
+ * 若目标内核未导出，加载会报 Unknown symbol（明确可定位），而不是运行期崩溃。
+ */
+#include <asm/cacheflush.h>
 
-static wind_setmem_fn g_set_memory_rw;
-static wind_setmem_fn g_set_memory_ro;
-
-static int wind_resolve_setmem(void)
+static int wind_setmem_rw(unsigned long addr, int npages)
 {
-	long v;
+	return set_memory_rw(addr, npages);
+}
 
-	if (!g_set_memory_rw) {
-		v = wind_resolve_sym("set_memory_rw");
-		if (!v)
-			return -ENOENT;
-		g_set_memory_rw = (wind_setmem_fn)v;
-	}
-	if (!g_set_memory_ro) {
-		v = wind_resolve_sym("set_memory_ro");
-		if (!v)
-			return -ENOENT;
-		g_set_memory_ro = (wind_setmem_fn)v;
-	}
-	return 0;
+static int wind_setmem_ro(unsigned long addr, int npages)
+{
+	return set_memory_ro(addr, npages);
 }
 
 struct wind_data_arg {
@@ -242,11 +237,7 @@ int wind_data_patch(unsigned long va, const void *buf, size_t len)
 	if (READ_ONCE(data_patch_mode) == 3)
 		return -EOPNOTSUPP;
 	printk(KERN_ERR "wind: dp:step=mode%d va=%lx\n", READ_ONCE(data_patch_mode), va);
-	r = wind_resolve_setmem();
-	printk(KERN_ERR "wind: dp:resolve=%d\n", r);
-	if (r)
-		return r;
-
+	
 	page = va & PAGE_MASK;
 	npages = (int)(((va + len - 1) & PAGE_MASK) - page) / PAGE_SIZE + 1;
 
@@ -255,12 +246,12 @@ int wind_data_patch(unsigned long va, const void *buf, size_t len)
 
 	mutex_lock(&g_wind_patch_lock);
 	printk(KERN_ERR "wind: dp:rw-enter page=%lx n=%lu\n", page, npages);
-	r = g_set_memory_rw(page, (int)npages);
+	r = wind_setmem_rw(page, (int)npages);
 	printk(KERN_ERR "wind: dp:rw=%d\n", r);
 	if (r)
 		goto out;
 	if (READ_ONCE(data_patch_mode) == 2) {
-		int rr = g_set_memory_ro(page, (int)npages);
+		int rr = wind_setmem_ro(page, (int)npages);
 
 		printk(KERN_ERR "wind: dp:ro-only=%d\n", rr);
 		r = rr;
@@ -275,7 +266,7 @@ int wind_data_patch(unsigned long va, const void *buf, size_t len)
 	printk(KERN_ERR "wind: dp:stop=%d\n", r);
 
 	{
-		int rr = g_set_memory_ro(page, (int)npages);
+		int rr = wind_setmem_ro(page, (int)npages);
 
 		if (!r && rr)
 			r = rr;

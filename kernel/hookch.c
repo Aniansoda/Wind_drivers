@@ -434,13 +434,17 @@ static int table_install(void)
 	 * 不能走文本补丁（fixmap 别名）——原版也是两条独立路径。
 	 */
 	/*
-	 * 用别名写（wind_patch_kernel_text）而不是 set_memory_rw 那条路：
-	 * 后者要先解析 set_memory_rw/set_memory_ro，而符号解析已不可用
-	 * （kprobe 兜底会写内核文本导致重启）。
-	 * 别名写只依赖 stop_machine（已改为直接链接）+ 页表映射，
-	 * 对 rodata 同样有效，且写完有 I-cache/TLB/跨核同步。
+	 * rodata 走数据补丁：set_memory_rw/ro 已改为直接链接（导出符号），
+	 * 不再经过任何 kallsyms/kprobe 解析。
+	 * 失败时退回别名写（vmap 可写别名）。
 	 */
+#ifdef WIND_USE_WINDPATCH
+	r = wind_data_patch(slot, &shim, sizeof(shim));
+	if (r)
+		r = wind_patch_kernel_text(slot, &shim, sizeof(shim));
+#else
 	r = wind_patch_kernel_text(slot, &shim, sizeof(shim));
+#endif
 	wind_hook_stage(r ? "tbl-patch-fail" : "tbl-patch-done");
 	if (r) {
 		hook_log(PFX "改写 sys_call_table 失败 %d\n", r);
