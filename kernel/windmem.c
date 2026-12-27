@@ -200,7 +200,15 @@ bool wind_ng_mappings(void)
  *   - 不需要 kprobe（会写内核文本，EL2 机型必崩）
  * 若目标内核未导出，加载会报 Unknown symbol（明确可定位），而不是运行期崩溃。
  */
-#include <asm/cacheflush.h>
+/*
+ * set_memory_rw / set_memory_ro 的原型在部分内核里由
+ * asm/cacheflush.h 声明、部分由 asm/set_memory.h 声明、部分根本没声明，
+ * 依赖头文件会随版本变化。这里直接给出原型：
+ * 它们是 arm64 的导出符号，链接时由内核解析；若未导出，加载会报
+ * Unknown symbol（明确可定位），不会运行期崩溃。
+ */
+extern int set_memory_rw(unsigned long addr, int numpages);
+extern int set_memory_ro(unsigned long addr, int numpages);
 
 static int wind_setmem_rw(unsigned long addr, int npages)
 {
