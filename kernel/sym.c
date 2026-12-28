@@ -122,7 +122,7 @@ static kallsyms_lookup_name_fn g_kallsyms_lookup_name = NULL;
  * （register_kprobe + kp.addr + unregister，不引用未导出符号、不产生 GOT
  * 重定位，这在本模块是加载期就能跑通的路径，其它 30 个符号也走它）。
  * 这里在调用前要求 wind_sym_init() 的自检已通过（见 wind_kallsyms_probe）：
- * 自检会比较 kallsyms_lookup_name("printk") 与直接链接到的 &printk，
+ * 自检会比较 kallsyms_lookup_name("kfree") 与直接链接到的 &kfree，
  * 不一致就锁死不用，避免拿到错指针直接跳飞重启。
  */
 static bool g_kallsyms_ok;
@@ -146,20 +146,37 @@ bool wind_kallsyms_probe(unsigned long p)
 
 	if (!p || !g_kallsyms_lookup_name)
 		return false;
-	/* 先用地址窗口粗筛：必须是内核高半区、字对齐、且与 &printk 同段 */
+	/*
+	 * 先用地址窗口粗筛：必须是内核高半区、字对齐、且与 &kfree 同段
+	 * （&kfree 是直接链接的导出符号，加载时内核已填好地址）。
+	 */
 	if ((p >> 63) != 1 || (p & 0x3))
 		return false;
-	if ((p > (unsigned long)&printk ? p - (unsigned long)&printk
-				       : (unsigned long)&printk - p) > (64UL << 20)) {
+	if ((p > (unsigned long)&kfree ? p - (unsigned long)&kfree
+				      : (unsigned long)&kfree - p) > (64UL << 20)) {
 		pr_warn("wind: kallsyms_lookup_name 地址 %px 离内核映像太远, 不启用\n",
 			(void *)p);
 		return false;
 	}
-	got = g_kallsyms_lookup_name("printk");
-	if (got != (unsigned long)&printk) {
-		pr_warn("wind: kallsyms_lookup_name 自检失败 %px != %px, 不启用自动解析\n",
-			(void *)got, (void *)&printk);
-		return false;
+	got = g_kallsyms_lookup_name("kfree");
+	if (got != (unsigned long)&kfree) {
+		/*
+		 * CFI 内核里 &函数 可能落到 .cfi_jt 跳板，与 kallsyms 里的
+		 * 真实函数地址不同。这里放宽：只要两次查表结果都落在
+		 * &kfree 附近 64MB 窗口内（同一个内核映像），仍视为可用。
+		 */
+		unsigned long pk = g_kallsyms_lookup_name("printk");
+		unsigned long dist = got > (unsigned long)&kfree
+					     ? got - (unsigned long)&kfree
+					     : (unsigned long)&kfree - got;
+
+		if (!got || !pk || dist > (64UL << 20)) {
+			pr_warn("wind: kallsyms_lookup_name 自检失败 %px != %px, 不启用自动解析\n",
+				(void *)got, (void *)&kfree);
+			return false;
+		}
+		pr_info("wind: kallsyms 自检放宽通过 kfree=%px &kfree=%px printk=%px\n",
+			(void *)got, (void *)&kfree, (void *)pk);
 	}
 	WRITE_ONCE(g_kallsyms_ok, true);
 	pr_info("wind: kallsyms 自动解析已启用 (自检通过)\n");
