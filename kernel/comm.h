@@ -32,7 +32,6 @@ enum OPERATIONS
 	OP_MODULE_SHOW          = WIND_OP_BASE + 0x61,
 	OP_MODULE_STATE         = WIND_OP_BASE + 0x62,
 	OP_DIAG                 = WIND_OP_BASE + 0x63,
-	OP_PARAS_STATE          = WIND_OP_BASE + 0x64,
 	OP_TOUCH                = WIND_OP_BASE + 0x70,
 	OP_TOUCH_STATUS         = WIND_OP_BASE + 0x71,
 	OP_KSGYRO_SETUP         = WIND_OP_BASE + 0x73,
@@ -221,14 +220,6 @@ extern char g_wind_diag_cb[192];
 extern char g_wind_diag_ph[192];
 extern char g_wind_diag_sm[192];
 #define WIND_DIAG_MAX 1024
-typedef struct _PARAS_STATE
-{
-	int32_t  host;
-	int32_t  hooks;
-	uint64_t reqs;
-	uint64_t bad;
-	char     host_name[24];
-} PARAS_STATE, *PPARAS_STATE;
 
 typedef struct _PT_REQUEST
 {

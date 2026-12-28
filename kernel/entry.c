@@ -36,7 +36,6 @@
 #endif
 #include "ipibp.h"
 #include "windipi.h"
-#include "paras.h"
 #include "pagehook.h"
 #include "windanon.h"
 #include "sharemem.h"
@@ -83,26 +82,18 @@ static bool wind_sess_ok(void)
 int wind_diag_format(char *buf, size_t len)
 {
 	extern u64 g_wind_hide_hits;
-	extern void paras_stats(u64 *reqs, u64 *bad);
-	extern const char *paras_host_name(void);
-	extern int paras_host_id(void);
-	extern int paras_hooks(void);
 	extern u64 g_wind_hide_calls;
 	extern u64 g_wind_hide_entry;
 	extern int g_wind_hide_probes;
 	extern int wind_hide_mode_get(void);
 	extern int wind_modhide_state(void);
-	u64 pr = 0, pb = 0;
-	paras_stats(&pr, &pb);
 	return snprintf(buf, len,
 			"pagehook: %s\nsharemem: %s\n"
 			"hide: mode=%d probes=%d entry=%llu calls=%llu hits=%llu\n"
-			"paras: host=%s(%d) hooks=%d reqs=%llu bad=%llu\n"
 			"modhide: %d\n",
 			g_wind_diag_cb, g_wind_diag_ph, g_wind_diag_sm,
 			wind_hide_mode_get(), g_wind_hide_probes,
 			g_wind_hide_entry, g_wind_hide_calls, g_wind_hide_hits,
-			paras_host_name(), paras_host_id(), paras_hooks(), pr, pb,
 			wind_modhide_state());
 }
 static int wind_diag_get(char *buf, const struct kernel_param *kp)
@@ -156,9 +147,6 @@ MODULE_PARM_DESC(chan_init_mark, "只读: init 执行标记（0x5A5A=driver_entr
 static int transport = 1;
 module_param(transport, int, 0644);
 MODULE_PARM_DESC(transport, "1=prctl hook(默认) 0=off(仅符号解析, 不建通道)");
-static char paras_host[16] = "off";
-module_param_string(paras, paras_host, sizeof(paras_host), 0644);
-MODULE_PARM_DESC(paras, "off|uring  (只保留 io_uring 载体)");
 static long handle_batch(struct driver_session *sess, unsigned long arg, bool is_write)
 {
 	BATCH_REQUEST head;
@@ -575,19 +563,6 @@ static long dispatch_ioctl(unsigned int cmd, unsigned long arg)
 		return ipibp_control((void __user *)arg);
 	case OP_UXN:
 		return ks_api_uxn((void __user *)arg);
-	case OP_PARAS_STATE:
-	{
-		PARAS_STATE st;
-		memset(&st, 0, sizeof(st));
-		st.host = paras_host_id();
-		st.hooks = paras_hooks();
-		paras_stats(&st.reqs, &st.bad);
-		strscpy(st.host_name, paras_host_name(),
-			sizeof(st.host_name));
-		if (copy_to_user((void __user *)arg, &st, sizeof(st)))
-			return -EFAULT;
-		return 0;
-	}
 	case OP_MODULE_HIDE:
 		return wind_modhide_init();
 	case OP_MODULE_SHOW:
@@ -675,9 +650,6 @@ static int __init driver_entry(void)
 			pr_warn("[wind] ace init failed\n");
 		return 0;
 	}
-	/* transport=2：共享页通道（不挂 hook，不依赖 CFI） */
-	if (init_level >= 2 && paras_host[0] && strcmp(paras_host, "off"))
-		paras_init(paras_host);
 	printk(KERN_INFO "wind: hook engine=%s state=%d strict=%d\n",
 	       wind_hook_engine(), wind_hook_state(), 0);
 	if (init_level >= 3) {
@@ -688,8 +660,7 @@ static int __init driver_entry(void)
 		 * OP_MODULE_SHOW 也进不来 → 模块永远下不掉，只能重启。
 		 */
 		if (windcfg_hide_driver_on()) {
-			int live = wind_hook_state() ||
-				   paras_hooks();
+			int live = wind_hook_state();
 
 			if (transport != 0 && live) {
 				wind_modhide_init();
@@ -714,8 +685,6 @@ static void __exit driver_unload(void)
 	printk("[+] wind: unload start\n");
 	wind_hook_remove();          /* 先拆 ioctl 通道：之后不会再有新请求进来 */
 	printk("[+] wind: -hook\n");
-	paras_exit();
-	printk("[+] wind: -paras\n");
 	printk("[+] wind: -chan\n");
 	synchronize_rcu();
 

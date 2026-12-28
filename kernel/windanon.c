@@ -15,6 +15,7 @@
 #include "windanon.h"
 #include "windipi.h"
 #include "ptedbg.h"
+#include "comm.h"
 
 /*
  * paradise 风格的通道（不再劫持 sys_call_table）：
@@ -152,7 +153,11 @@ static long wind_anon_ioctl(struct file *file, unsigned int cmd, unsigned long a
 		return n;
 	}
 	default:
-		return -ENOIOCTLCMD;
+		/*
+		 * 其余功能全部走原来的操作码表（读/写内存、隐藏、触摸、
+		 * 陀螺仪、UDP、UXN、ACE、统计等），同一条 anon fd 的 ioctl。
+		 */
+		return wind_dispatch_ioctl(cmd, arg);
 	}
 }
 
