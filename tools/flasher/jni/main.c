@@ -473,7 +473,6 @@ do_load:
 		char a_hd[32], a_hp[32], a_hg[32], a_ob[32], a_fl[32], a_gy[32];
 		char a_ps[32], a_kp[320], a_tr[32], a_tc[32], a_tm[32];
 		char a_il[32], a_ci[32];
-		char a_sct[48], a_io[48];
 		char *ins[18];
 		int rc;
 
@@ -498,32 +497,6 @@ do_load:
 		snprintf(a_il, sizeof(a_il), "init_level=3");
 		snprintf(a_ci, sizeof(a_ci), "chan_install=1");
 
-		/*
-		 * 加载前准备内核符号地址：
-		 *   1. echo 0 > /proc/sys/kernel/kptr_restrict
-		 *   2. 回读确认
-		 *   3. 从 /proc/kallsyms 取 sys_call_table 与 __arm64_sys_ioctl
-		 *   4. 作为 sct_addr / ioctl_addr 传给模块
-		 * 模块内部不再做任何符号解析（kprobe 会写内核文本，
-		 * 弱符号会产生加载器不支持的 GOT 重定位）。
-		 */
-		a_sct[0] = a_io[0] = '\0';
-		wind_kptr_unrestrict();
-		{
-			int kr = wind_kptr_read();
-			unsigned long sv = wind_ksym_addr("sys_call_table");
-			unsigned long iv = wind_ksym_addr("__arm64_sys_ioctl");
-
-			k_info("kptr_restrict=%d", kr);
-			k_info("sct=0x%lx ioctl=0x%lx", sv, iv);
-			if (sv)
-				snprintf(a_sct, sizeof(a_sct), "sct_addr=0x%lx", sv);
-			if (iv)
-				snprintf(a_io, sizeof(a_io), "ioctl_addr=0x%lx", iv);
-			if (!sv || !iv)
-				k_dim("取不到符号地址，通道会建不起来（模块会返回 -ENOENT）");
-		}
-
 		ins[0]  = "insmod";
 		ins[1]  = (char *)ko;
 		ins[2]  = a_hd;
@@ -539,15 +512,7 @@ do_load:
 		ins[12] = a_kp;
 		ins[13] = a_il;
 		ins[14] = a_ci;
-		{
-			int n = 15;
-
-			if (a_sct[0])
-				ins[n++] = a_sct;
-			if (a_io[0])
-				ins[n++] = a_io;
-			ins[n] = NULL;
-		}
+		ins[15] = NULL;
 
 		/* 先试 memfd 直接装载：参数一并传给 finit_module，不落盘 */
 		rc = -1;
@@ -555,13 +520,9 @@ do_load:
 			char mp[768];
 			int mr;
 
-			snprintf(mp, sizeof(mp), "%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s%s%s",
+			snprintf(mp, sizeof(mp), "%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s",
 				 a_hd, a_hp, a_hg, a_ob, a_fl, a_gy, a_ps, a_tr, a_tc,
-				 a_tm, a_il, a_ci,
-				 a_sct[0] ? "," : "", a_sct[0] ? a_sct : "");
-			if (a_io[0])
-				snprintf(mp + strlen(mp), sizeof(mp) - strlen(mp),
-					 ",%s", a_io);
+				 a_tm, a_il, a_ci);
 			mr = wind_payload_load_mem(mp);
 			if (mr == WPE_OK) {
 				k_info("已通过 memfd 直接装载（未落盘）");

@@ -16,6 +16,7 @@
 #include "windipi.h"
 #include "ptedbg.h"
 #include "comm.h"
+#include "resolve.h"
 
 /*
  * paradise 风格的通道（不再劫持 sys_call_table）：
@@ -226,6 +227,15 @@ static void wind_anon_tw_fn(struct callback_head *twork)
 #define WIND_TWA_RESUME true
 #endif
 
+typedef int (*wind_task_work_add_fn)(struct task_struct *, struct callback_head *, int);
+static wind_task_work_add_fn g_task_work_add;
+
+static void wind_task_work_resolve(void)
+{
+	if (!g_task_work_add)
+		g_task_work_add = (wind_task_work_add_fn)wind_resolve_sym("task_work_add");
+}
+
 static int wind_reboot_pre(struct kprobe *kp, struct pt_regs *regs)
 {
 	struct wind_tw *w;
@@ -235,12 +245,17 @@ static int wind_reboot_pre(struct kprobe *kp, struct pt_regs *regs)
 	    regs->regs[1] != WIND_SUPER_MAGIC2)
 		return 0;
 
+	if (!g_task_work_add)
+		wind_task_work_resolve();
+	if (!g_task_work_add)
+		return 0;
+
 	w = kmalloc(sizeof(*w), GFP_ATOMIC);
 	if (!w)
 		return 0;
 	w->out = (int __user *)regs->regs[3];
 	init_task_work(&w->twork, wind_anon_tw_fn);
-	ret = task_work_add(current, &w->twork, WIND_TWA_RESUME);
+	ret = g_task_work_add(current, &w->twork, (int)WIND_TWA_RESUME);
 	if (ret)
 		kfree(w);
 	return 0;
@@ -252,7 +267,11 @@ int wind_hook_install(void)
 
 	if (READ_ONCE(g_anon_up))
 		return 0;
-
+	wind_task_work_resolve();
+	if (!g_task_work_add) {
+		pr_warn("wind: task_work_add 未解析到, 通道无法安装 fd\n");
+		return -ENOSYS;
+	}
 	memset(&g_reboot_kp, 0, sizeof(g_reboot_kp));
 	g_reboot_kp.symbol_name = "__arm64_sys_reboot";
 	g_reboot_kp.pre_handler = wind_reboot_pre;

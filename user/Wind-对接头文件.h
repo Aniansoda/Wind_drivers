@@ -113,10 +113,10 @@ enum OPERATIONS
 	OP_DIAG                = WIND_OP_BASE + 0x63,
 	OP_TOUCH               = WIND_OP_BASE + 0x70,
 	OP_TOUCH_STATUS        = WIND_OP_BASE + 0x71,
-	OP_KSGYRO_SETUP        = WIND_OP_BASE + 0x73,
-	OP_KSGYRO_MOTION       = WIND_OP_BASE + 0x74,
-	OP_KSGYRO_GET          = WIND_OP_BASE + 0x75,
-	OP_KSGYRO_DISABLE      = WIND_OP_BASE + 0x76,
+	OP_GYRO_SETUP        = WIND_OP_BASE + 0x73,
+	OP_GYRO_MOTION       = WIND_OP_BASE + 0x74,
+	OP_GYRO_GET          = WIND_OP_BASE + 0x75,
+	OP_GYRO_DISABLE      = WIND_OP_BASE + 0x76,
 	OP_UDP_INIT            = WIND_OP_BASE + 0x77,
 	OP_UDP_READ            = WIND_OP_BASE + 0x78,
 	OP_UDP_STOP            = WIND_OP_BASE + 0x79,
@@ -212,26 +212,26 @@ struct touch_status {
 	uint8_t  pad1[5];
 };
 
-#define KS_GYRO_ABI_VERSION      1
-#define KS_GYRO_SENSOR_TYPE_GYRO 4
-#define KS_GYRO_API_AIDL         0
-#define KS_GYRO_API_HIDL         1
+#define GYRO_ABI_VERSION      1
+#define GYRO_SENSOR_TYPE_GYRO 4
+#define GYRO_API_AIDL         0
+#define GYRO_API_HIDL         1
 
-struct ks_gyro_setup_req {
+struct gyro_setup_req {
 	uint32_t version;
 	uint32_t convert_offset;
 	uint32_t sensor_api;
 	uint32_t result;
 };
 
-struct ks_gyro_motion_req {
+struct gyro_motion_req {
 	uint32_t x;
 	uint32_t y;
 	uint32_t enabled;
 	uint32_t result;
 };
 
-struct ks_gyro_state {
+struct gyro_state {
 	uint32_t installed;
 	uint32_t enabled;
 	int32_t  sensor_type;
@@ -429,7 +429,7 @@ class c_wind
 {
 public:
 
-		explicit c_wind(int channel_fd = -1)
+	explicit c_wind(int channel_fd = -1)
 	{
 		fd = channel_fd;
 		nl_fd = -1;
@@ -440,11 +440,11 @@ public:
 		pthread_mutex_init(&mtx, NULL);
 	}
 
-		bool try_hook() { return fd >= 0; }
+	bool try_hook() { return fd >= 0; }
 
-		bool attach_fd(int channel_fd) { fd = channel_fd; return fd >= 0; }
+	bool attach_fd(int channel_fd) { fd = channel_fd; return fd >= 0; }
 
-		explicit c_wind(const char *dev)
+	explicit c_wind(const char *dev)
 	{
 		fd = -1;
 		nl_fd = -1;
@@ -458,7 +458,7 @@ public:
 			printf("[ - ] open %s 失败: %s\n", dev, strerror(errno));
 	}
 
-		~c_wind()
+	~c_wind()
 	{
 		snap_stop();
 		if (bound)
@@ -468,15 +468,14 @@ public:
 		pthread_mutex_destroy(&mtx);
 	}
 
-		bool ok() const { return fd > 0 || nl_fd >= 0; }
+	bool ok() const { return fd > 0 || nl_fd >= 0; }
 
-		bool is_bound() const { return bound; }
+	bool is_bound() const { return bound; }
 
-		pid_t target_pid() const { return pid; }
+	pid_t target_pid() const { return pid; }
 
-		int hook_state() const { return nl_fd >= 0 ? 1 : 0; }
-
-		bool initialize(pid_t target)
+	int hook_state() const { return nl_fd >= 0 ? 1 : 0; }
+	bool initialize(pid_t target)
 	{
 		if (xfer_impl(OP_BIND, (uintptr_t)target) != 0)
 		{
@@ -1105,32 +1104,32 @@ public:
 		return out ? (int)xfer_impl(OP_TOUCH_STATUS, (uintptr_t)out) : -1;
 	}
 
-		int ksgyro_setup(uint32_t convert_offset, uint32_t sensor_api)
+		int gyro_setup(uint32_t convert_offset, uint32_t sensor_api)
 	{
-		ks_gyro_setup_req r;
+		gyro_setup_req r;
 		memset(&r, 0, sizeof(r));
-		r.version = KS_GYRO_ABI_VERSION;
+		r.version = GYRO_ABI_VERSION;
 		r.convert_offset = convert_offset;
 		r.sensor_api = sensor_api;
-		return (int)xfer_impl(OP_KSGYRO_SETUP, (uintptr_t)&r);
+		return (int)xfer_impl(OP_GYRO_SETUP, (uintptr_t)&r);
 	}
 
-		int ksgyro_motion(float x, float y, bool enabled)
+		int gyro_motion(float x, float y, bool enabled)
 	{
-		ks_gyro_motion_req r;
+		gyro_motion_req r;
 		union { float f; uint32_t u; } cx, cy;
 		memset(&r, 0, sizeof(r));
 		cx.f = x; cy.f = y;
 		r.x = cx.u; r.y = cy.u; r.enabled = enabled ? 1 : 0;
-		return (int)xfer_impl(OP_KSGYRO_MOTION, (uintptr_t)&r);
+		return (int)xfer_impl(OP_GYRO_MOTION, (uintptr_t)&r);
 	}
 
-		int ksgyro_get(ks_gyro_state *out)
+		int gyro_get(gyro_state *out)
 	{
-		return out ? (int)xfer_impl(OP_KSGYRO_GET, (uintptr_t)out) : -1;
+		return out ? (int)xfer_impl(OP_GYRO_GET, (uintptr_t)out) : -1;
 	}
 
-		int ksgyro_disable() { return (int)xfer_impl(OP_KSGYRO_DISABLE, 0); }
+		int gyro_disable() { return (int)xfer_impl(OP_GYRO_DISABLE, 0); }
 
 		int udp_init(int32_t pid, uint32_t min_payload, uint32_t max_payload)
 	{
