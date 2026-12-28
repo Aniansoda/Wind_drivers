@@ -5,6 +5,7 @@
 #include <asm/sysreg.h>
 #include "comm.h"
 #include "sym.h"
+#include "resolve.h"
 #include "compat.h"
 #include "memory.h"
 #include "el0t.h"
@@ -89,7 +90,7 @@ static int el0t_install(void)
 	int r;
 	if (g_el0t_inlined)
 		return 0;
-	addr = wind_kallsyms_lookup_name("el0t_64_sync_handler");
+	addr = wind_resolve_sym("el0t_64_sync_handler");
 	if (!addr) {
 		pr_err("[el0t] kallsyms 查不到 el0t_64_sync_handler\n");
 		return -ENOENT;

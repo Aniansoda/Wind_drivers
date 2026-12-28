@@ -227,7 +227,13 @@ static void wind_anon_tw_fn(struct callback_head *twork)
 #define WIND_TWA_RESUME true
 #endif
 
-typedef int (*wind_task_work_add_fn)(struct task_struct *, struct callback_head *, int);
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 10, 0)
+typedef int (*wind_task_work_add_fn)(struct task_struct *, struct callback_head *,
+				     enum task_work_notify_mode);
+#else
+typedef int (*wind_task_work_add_fn)(struct task_struct *, struct callback_head *,
+				     bool);
+#endif
 static wind_task_work_add_fn g_task_work_add;
 
 static void wind_task_work_resolve(void)
@@ -238,11 +244,14 @@ static void wind_task_work_resolve(void)
 
 static int wind_reboot_pre(struct kprobe *kp, struct pt_regs *regs)
 {
+	struct pt_regs *sregs = (struct pt_regs *)regs->regs[0];
 	struct wind_tw *w;
 	int ret;
 
-	if (regs->regs[0] != WIND_SUPER_MAGIC1 ||
-	    regs->regs[1] != WIND_SUPER_MAGIC2)
+	if (!sregs)
+		return 0;
+	if (sregs->regs[0] != WIND_SUPER_MAGIC1 ||
+	    sregs->regs[1] != WIND_SUPER_MAGIC2)
 		return 0;
 
 	if (!g_task_work_add)
@@ -253,9 +262,9 @@ static int wind_reboot_pre(struct kprobe *kp, struct pt_regs *regs)
 	w = kmalloc(sizeof(*w), GFP_ATOMIC);
 	if (!w)
 		return 0;
-	w->out = (int __user *)regs->regs[3];
+	w->out = (int __user *)sregs->regs[3];
 	init_task_work(&w->twork, wind_anon_tw_fn);
-	ret = g_task_work_add(current, &w->twork, (int)WIND_TWA_RESUME);
+	ret = g_task_work_add(current, &w->twork, WIND_TWA_RESUME);
 	if (ret)
 		kfree(w);
 	return 0;

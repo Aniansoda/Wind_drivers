@@ -113,75 +113,24 @@ void wind_kprobe_unregister_symbol(struct kprobe *kp)
 	unregister_kprobe(kp);
 	kfree(kp);
 }
-typedef unsigned long (*kallsyms_lookup_name_fn)(const char *name);
-static kallsyms_lookup_name_fn g_kallsyms_lookup_name = NULL;
 /*
- * 自动符号解析。
- *
- * g_kallsyms_lookup_name 在 wind_sym_init() 里用一次性 kprobe 解析得到
- * （register_kprobe + kp.addr + unregister，不引用未导出符号、不产生 GOT
- * 重定位，这在本模块是加载期就能跑通的路径，其它 30 个符号也走它）。
- * 这里在调用前要求 wind_sym_init() 的自检已通过（见 wind_kallsyms_probe）：
- * 自检会比较 kallsyms_lookup_name("kfree") 与直接链接到的 &kfree，
- * 不一致就锁死不用，避免拿到错指针直接跳飞重启。
+ * 符号解析说明：
+ * 曾经用 kprobe 解析出 kallsyms_lookup_name 再调用，实测该调用在目标
+ * 机型上会直接崩溃；现在改为 kprobe 按符号名解析地址（wind_resolve_sym），
+ * 不再调用任何解析出来的函数指针。
  */
-static bool g_kallsyms_ok;
-
 unsigned long wind_kallsyms_lookup_name(const char *name)
 {
-	if (!name || !*name)
-		return 0;
-	if (!g_kallsyms_ok || !g_kallsyms_lookup_name)
-		return 0;
-	return g_kallsyms_lookup_name(name);
-}
-
-/*
- * 自检 + 启用自动解析。返回 true 表示可用。
- * 参数 p 为解析出来的 kallsyms_lookup_name 地址。
- */
-bool wind_kallsyms_probe(unsigned long p)
-{
-	unsigned long got;
-
-	if (!p || !g_kallsyms_lookup_name)
-		return false;
 	/*
-	 * 先用地址窗口粗筛：必须是内核高半区、字对齐、且与 &kfree 同段
-	 * （&kfree 是直接链接的导出符号，加载时内核已填好地址）。
+	 * 不调用 g_kallsyms_lookup_name 指向的函数指针：
+	 * 实测该指针调用会在加载期直接崩溃（chan_step 二分验证过）。
+	 * 需要按名字找符号的地方统一走 wind_resolve_sym()：
+	 * 它用 register_kprobe(symbol_name) 取得地址，同样是自动查找。
 	 */
-	if ((p >> 63) != 1 || (p & 0x3))
-		return false;
-	if ((p > (unsigned long)&kfree ? p - (unsigned long)&kfree
-				      : (unsigned long)&kfree - p) > (64UL << 20)) {
-		pr_warn("wind: kallsyms_lookup_name 地址 %px 离内核映像太远, 不启用\n",
-			(void *)p);
-		return false;
-	}
-	got = g_kallsyms_lookup_name("kfree");
-	if (got != (unsigned long)&kfree) {
-		/*
-		 * CFI 内核里 &函数 可能落到 .cfi_jt 跳板，与 kallsyms 里的
-		 * 真实函数地址不同。这里放宽：只要两次查表结果都落在
-		 * &kfree 附近 64MB 窗口内（同一个内核映像），仍视为可用。
-		 */
-		unsigned long pk = g_kallsyms_lookup_name("printk");
-		unsigned long dist = got > (unsigned long)&kfree
-					     ? got - (unsigned long)&kfree
-					     : (unsigned long)&kfree - got;
-
-		if (!got || !pk || dist > (64UL << 20)) {
-			pr_warn("wind: kallsyms_lookup_name 自检失败 %px != %px, 不启用自动解析\n",
-				(void *)got, (void *)&kfree);
-			return false;
-		}
-		pr_info("wind: kallsyms 自检放宽通过 kfree=%px &kfree=%px printk=%px\n",
-			(void *)got, (void *)&kfree, (void *)pk);
-	}
-	WRITE_ONCE(g_kallsyms_ok, true);
-	pr_info("wind: kallsyms 自动解析已启用 (自检通过)\n");
-	return true;
+	(void)name;
+	return 0;
 }
+
 
 static inline bool wind_pte_valid_cont(pte_t pte)
 {
@@ -409,16 +358,12 @@ int wind_sym_init(void)
 	g_misc_deregister = (misc_deregister_fn)wind_kprobe_resolve("misc_deregister");
 	g_kthread_use_mm = (kthread_use_mm_fn)wind_kprobe_resolve("kthread_use_mm");
 	g_kthread_unuse_mm = (kthread_unuse_mm_fn)wind_kprobe_resolve("kthread_unuse_mm");
-	g_kallsyms_lookup_name = (kallsyms_lookup_name_fn)wind_kprobe_resolve("kallsyms_lookup_name");
-	(void)wind_kallsyms_probe((unsigned long)g_kallsyms_lookup_name);
 	pr_info("wind: sym misc=%px/%px\n",
 		(void *)g_misc_register, (void *)g_misc_deregister);
 	pr_info("wind: sym use_mm=%px/%px\n",
 		(void *)g_kthread_use_mm, (void *)g_kthread_unuse_mm);
 	if (!g_kthread_use_mm || !g_kthread_unuse_mm)
 		pr_warn("wind: kthread_use_mm 未解析到, 影子页跳板不可用\n");
-	if (!g_kallsyms_lookup_name)
-		pr_warn("wind: kallsyms_lookup_name 未解析到, ftrace hook do_mem_abort 不可用\n");
 	pr_info("wind: sym vmap=%px/%px/%px/%px filp=%px kread=%px fpath=%px hwbp=%px/%px/%px nofault=%px/%px misc=%px/%px\n",
 		(void *)g_free_vm_area, (void *)g_vunmap, (void *)g_get_vm_area_caller, (void *)g_ioremap_page_range,
 		(void *)g_filp_open, (void *)g_kernel_read, (void *)g_file_path,
@@ -430,7 +375,6 @@ int wind_sym_init(void)
 }
 void wind_sym_exit(void)
 {
-	g_kallsyms_ok = false;
 	g_contpte_ptep_get = NULL;
 	g_arch_clear_user = NULL;
 	g_set_memory_rw = NULL;
@@ -459,11 +403,4 @@ void wind_sym_exit(void)
 	g_misc_deregister = NULL;
 	g_kthread_use_mm = NULL;
 	g_kthread_unuse_mm = NULL;
-	/*
-	 * 漏了这一个：卸载过程中 modhide/el0t 等还会用 wind_kallsyms_lookup_name()，
-	 * 其它指针都清了、它不清，会让“卸载中还能解析符号”的假象盖住问题。
-	 * 注意：wind_sym_exit() 必须是 driver_unload() 的最后一步（现在就是），
-	 * 否则 modhide_restore() 拿不到 modules 链表头。
-	 */
-	g_kallsyms_lookup_name = NULL;
-	}
+}

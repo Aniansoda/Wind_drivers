@@ -65,7 +65,6 @@ struct kprobe *wind_kprobe_register_symbol(const char *name,
 					  void (*post)(struct kprobe *, struct pt_regs *, unsigned long));
 void wind_kprobe_unregister_symbol(struct kprobe *kp);
 unsigned long wind_kallsyms_lookup_name(const char *name);
-bool wind_kallsyms_probe(unsigned long p);
 int wind_sym_init(void);
 void wind_sym_exit(void);
 #endif
