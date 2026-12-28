@@ -38,7 +38,7 @@
 #include "windipi.h"
 #include "paras.h"
 #include "pagehook.h"
-#include "hookch.h"
+#include "windanon.h"
 #include "sharemem.h"
 #include "modhide.h"
 #include "api.h"

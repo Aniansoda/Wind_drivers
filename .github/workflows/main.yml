@@ -841,7 +841,7 @@ jobs:
               missing=1
             fi
           done
-          for f in memory.c memory.h comm.h entry.c sym.c el0t.c el0t.h gyro.c gyro.h vmrw.c vmrw.h resolve.c resolve.h devadapt.c devadapt.h ptedbg.c ptedbg.h comm.c ghost.c ghost.h vinput.c vinput.h atomics.c windipi.c windipi.h windmem.c windmem.h windinsn.c windinsn.h windabi.h windcfi.c windcfi.h windchan.c windchan.h gyro_sck.c gyro_sck.h ext/compat_arm64.h ext/arm64_reg.h ext/arm64_ghost/arm64_ghost_region.h ext/virtual_input.h ks_abi.h; do
+          for f in memory.c memory.h comm.h entry.c sym.c el0t.c el0t.h gyro.c gyro.h vmrw.c vmrw.h resolve.c resolve.h devadapt.c devadapt.h ptedbg.c ptedbg.h comm.c ghost.c ghost.h vinput.c vinput.h atomics.c windipi.c windanon.c windanon.h windipi.h windabi.h gyro_sck.c gyro_sck.h ext/compat_arm64.h ext/arm64_reg.h ext/arm64_ghost/arm64_ghost_region.h ext/virtual_input.h ks_abi.h; do
             if [ ! -f "kernel/$f" ]; then
               echo "::error::缺少 kernel/$f"
               missing=1

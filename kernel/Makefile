@@ -14,18 +14,10 @@ ccflags-y += -include $(src)/ext/compat_arm64.h
 obj-m += wind.o
 wind-y := sym.o memory.o process.o entry.o hide.o kgsl.o paras.o ace.o windcfg.o pagehook.o sharemem.o modhide.o \
           touch.o udp.o gyro.o uxn.o api.o \
-          windlic.o lic_core.o ipibp.o hookch.o windhook.o brkbp.o vten.o el0t.o
+          windlic.o lic_core.o ipibp.o windanon.o brkbp.o vten.o el0t.o
 # 完整 ARM64 模拟器开关（默认关：需要 FP/SIMD 汇编，内核默认禁止）
 #   make ... WIND_FULL_EMU=1 可打开（同时会剥离 -mgeneral-regs-only）
 WIND_FULL_EMU ?= 0
-
-# 从 lsnbm/Linux-android-arm64 移植的模块
-# 原版补丁层：默认参与编译（windmem/windinsn/windcfi/windchan）
-WIND_WINDPATCH ?= 1
-ifeq ($(WIND_WINDPATCH),1)
-ccflags-y += -DWIND_USE_WINDPATCH
-wind-y += windmem.o windinsn.o windcfi.o windchan.o
-endif
 
 wind-y += windipi.o windhw.o vmrw.o resolve.o devadapt.o ptedbg.o \
           ghost.o vinput.o atomics.o gyro_sck.o comm.o
