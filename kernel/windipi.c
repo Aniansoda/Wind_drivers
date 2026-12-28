@@ -1,4 +1,5 @@
 #include <linux/module.h>
+#include <linux/version.h>
 #include <linux/kernel.h>
 #include <linux/mutex.h>
 #include <linux/spinlock.h>
@@ -16,6 +17,17 @@
 
 #include "windipi.h"
 #include "sym.h"
+
+/*
+ * 6.15 起 del_timer_sync() 更名为 timer_delete_sync()，
+ * 6.18 上旧名已不存在（编译报 implicit declaration）。
+ * 按版本选名字。
+ */
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 15, 0)
+#define WIND_TIMER_DEL_SYNC(t)	timer_delete_sync(t)
+#else
+#define WIND_TIMER_DEL_SYNC(t)	del_timer_sync(t)
+#endif
 
 /*
  * IPI 层：按 paradise_api.h 的 ABI 逐字段移植。
@@ -231,7 +243,7 @@ int wind_ipi_sampler_start(u32 interval_us)
 
 int wind_ipi_sampler_stop(void)
 {
-	del_timer_sync(&g_ipi.timer);
+	WIND_TIMER_DEL_SYNC(&g_ipi.timer);
 	cancel_work_sync(&g_ipi.work);
 	g_ipi.running = 0;
 	g_ipi.st.running = 0;
