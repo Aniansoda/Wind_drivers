@@ -116,17 +116,54 @@ void wind_kprobe_unregister_symbol(struct kprobe *kp)
 typedef unsigned long (*kallsyms_lookup_name_fn)(const char *name);
 static kallsyms_lookup_name_fn g_kallsyms_lookup_name = NULL;
 /*
- * 符号解析：
- *  - kallsyms_on_each_symbol 方案已移除（弱符号会生成 GOT 重定位，
- *    arm64 模块加载器不支持 R_AARCH64_ADR_GOT_PAGE=311，整包拒收）
- *  - kprobe 解析出的函数指针在部分机型上一调用就崩，因此这里不调用它
- * 统一返回 0，由调用方改用用户态传入的地址参数。
+ * 自动符号解析。
+ *
+ * g_kallsyms_lookup_name 在 wind_sym_init() 里用一次性 kprobe 解析得到
+ * （register_kprobe + kp.addr + unregister，不引用未导出符号、不产生 GOT
+ * 重定位，这在本模块是加载期就能跑通的路径，其它 30 个符号也走它）。
+ * 这里在调用前要求 wind_sym_init() 的自检已通过（见 wind_kallsyms_probe）：
+ * 自检会比较 kallsyms_lookup_name("printk") 与直接链接到的 &printk，
+ * 不一致就锁死不用，避免拿到错指针直接跳飞重启。
  */
+static bool g_kallsyms_ok;
+
 unsigned long wind_kallsyms_lookup_name(const char *name)
 {
-	(void)name;
-	(void)g_kallsyms_lookup_name;
-	return 0;
+	if (!name || !*name)
+		return 0;
+	if (!g_kallsyms_ok || !g_kallsyms_lookup_name)
+		return 0;
+	return g_kallsyms_lookup_name(name);
+}
+
+/*
+ * 自检 + 启用自动解析。返回 true 表示可用。
+ * 参数 p 为解析出来的 kallsyms_lookup_name 地址。
+ */
+bool wind_kallsyms_probe(unsigned long p)
+{
+	unsigned long got;
+
+	if (!p || !g_kallsyms_lookup_name)
+		return false;
+	/* 先用地址窗口粗筛：必须是内核高半区、字对齐、且与 &printk 同段 */
+	if ((p >> 63) != 1 || (p & 0x3))
+		return false;
+	if ((p > (unsigned long)&printk ? p - (unsigned long)&printk
+				       : (unsigned long)&printk - p) > (64UL << 20)) {
+		pr_warn("wind: kallsyms_lookup_name 地址 %px 离内核映像太远, 不启用\n",
+			(void *)p);
+		return false;
+	}
+	got = g_kallsyms_lookup_name("printk");
+	if (got != (unsigned long)&printk) {
+		pr_warn("wind: kallsyms_lookup_name 自检失败 %px != %px, 不启用自动解析\n",
+			(void *)got, (void *)&printk);
+		return false;
+	}
+	WRITE_ONCE(g_kallsyms_ok, true);
+	pr_info("wind: kallsyms 自动解析已启用 (自检通过)\n");
+	return true;
 }
 
 static inline bool wind_pte_valid_cont(pte_t pte)
@@ -356,6 +393,7 @@ int wind_sym_init(void)
 	g_kthread_use_mm = (kthread_use_mm_fn)wind_kprobe_resolve("kthread_use_mm");
 	g_kthread_unuse_mm = (kthread_unuse_mm_fn)wind_kprobe_resolve("kthread_unuse_mm");
 	g_kallsyms_lookup_name = (kallsyms_lookup_name_fn)wind_kprobe_resolve("kallsyms_lookup_name");
+	(void)wind_kallsyms_probe((unsigned long)g_kallsyms_lookup_name);
 	pr_info("wind: sym misc=%px/%px\n",
 		(void *)g_misc_register, (void *)g_misc_deregister);
 	pr_info("wind: sym use_mm=%px/%px\n",
@@ -375,6 +413,7 @@ int wind_sym_init(void)
 }
 void wind_sym_exit(void)
 {
+	g_kallsyms_ok = false;
 	g_contpte_ptep_get = NULL;
 	g_arch_clear_user = NULL;
 	g_set_memory_rw = NULL;

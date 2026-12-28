@@ -406,6 +406,8 @@ static unsigned long g_sct_orig;
 #define __NR_ioctl 29
 #endif
 
+static int table_patch_write(unsigned long slot, unsigned long val);
+
 static int table_install(void)
 {
 	unsigned long sct;
@@ -430,21 +432,12 @@ static int table_install(void)
 
 	wind_hook_stage("tbl-patch-enter");
 	/*
-	 * sys_call_table 在 rodata，必须走数据补丁路径（改页权限后直接写），
-	 * 不能走文本补丁（fixmap 别名）——原版也是两条独立路径。
+	 * 顺序：先别名写，失败再试 set_memory_rw 那条。
+	 * 原因：arm64 的 set_memory_rw/ro 只对 vmalloc 区（find_vm_area 命中
+	 * 且带 VM_ALLOC）有效，对内核镜像 .rodata 直接返回 -EINVAL；
+	 * 而别名写（vmap 出一份可写映射再 memcpy）对 rodata 有效。
 	 */
-	/*
-	 * rodata 走数据补丁：set_memory_rw/ro 已改为直接链接（导出符号），
-	 * 不再经过任何 kallsyms/kprobe 解析。
-	 * 失败时退回别名写（vmap 可写别名）。
-	 */
-#ifdef WIND_USE_WINDPATCH
-	r = wind_data_patch(slot, &shim, sizeof(shim));
-	if (r)
-		r = wind_patch_kernel_text(slot, &shim, sizeof(shim));
-#else
-	r = wind_patch_kernel_text(slot, &shim, sizeof(shim));
-#endif
+	r = table_patch_write(slot, shim);
 	wind_hook_stage(r ? "tbl-patch-fail" : "tbl-patch-done");
 	if (r) {
 		hook_log(PFX "改写 sys_call_table 失败 %d\n", r);
@@ -454,12 +447,53 @@ static int table_install(void)
 	return 0;
 }
 
+/*
+ * 写一个指针进 sys_call_table 指定槽位：别名写优先，失败再试数据补丁。
+ */
+static int table_patch_write(unsigned long slot, unsigned long val)
+{
+	int r = wind_patch_kernel_text(slot, &val, sizeof(val));
+
+	if (r)
+		r = wind_data_patch(slot, &val, sizeof(val));
+	return r;
+}
+
+/*
+ * 卸载时必须把 sys_call_table[__NR_ioctl] 还原成本来的函数，
+ * 否则模块一卸载，任何 ioctl 都会跳进已被释放的模块内存 → 立刻崩。
+ * 这里：写出前先确认槽位仍是我们的函数（避免覆盖别人改过的值），
+ * 写完读回校验，失败就把两种补丁方式都再试一遍并打印错误。
+ */
 static void table_remove(void)
 {
-	if (!g_sct_slot || !g_sct_orig)
+	unsigned long slot = g_sct_slot;
+	unsigned long orig = g_sct_orig;
+	int r;
+
+	if (!slot || !orig)
 		return;
-	wind_patch_kernel_text(g_sct_slot, &g_sct_orig, sizeof(g_sct_orig));
+
+	if (*(unsigned long *)slot != (unsigned long)wind_table_c) {
+		/* 槽位不再是我们的函数：可能已被别人恢复，不要乱写 */
+		pr_warn("wind: sys_call_table[%d] 已不是本模块函数, 跳过还原\n", __NR_ioctl);
+		g_sct_slot = 0;
+		return;
+	}
+
+	r = table_patch_write(slot, orig);
+	if (r || *(unsigned long *)slot != orig) {
+		/* 再试一次，仍失败就大声报错 */
+		r = table_patch_write(slot, orig);
+		if (r || *(unsigned long *)slot != orig) {
+			pr_err("wind: sys_call_table[%d] 还原失败 r=%d, 仍为 %lx\n",
+			       __NR_ioctl, r, *(unsigned long *)slot);
+			return;        /* 保留 g_sct_slot，留现场便于排查 */
+		}
+	}
 	g_sct_slot = 0;
+	g_sct_orig = 0;
+	g_target = 0;
 }
 
 static struct kretprobe g_krp;

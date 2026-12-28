@@ -194,31 +194,18 @@ bool wind_ng_mappings(void)
  * 不是文本用的 fixmap 路径。
  */
 /*
- * 直接链接 set_memory_rw / set_memory_ro。
- * 它们是 arm64 的导出符号，加载时内核自动填地址：
- *   - 不需要 kallsyms（现在恒返回 0）
- *   - 不需要 kprobe（会写内核文本，EL2 机型必崩）
- * 若目标内核未导出，加载会报 Unknown symbol（明确可定位），而不是运行期崩溃。
+ * set_memory_rw / set_memory_ro 在 arm64 不导出（modpost 报 undefined，
+ * 直接链接会让 insmod 报 Unknown symbol），所以在 wind_sym_init() 里
+ * 用一次性 kprobe 解析出来，再通过 sym.c 的包装函数调用：
+ *   wind_set_memory_rw() / wind_set_memory_ro()
+ * 解析不到时包装函数返回 -EOPNOTSUPP，由调用方退回别名写路径。
+ *
+ * 另一个关键事实：arm64 的 set_memory_rw/ro 只对 vmalloc 区（find_vm_area
+ * 命中且带 VM_ALLOC）有效，对内核镜像的 .rodata 会直接返回 -EINVAL。
+ * 所以给 sys_call_table 改权限这条路在 arm64 上必然失败，
+ * 真正可用的是 wind_patch_kernel_text() 的 vmap 别名写。
  */
-/*
- * set_memory_rw / set_memory_ro 的原型在部分内核里由
- * asm/cacheflush.h 声明、部分由 asm/set_memory.h 声明、部分根本没声明，
- * 依赖头文件会随版本变化。这里直接给出原型：
- * 它们是 arm64 的导出符号，链接时由内核解析；若未导出，加载会报
- * Unknown symbol（明确可定位），不会运行期崩溃。
- */
-extern int set_memory_rw(unsigned long addr, int numpages);
-extern int set_memory_ro(unsigned long addr, int numpages);
-
-static int wind_setmem_rw(unsigned long addr, int npages)
-{
-	return set_memory_rw(addr, npages);
-}
-
-static int wind_setmem_ro(unsigned long addr, int npages)
-{
-	return set_memory_ro(addr, npages);
-}
+#include "sym.h"
 
 struct wind_data_arg {
 	unsigned long va;
@@ -254,12 +241,12 @@ int wind_data_patch(unsigned long va, const void *buf, size_t len)
 
 	mutex_lock(&g_wind_patch_lock);
 	printk(KERN_ERR "wind: dp:rw-enter page=%lx n=%lu\n", page, npages);
-	r = wind_setmem_rw(page, (int)npages);
+	r = wind_set_memory_rw(page, (int)npages);
 	printk(KERN_ERR "wind: dp:rw=%d\n", r);
 	if (r)
 		goto out;
 	if (READ_ONCE(data_patch_mode) == 2) {
-		int rr = wind_setmem_ro(page, (int)npages);
+		int rr = wind_set_memory_ro(page, (int)npages);
 
 		printk(KERN_ERR "wind: dp:ro-only=%d\n", rr);
 		r = rr;
@@ -274,7 +261,7 @@ int wind_data_patch(unsigned long va, const void *buf, size_t len)
 	printk(KERN_ERR "wind: dp:stop=%d\n", r);
 
 	{
-		int rr = wind_setmem_ro(page, (int)npages);
+		int rr = wind_set_memory_ro(page, (int)npages);
 
 		if (!r && rr)
 			r = rr;
