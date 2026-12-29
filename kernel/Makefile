@@ -6,7 +6,7 @@ ccflags-y += -Os -fno-unwind-tables -fno-asynchronous-unwind-tables
 ifeq ($(shell test $(VERSION) -lt 5 && echo yes),yes)
 ccflags-y += -std=gnu99
 endif
-# 生产构建: 全部日志编译为空 (pr_* / printk / dev_*)
+# 平台兼容头（不再压制日志；windlog.h 已删除）
 ccflags-y += -include $(src)/ext/compat_arm64.h
 
 # 单模块 wind.ko, 合并全部 .o (外部编译 make M=... modules 产出 wind.ko)
