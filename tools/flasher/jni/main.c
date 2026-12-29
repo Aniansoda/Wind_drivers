@@ -273,6 +273,7 @@ int main(int argc, char **argv)
 	const char *ko = (argc > 1) ? argv[1] : KO_DEFAULT;
 	struct cfg c;
 	char line[64];
+	int used_last = 0;
 
 	banner();
 
@@ -324,7 +325,7 @@ int main(int argc, char **argv)
 				k_warn("陀螺仪控制当前是 [关] —— 自瞄不会有任何效果");
 				c.gyro = ask01("陀螺仪控制", 1);
 			}
-			printf("\n");
+			used_last = 1;
 			goto do_load;
 		}
 	}
@@ -507,6 +508,8 @@ do_load:
 	{
 		int i;
 
+		if (used_last)
+			printf("\n");
 		for (i = 0; i < 5; i++)
 			k_ok("Wind驱动载入操作ok (驱动已加载)");
 	}

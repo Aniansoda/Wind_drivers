@@ -324,10 +324,7 @@ public:
 	explicit c_wind(int channel_fd = -1)
 	{
 		fd = channel_fd;
-		nl_fd = -1;
-		nl_unit = -1;
 		bound = false;
-		nl_seq = 0;
 		pid = 0;
 		pthread_mutex_init(&mtx, NULL);
 	}
@@ -335,20 +332,6 @@ public:
 	bool try_hook() { return fd >= 0; }
 
 	bool attach_fd(int channel_fd) { fd = channel_fd; return fd >= 0; }
-
-	explicit c_wind(const char *dev)
-	{
-		fd = -1;
-		nl_fd = -1;
-		nl_unit = -1;
-		bound = false;
-		nl_seq = 0;
-		pid = 0;
-		pthread_mutex_init(&mtx, NULL);
-		fd = open(dev, O_RDWR);
-		if (fd < 0)
-			printf("[ - ] open %s 失败: %s\n", dev, strerror(errno));
-	}
 
 	~c_wind()
 	{
@@ -360,13 +343,13 @@ public:
 		pthread_mutex_destroy(&mtx);
 	}
 
-	bool ok() const { return fd > 0 || nl_fd >= 0; }
+	bool ok() const { return fd >= 0; }
 
 	bool is_bound() const { return bound; }
 
 	pid_t target_pid() const { return pid; }
 
-	int hook_state() const { return nl_fd >= 0 ? 1 : 0; }
+	int hook_state() const { return fd >= 0 ? 1 : 0; }
 	bool initialize(pid_t target)
 	{
 		if (xfer_impl(OP_BIND, (uintptr_t)target) != 0)
@@ -388,9 +371,9 @@ public:
 		return ret;
 	}
 
-		static c_wind &instance(pid_t target = 0, int unit = 0)
+		static c_wind &instance(pid_t target = 0, int channel_fd = -1)
 	{
-		static c_wind inst(unit);
+		static c_wind inst(channel_fd);
 
 		if (target > 0 && !inst.is_bound())
 			inst.initialize(target);
@@ -1012,9 +995,6 @@ public:
 
 private:
 	int fd;
-	int nl_fd;
-	int nl_unit;
-	uint32_t nl_seq;
 	pid_t pid;
 	bool bound;
 	pthread_mutex_t mtx;

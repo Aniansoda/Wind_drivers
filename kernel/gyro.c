@@ -542,7 +542,7 @@ static int gyro_unregister_uprobe_locked(void)
 	return 0;
 }
 
-static int gyro_setup(int convert_offset, int sensor_api)
+static int gyro_do_setup(int convert_offset, int sensor_api)
 {
 	struct pid *old_owner;
 	struct pid *new_owner;
@@ -603,7 +603,7 @@ out:
 	return result;
 }
 
-static int gyro_motion(u32 x_bits, u32 y_bits, bool enabled)
+static int gyro_do_motion(u32 x_bits, u32 y_bits, bool enabled)
 {
 	unsigned long flags;
 	int result = 0;
@@ -628,7 +628,7 @@ out:
 	return result;
 }
 
-static int gyro_disable(void)
+static int gyro_do_disable(void)
 {
 	int result = 0;
 
@@ -643,7 +643,7 @@ out:
 	return result;
 }
 
-static int gyro_cleanup(void)
+static int gyro_do_cleanup(void)
 {
 	int result = 0;
 
@@ -674,7 +674,7 @@ long gyro_setup(void __user *arg)
 	if (req.version != GYRO_ABI_VERSION)
 		return -EINVAL;
 
-	req.result = gyro_setup(req.convert_offset, req.sensor_api);
+	req.result = gyro_do_setup(req.convert_offset, req.sensor_api);
 	if (copy_to_user(arg, &req, sizeof(req)))
 		return -EFAULT;
 	return 0;
@@ -692,7 +692,7 @@ long gyro_motion(void __user *arg)
 
 	memcpy(&xb, &req.x, sizeof(xb));
 	memcpy(&yb, &req.y, sizeof(yb));
-	req.result = gyro_motion(xb, yb, req.enabled != 0);
+	req.result = gyro_do_motion(xb, yb, req.enabled != 0);
 	if (copy_to_user(arg, &req, sizeof(req)))
 		return -EFAULT;
 	return 0;
@@ -725,12 +725,12 @@ long gyro_get(void __user *arg)
 
 long gyro_disable(void)
 {
-	return gyro_disable();
+	return gyro_do_disable();
 }
 
 long gyro_cleanup(void)
 {
-	return gyro_cleanup();
+	return gyro_do_cleanup();
 }
 
 void gyro_release(void)
