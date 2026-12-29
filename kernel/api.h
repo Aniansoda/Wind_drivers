@@ -7,10 +7,10 @@
 long ks_api_touch(void __user *arg);
 long ks_api_touch_status(void __user *arg);
 
-long ks_api_ksgyro_setup(void __user *arg);
-long ks_api_ksgyro_motion(void __user *arg);
-long ks_api_ksgyro_get(void __user *arg);
-long ks_api_ksgyro_disable(void);
+long gyro_api_setup(void __user *arg);
+long gyro_api_motion(void __user *arg);
+long gyro_api_get(void __user *arg);
+long gyro_api_disable(void);
 
 long ks_api_udp_init(void __user *arg);
 long ks_api_udp_read(void __user *arg);

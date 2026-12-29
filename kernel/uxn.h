@@ -12,7 +12,7 @@
 #define UXN_ACTION_DISARM	2
 
 #define UXN_MAX_PAGES		16
-/* 目标进程退出后回收它名下的槽位（还原 PTE + 清槽） */
+ 
 int uxn_release_pid(pid_t pid);
 
 struct uxn_request {

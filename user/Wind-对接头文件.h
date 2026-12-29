@@ -53,7 +53,8 @@ struct wind_ipi_req {
 };
 #pragma pack(pop)
 
-#define WIND_OP_BASE 0x574E0000
+#define WIND_IOC_MAGIC 0x56u
+#define WIND_IOCTL(nr) _IOWR(WIND_IOC_MAGIC, (nr), uint64_t)
 #define IPIBP_MAX_POINTS     16
 #define IPIBP_ACT_SET        0
 #define IPIBP_ACT_ENABLE     1
@@ -80,65 +81,55 @@ struct ipibp_stat {
 	uint32_t enable[IPIBP_MAX_POINTS];
 	uint32_t rsv;
 } __attribute__((packed));
-#define WIND_HOOK_FRAME_OP   0x574E00FEu
-#define WIND_HOOK_PROBE_OP   0xFFFFFFFFu
-#define WIND_HOOK_PROBE_MAGIC 0x57444F4Eu
 
 enum OPERATIONS
 {
-	OP_BIND                = WIND_OP_BASE + 0x01,
-	OP_UNBIND              = WIND_OP_BASE + 0x02,
-	OP_SET_MODE            = WIND_OP_BASE + 0x07,
-	OP_READ_MEM            = WIND_OP_BASE + 0x03,
-	OP_WRITE_MEM           = WIND_OP_BASE + 0x04,
-	OP_READ_BATCH          = WIND_OP_BASE + 0x05,
-	OP_WRITE_BATCH         = WIND_OP_BASE + 0x06,
-	OP_MODULE_BASE         = WIND_OP_BASE + 0x08,
-	OP_HIDE_FILE           = WIND_OP_BASE + 0x09,
-	OP_HIDE_PROCESS        = WIND_OP_BASE + 0x0A,
-	OP_UNHIDE_ALL          = WIND_OP_BASE + 0x0B,
-	OP_KGSL_HIDE           = WIND_OP_BASE + 0x0E,
-	OP_KGSL_HOOK           = WIND_OP_BASE + 0x0F,
-	OP_STATS               = WIND_OP_BASE + 0x33,
-	OP_ACE_SET             = WIND_OP_BASE + 0x50,
-	OP_ACE_QUERY           = WIND_OP_BASE + 0x51,
-	OP_PAGE_HOOK           = WIND_OP_BASE + 0x57,
-	OP_HOOK_VIEW           = WIND_OP_BASE + 0x58,
-	OP_PAGEHOOK_STAT       = WIND_OP_BASE + 0x59,
-	OP_MEM_ALLOC           = WIND_OP_BASE + 0x5A,
-	OP_MEM_FREE            = WIND_OP_BASE + 0x5B,
-	OP_MODULE_HIDE         = WIND_OP_BASE + 0x60,
-	OP_MODULE_SHOW         = WIND_OP_BASE + 0x61,
-	OP_MODULE_STATE        = WIND_OP_BASE + 0x62,
-	OP_DIAG                = WIND_OP_BASE + 0x63,
-	OP_TOUCH               = WIND_OP_BASE + 0x70,
-	OP_TOUCH_STATUS        = WIND_OP_BASE + 0x71,
-	OP_GYRO_SETUP        = WIND_OP_BASE + 0x73,
-	OP_GYRO_MOTION       = WIND_OP_BASE + 0x74,
-	OP_GYRO_GET          = WIND_OP_BASE + 0x75,
-	OP_GYRO_DISABLE      = WIND_OP_BASE + 0x76,
-	OP_UDP_INIT            = WIND_OP_BASE + 0x77,
-	OP_UDP_READ            = WIND_OP_BASE + 0x78,
-	OP_UDP_STOP            = WIND_OP_BASE + 0x79,
-	OP_UXN                 = WIND_OP_BASE + 0x7A,
-	OP_IPIBP               = WIND_OP_BASE + 0x80,
-	OP_PT_ADD              = WIND_OP_BASE + 0x90,
-	OP_PT_DEL              = WIND_OP_BASE + 0x91,
-	OP_PT_CLEAR            = WIND_OP_BASE + 0x92,
-	OP_PT_QUERY            = WIND_OP_BASE + 0x93,
-	OP_GHOST_RESERVE       = WIND_OP_BASE + 0xB0,
-	OP_GHOST_WRITE         = WIND_OP_BASE + 0xB1,
-	OP_GHOST_INFO          = WIND_OP_BASE + 0xB2,
-	OP_GHOST_DESTROY       = WIND_OP_BASE + 0xB3,
-	OP_VINPUT_INIT         = WIND_OP_BASE + 0xB8,
-	OP_VINPUT_EVENT        = WIND_OP_BASE + 0xB9,
-	OP_VINPUT_ACTIVE       = WIND_OP_BASE + 0xBA,
-	OP_IPI_SESSION         = WIND_OP_BASE + 0xC8,
-	OP_IPI_START           = WIND_OP_BASE + 0xC9,
-	OP_IPI_STOP            = WIND_OP_BASE + 0xCA,
-	OP_IPI_STATS           = WIND_OP_BASE + 0xCB,
-	OP_IPI_READ            = WIND_OP_BASE + 0xCC,
-	OP_IPI_WRITE           = WIND_OP_BASE + 0xCD,
+	OP_BIND = WIND_IOCTL(0x01),
+	OP_UNBIND = WIND_IOCTL(0x02),
+	OP_SET_MODE = WIND_IOCTL(0x03),
+	OP_READ_MEM = WIND_IOCTL(0x04),
+	OP_WRITE_MEM = WIND_IOCTL(0x05),
+	OP_READ_BATCH = WIND_IOCTL(0x06),
+	OP_WRITE_BATCH = WIND_IOCTL(0x07),
+	OP_MODULE_BASE = WIND_IOCTL(0x08),
+	OP_STATS = WIND_IOCTL(0x09),
+	OP_HIDE_FILE = WIND_IOCTL(0x0A),
+	OP_HIDE_PROCESS = WIND_IOCTL(0x0B),
+	OP_UNHIDE_ALL = WIND_IOCTL(0x0C),
+	OP_KGSL_HIDE = WIND_IOCTL(0x0D),
+	OP_KGSL_HOOK = WIND_IOCTL(0x0E),
+	OP_MEM_ALLOC = WIND_IOCTL(0x0F),
+	OP_MEM_FREE = WIND_IOCTL(0x10),
+	OP_MODULE_HIDE = WIND_IOCTL(0x11),
+	OP_MODULE_SHOW = WIND_IOCTL(0x12),
+	OP_MODULE_STATE = WIND_IOCTL(0x13),
+	OP_DIAG = WIND_IOCTL(0x14),
+	OP_TOUCH = WIND_IOCTL(0x15),
+	OP_TOUCH_STATUS = WIND_IOCTL(0x16),
+	OP_VINPUT_ACTIVE = WIND_IOCTL(0x17),
+	OP_GYRO_SETUP = WIND_IOCTL(0x18),
+	OP_GYRO_MOTION = WIND_IOCTL(0x19),
+	OP_GYRO_GET = WIND_IOCTL(0x1A),
+	OP_GYRO_DISABLE = WIND_IOCTL(0x1B),
+	OP_GYRO_SCK_START = WIND_IOCTL(0x1C),
+	OP_GYRO_SCK_STOP = WIND_IOCTL(0x1D),
+	OP_GYRO_SCK_CFG = WIND_IOCTL(0x1E),
+	OP_GYRO_SCK_STAT = WIND_IOCTL(0x1F),
+	OP_UDP_INIT = WIND_IOCTL(0x20),
+	OP_UDP_READ = WIND_IOCTL(0x21),
+	OP_UDP_STOP = WIND_IOCTL(0x22),
+	OP_UXN = WIND_IOCTL(0x23),
+	OP_IPIBP = WIND_IOCTL(0x24),
+	OP_PT_ADD = WIND_IOCTL(0x25),
+	OP_PT_DEL = WIND_IOCTL(0x26),
+	OP_PT_CLEAR = WIND_IOCTL(0x27),
+	OP_PT_QUERY = WIND_IOCTL(0x28),
+	OP_IPI_SESSION = WIND_IOCTL(0x29),
+	OP_IPI_START = WIND_IOCTL(0x2A),
+	OP_IPI_STOP = WIND_IOCTL(0x2B),
+	OP_IPI_STATS = WIND_IOCTL(0x2C),
+	OP_IPI_READ = WIND_IOCTL(0x2D),
+	OP_IPI_WRITE = WIND_IOCTL(0x2E)
 };
 
 enum READ_MODE
@@ -311,103 +302,6 @@ typedef struct _WIND_MAP_STATS
 #define FREG_WIDTH_D  1
 #define FREG_WIDTH_Q  2
 
-#define ACE_F_MAPS     (1u << 0)
-#define ACE_F_MODS     (1u << 1)
-#define ACE_F_KSYM     (1u << 2)
-#define ACE_F_TRACERP  (1u << 3)
-#define ACE_F_FS       (1u << 4)
-#define ACE_F_COMM     (1u << 5)
-#define ACE_F_PORT     (1u << 6)
-#define ACE_F_PROP     (1u << 7)
-#define ACE_F_FD       (1u << 8)
-#define ACE_F_SMAPS    (1u << 9)
-#define ACE_F_MASK     0x3FFu
-#define ACE_F_NONE     0u
-
-typedef struct _ACE_STAT
-{
-	uint32_t tgid;
-	uint32_t features;
-	uint64_t maps_drop;
-	uint64_t mod_drop;
-	uint64_t ksym_drop;
-	uint64_t tracerp_hide;
-	uint64_t fs_drop;
-	uint64_t comm_drop;
-	uint64_t port_drop;
-	uint64_t smaps_drop;
-	uint64_t fd_drop;
-	uint64_t prop_hit;
-} ACE_STAT, *PACE_STAT;
-
-typedef struct _ACE_SET_REQUEST
-{
-	uint32_t tgid;
-	uint32_t features;
-	uint32_t verbose;
-	uint32_t inte;
-} ACE_SET_REQUEST, *PACE_SET_REQUEST;
-
-#define ACE_QUERY_STAT       1
-#define ACE_QUERY_FEATURES   2
-#define ACE_QUERY_PKGNAME    3
-#define ACE_PKGNAME_MAX      256
-
-typedef struct _ACE_QUERY_REQUEST
-{
-	uint32_t cmd;
-	uint32_t pid;
-	uint32_t reserved0;
-	uint32_t reserved1;
-	ACE_STAT stat;
-	uint32_t features;
-	char     pkgname[ACE_PKGNAME_MAX];
-} ACE_QUERY_REQUEST, *PACE_QUERY_REQUEST;
-
-#define PAGE_HOOK_REMOVE     0U
-#define PAGE_HOOK_INSTALL    1U
-#define PAGE_HOOK_PATCH_MAX  256U
-#define PAGE_HOOK_VIEW_DATA  0U
-
-typedef struct _PAGE_HOOK_REQUEST
-{
-	int32_t  pid;
-	uint32_t action;
-	uint64_t address;
-	uint64_t patch_buffer;
-	uint32_t patch_size;
-	uint32_t flags;
-} PAGE_HOOK_REQUEST;
-
-typedef struct _HOOK_VIEW_REQUEST
-{
-	int32_t  pid;
-	uint32_t view;
-	uint64_t address;
-} HOOK_VIEW_REQUEST;
-
-#define PAGEHOOK_STAT_MAX_PAGES 16
-
-typedef struct _PAGEHOOK_PAGE_INFO
-{
-	uint64_t va;
-	uint32_t state;
-	uint32_t pad;
-	uint64_t ifault;
-	uint64_t dfault;
-} PAGEHOOK_PAGE_INFO;
-
-typedef struct _PAGEHOOK_STAT
-{
-	uint32_t page_cnt;
-	uint32_t page_cnt_used;
-	uint64_t ifault;
-	uint64_t dfault;
-	uint64_t switch_cnt;
-	uint64_t view_orig;
-	PAGEHOOK_PAGE_INFO pages[PAGEHOOK_STAT_MAX_PAGES];
-} PAGEHOOK_STAT;
-
 typedef struct _SHAREMEM_REQUEST
 {
 	int32_t  pid;
@@ -418,8 +312,6 @@ typedef struct _SHAREMEM_REQUEST
 	uint64_t allocated_size;
 } SHAREMEM_REQUEST;
 
-static_assert(sizeof(PAGE_HOOK_REQUEST) == 32, "PAGE_HOOK_REQUEST 必须 32 字节");
-static_assert(sizeof(HOOK_VIEW_REQUEST) == 16, "HOOK_VIEW_REQUEST 必须 16 字节");
 
 #define WIND_DIAG_MAX 1024
 
@@ -855,65 +747,6 @@ public:
 		return req ? (int)xfer_impl(OP_MEM_FREE, (uintptr_t)req) : -1;
 	}
 
-		int ace_set(uint32_t tgid) { ACE_SET_REQUEST r; memset(&r,0,sizeof(r)); r.tgid=tgid; r.features=0xFFFFFFFFu; r.verbose=2; r.inte=2; return xfer(OP_ACE_SET,(uintptr_t)&r); }
-
-		int ace_verbose(int on) { ACE_SET_REQUEST r; memset(&r,0,sizeof(r)); r.tgid=0; r.features=0xFFFFFFFFu; r.verbose=on; r.inte=2; return xfer(OP_ACE_SET,(uintptr_t)&r); }
-
-		int ace_inte(int mode) { ACE_SET_REQUEST r; memset(&r,0,sizeof(r)); r.tgid=0; r.features=0xFFFFFFFFu; r.verbose=2; r.inte=mode; return xfer(OP_ACE_SET,(uintptr_t)&r); }
-
-		int ace_set_features(uint32_t mask) { ACE_SET_REQUEST r; memset(&r,0,sizeof(r)); r.tgid=0; r.features=mask; r.verbose=2; r.inte=2; return xfer(OP_ACE_SET,(uintptr_t)&r); }
-
-		int ace_get_stat(ACE_STAT *out) { if(!out) return -1; ACE_QUERY_REQUEST r; memset(&r,0,sizeof(r)); r.cmd=ACE_QUERY_STAT; long ret=xfer(OP_ACE_QUERY,(uintptr_t)&r); if(ret==0) *out=r.stat; return (int)ret; }
-
-		int ace_get_features(uint32_t *out) { if(!out) return -1; ACE_QUERY_REQUEST r; memset(&r,0,sizeof(r)); r.cmd=ACE_QUERY_FEATURES; long ret=xfer(OP_ACE_QUERY,(uintptr_t)&r); if(ret==0) *out=r.features; return (int)ret; }
-
-		int ace_get_pkgname(uint32_t pid, char *out, uint32_t cap) { if(!out||!cap) return -1; ACE_QUERY_REQUEST r; memset(&r,0,sizeof(r)); r.cmd=ACE_QUERY_PKGNAME; r.pid=pid; long ret=xfer(OP_ACE_QUERY,(uintptr_t)&r); if(ret==0) { snprintf(out,cap,"%s",r.pkgname); } return (int)ret; }
-
-		int ace_enable_feature(uint32_t bit, bool on)
-	{
-		uint32_t cur = 0;
-		if (ace_get_features(&cur) < 0) return -1;
-		cur = on ? (cur | bit) : (cur & ~bit);
-		return ace_set_features(cur);
-	}
-
-		int page_hook(uintptr_t address, const void *patch, uint32_t size)
-	{
-		PAGE_HOOK_REQUEST r;
-		memset(&r, 0, sizeof(r));
-		r.pid = 0;
-		r.action = PAGE_HOOK_INSTALL;
-		r.address = (uint64_t)address;
-		r.patch_buffer = (uint64_t)(uintptr_t)patch;
-		r.patch_size = size;
-		r.flags = 0;
-		return (int)xfer(OP_PAGE_HOOK, (uintptr_t)&r);
-	}
-
-		int page_unhook(uintptr_t address)
-	{
-		PAGE_HOOK_REQUEST r;
-		memset(&r, 0, sizeof(r));
-		r.action = PAGE_HOOK_REMOVE;
-		r.address = (uint64_t)address;
-		return (int)xfer(OP_PAGE_HOOK, (uintptr_t)&r);
-	}
-
-		int page_set_view_data(uintptr_t address)
-	{
-		HOOK_VIEW_REQUEST r;
-		memset(&r, 0, sizeof(r));
-		r.view = PAGE_HOOK_VIEW_DATA;
-		r.address = (uint64_t)address;
-		return (int)xfer(OP_HOOK_VIEW, (uintptr_t)&r);
-	}
-
-		int page_hook_stat(PAGEHOOK_STAT *out)
-	{
-		if (!out) return -1;
-		return (int)xfer(OP_PAGEHOOK_STAT, (uintptr_t)out);
-	}
-
 		int ipi_session(uint32_t tid, uint32_t capacity)
 	{
 		struct wind_ipi_req q;
@@ -1010,77 +843,6 @@ public:
 	{
 		(void)max;
 		return (int)xfer_impl(OP_PT_QUERY, (uintptr_t)out);
-	}
-
-		struct ghost_request {
-		int32_t  tgid;
-		uint32_t pad;
-		uint64_t size;
-		uint64_t near;
-		uint64_t base;
-		uint64_t buf;
-	};
-
-		struct ghost_info {
-		int32_t  active;
-		int32_t  tgid;
-		uint64_t base;
-		uint64_t size;
-		uint64_t written;
-		int32_t  status;
-		int32_t  pad;
-	};
-
-		int ghost_reserve(int32_t tgid, uint64_t size, uint64_t near = 0)
-	{
-		struct ghost_request r;
-		memset(&r, 0, sizeof(r));
-		r.tgid = tgid; r.size = size; r.near = near;
-		return (int)xfer_impl(OP_GHOST_RESERVE, (uintptr_t)&r);
-	}
-
-		int ghost_write(uint64_t base, const void *data, uint64_t size)
-	{
-		struct ghost_request r;
-		memset(&r, 0, sizeof(r));
-		r.base = base; r.buf = (uint64_t)(uintptr_t)data; r.size = size;
-		return (int)xfer_impl(OP_GHOST_WRITE, (uintptr_t)&r);
-	}
-
-		int ghost_info(int32_t tgid, struct ghost_info *out)
-	{
-		struct ghost_request r;
-		memset(&r, 0, sizeof(r));
-		r.tgid = tgid; r.buf = (uint64_t)(uintptr_t)out;
-		return (int)xfer_impl(OP_GHOST_INFO, (uintptr_t)&r);
-	}
-
-		int ghost_destroy(int32_t tgid)
-	{
-		struct ghost_request r;
-		memset(&r, 0, sizeof(r));
-		r.tgid = tgid;
-		return (int)xfer_impl(OP_GHOST_DESTROY, (uintptr_t)&r);
-	}
-
-		struct vinput_request {
-		int32_t slots, slot, x, y, touching, pad;
-	};
-
-		int vinput_init(int slots = 10)
-	{
-		struct vinput_request r;
-		memset(&r, 0, sizeof(r));
-		r.slots = slots;
-		return (int)xfer_impl(OP_VINPUT_INIT, (uintptr_t)&r);
-	}
-
-		int vinput_event(int slot, int x, int y, int touching)
-	{
-		struct vinput_request r;
-		memset(&r, 0, sizeof(r));
-		r.slot = slot; r.x = x; r.y = y; r.touching = touching;
-		return (int)xfer_impl(OP_VINPUT_EVENT, (uintptr_t)&r);
 	}
 
 		int vinput_active(void) { return (int)xfer_impl(OP_VINPUT_ACTIVE, 0); }

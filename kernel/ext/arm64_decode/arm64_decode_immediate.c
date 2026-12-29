@@ -1,8 +1,6 @@
-/*
-ARM64 指令解码器：数据处理立即数类。
 
-解析 ADR/ADRP、加减立即数、逻辑立即数、MOVN/MOVZ/MOVK、位域操作和 EXTR，并计算位掩码、旋转量、符号扩展与操作数宽度。
-*/
+
+ 
 #include "arm64_decode.h"
 
 static inline uint64_t arm64_decode_immediate_low_mask(uint8_t bits)
@@ -41,7 +39,7 @@ static inline uint64_t arm64_decode_immediate_replicate(uint64_t value, uint8_t 
 
 static inline int arm64_decode_immediate_bit_masks(uint8_t n, uint8_t immr, uint8_t imms, uint8_t width, int immediate, uint64_t *wmask, uint64_t *tmask)
 {
-    /* 按 ARM ARM DecodeBitMasks 规则校验编码并展开 WMask/TMask。 */
+     
     uint32_t value = ARM64_DECODE_CONCAT(n, ARM64_DECODE_MASK(~imms, 0x3F), 6U);
 
     if (!value)

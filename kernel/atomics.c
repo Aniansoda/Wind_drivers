@@ -2,14 +2,7 @@
 #include <linux/module.h>
 #include <linux/types.h>
 
-/*
- * 强制 -march=...+lse 后，clang 在少数位置仍会生成 __atomic_load_N /
- * __atomic_store_N 调用（libatomic 的入口），而内核没有导出这些符号，
- * 导致 insmod 报 Unknown symbol __atomic_load_4 / __atomic_store_4。
- *
- * 这里在模块内提供 1/2/4/8 字节实现，语义与 libatomic 一致：
- * 顺序一致性、自然对齐。只在我们自己的模块里生效，不覆盖内核。
- */
+ 
 
 #define WIND_ATOMIC_DECL(sz, type)					\
 	type __atomic_load_##sz(const type *ptr, int memorder);		\

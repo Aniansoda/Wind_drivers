@@ -1,9 +1,6 @@
-/*
-ARM64 指令解码器：加载与存储类。
 
-解析 GPR、FP/SIMD、字面量、单寄存器、成对、偏移、前后索引、寄存器偏移、非特权、独占、带序、预取和 LSE 原子访问编码。
-统一计算访问宽度、元素宽度、寻址模式、扩展类型、偏移量及寄存器字段，并识别 CAS/CASP 等比较交换指令。
-*/
+
+ 
 #include "arm64_decode.h"
 
 static void arm64_decode_ldst_rt_rn(uint32_t raw, struct arm64_decoded_instruction *decoded)
@@ -1893,10 +1890,7 @@ static inline enum arm64_decode_status arm64_decode_ldst_unscaled(uint32_t raw, 
     return ARM64_DECODE_OK;
 }
 
-/*
-解码访存、原子和独占指令。bits[29:24] 先确定唯一编码 owner，叶子只校验
-本族固定字段和寄存器约束，不依赖宽窄掩码的排列顺序。
-*/
+ 
 static inline enum arm64_decode_status arm64_decode_ldst_casp(uint32_t raw, struct arm64_decoded_instruction *decoded)
 {
     struct arm64_decoded_instruction result = *decoded;

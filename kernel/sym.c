@@ -113,24 +113,16 @@ void wind_kprobe_unregister_symbol(struct kprobe *kp)
 	unregister_kprobe(kp);
 	kfree(kp);
 }
-/*
- * 符号解析说明：
- * 曾经用 kprobe 解析出 kallsyms_lookup_name 再调用，实测该调用在目标
- * 机型上会直接崩溃；现在改为 kprobe 按符号名解析地址（wind_resolve_sym），
- * 不再调用任何解析出来的函数指针。
- */
+
+ 
 unsigned long wind_kallsyms_lookup_name(const char *name)
 {
-	/*
-	 * 不调用 g_kallsyms_lookup_name 指向的函数指针：
-	 * 实测该指针调用会在加载期直接崩溃（chan_step 二分验证过）。
-	 * 需要按名字找符号的地方统一走 wind_resolve_sym()：
-	 * 它用 register_kprobe(symbol_name) 取得地址，同样是自动查找。
-	 */
+	
+
+ 
 	(void)name;
 	return 0;
 }
-
 
 static inline bool wind_pte_valid_cont(pte_t pte)
 {

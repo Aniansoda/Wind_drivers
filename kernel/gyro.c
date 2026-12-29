@@ -32,20 +32,20 @@
 #error "KS gyro uprobe requires ARM64"
 #endif
 
-#define KS_GYRO_SS_PATH "/system/lib64/libsensorservice.so"
+#define GYRO_SS_PATH "/system/lib64/libsensorservice.so"
 
-#define KS_GYRO_TYPE_OFFSET    0x0c
-#define KS_GYRO_AIDL_X_OFFSET  0x18
-#define KS_GYRO_HIDL_X_OFFSET  0x10
+#define GYRO_TYPE_OFFSET    0x0c
+#define GYRO_AIDL_X_OFFSET  0x18
+#define GYRO_HIDL_X_OFFSET  0x10
 
-#define KS_GYRO_SIZE_CHECK(tag, type, n) \
-	typedef char ks_gyro_size_##tag[(sizeof(type) == (n)) ? 1 : -1]
+#define GYRO_SIZE_CHECK(tag, type, n) \
+	typedef char gyro_size_##tag[(sizeof(type) == (n)) ? 1 : -1]
 
-KS_GYRO_SIZE_CHECK(setup, struct ks_gyro_setup_req, 16);
-KS_GYRO_SIZE_CHECK(motion, struct ks_gyro_motion_req, 16);
-KS_GYRO_SIZE_CHECK(state, struct ks_gyro_state, 32);
+GYRO_SIZE_CHECK(setup, struct gyro_setup_req, 16);
+GYRO_SIZE_CHECK(motion, struct gyro_motion_req, 16);
+GYRO_SIZE_CHECK(state, struct gyro_state, 32);
 
-struct ks_gyro_runtime {
+struct gyro_runtime {
 	spinlock_t lock;
 
 	bool registered;
@@ -62,17 +62,17 @@ struct ks_gyro_runtime {
 	u64 captured;
 
 	struct uprobe_consumer consumer;
-#if KS_GYRO_UPROBE_NEW_API
+#if GYRO_UPROBE_NEW_API
 	struct uprobe *uprobe;
 #else
 	struct inode *inode;
 #endif
 };
 
-static struct ks_gyro_runtime g_gyro;
+static struct gyro_runtime g_gyro;
 static DEFINE_MUTEX(g_gyro_lifecycle_lock);
 
-static u32 ks_gyro_float_bits_add(u32 a, u32 b)
+static u32 gyro_float_bits_add(u32 a, u32 b)
 {
 	u32 sign_a = a & 0x80000000U;
 	u32 sign_b = b & 0x80000000U;
@@ -197,15 +197,15 @@ static u32 ks_gyro_float_bits_add(u32 a, u32 b)
 	return sign | ((u32)e << 23) | ((u32)big & 0x7fffffU);
 }
 
-#if KS_GYRO_UPROBE_HANDLER_DATA
-static int ks_gyro_uprobe_handler(struct uprobe_consumer *consumer,
+#if GYRO_UPROBE_HANDLER_DATA
+static int gyro_uprobe_handler(struct uprobe_consumer *consumer,
 				   struct pt_regs *regs, __u64 *data)
 #else
-static int ks_gyro_uprobe_handler(struct uprobe_consumer *consumer,
+static int gyro_uprobe_handler(struct uprobe_consumer *consumer,
 				   struct pt_regs *regs)
 #endif
 {
-	struct ks_gyro_runtime *gyro;
+	struct gyro_runtime *gyro;
 	unsigned long flags;
 	unsigned long event_address;
 	int sensor_type = 0;
@@ -217,7 +217,7 @@ static int ks_gyro_uprobe_handler(struct uprobe_consumer *consumer,
 	if (!regs)
 		return 0;
 
-	gyro = container_of(consumer, struct ks_gyro_runtime, consumer);
+	gyro = container_of(consumer, struct gyro_runtime, consumer);
 
 	spin_lock_irqsave(&gyro->lock, flags);
 	motion_enabled = gyro->motion_enabled;
@@ -232,15 +232,15 @@ static int ks_gyro_uprobe_handler(struct uprobe_consumer *consumer,
 	event_address = regs->regs[0];
 	if (copy_from_user(&sensor_type,
 			   (const void __user *)(event_address +
-						 KS_GYRO_TYPE_OFFSET),
+						 GYRO_TYPE_OFFSET),
 			   sizeof(sensor_type)))
 		return 0;
 
-	if (sensor_type != KS_GYRO_SENSOR_TYPE_GYRO)
+	if (sensor_type != GYRO_SENSOR_TYPE_GYRO)
 		return 0;
 
-	vec_off = (sensor_api == KS_GYRO_API_AIDL) ?
-		  KS_GYRO_AIDL_X_OFFSET : KS_GYRO_HIDL_X_OFFSET;
+	vec_off = (sensor_api == GYRO_API_AIDL) ?
+		  GYRO_AIDL_X_OFFSET : GYRO_HIDL_X_OFFSET;
 
 	if (copy_from_user(raw, (const void __user *)(event_address + vec_off),
 			   2 * sizeof(u32)))
@@ -250,8 +250,8 @@ static int ks_gyro_uprobe_handler(struct uprobe_consumer *consumer,
 	WRITE_ONCE(gyro->raw_y_bits, raw[1]);
 	WRITE_ONCE(gyro->captured, gyro->captured + 1);
 
-	out[0] = ks_gyro_float_bits_add(raw[0], mot[0]);
-	out[1] = ks_gyro_float_bits_add(raw[1], mot[1]);
+	out[0] = gyro_float_bits_add(raw[0], mot[0]);
+	out[1] = gyro_float_bits_add(raw[1], mot[1]);
 
 	if (copy_to_user((void __user *)(event_address + vec_off), out,
 			 2 * sizeof(u32)))
@@ -260,26 +260,26 @@ static int ks_gyro_uprobe_handler(struct uprobe_consumer *consumer,
 	return 0;
 }
 
-typedef typeof(kern_path) *ks_gyro_kern_path_t;
-typedef typeof(path_put) *ks_gyro_path_put_t;
-typedef typeof(kallsyms_lookup_name) *ks_gyro_kallsyms_t;
-typedef typeof(uprobe_register) *ks_gyro_uprobe_register_t;
-#if KS_GYRO_UPROBE_NEW_API
-typedef typeof(uprobe_unregister_nosync) *ks_gyro_uprobe_unreg_nosync_t;
-typedef typeof(uprobe_unregister_sync) *ks_gyro_uprobe_unreg_sync_t;
+typedef typeof(kern_path) *gyro_kern_path_t;
+typedef typeof(path_put) *gyro_path_put_t;
+typedef typeof(kallsyms_lookup_name) *gyro_kallsyms_t;
+typedef typeof(uprobe_register) *gyro_uprobe_register_t;
+#if GYRO_UPROBE_NEW_API
+typedef typeof(uprobe_unregister_nosync) *gyro_uprobe_unreg_nosync_t;
+typedef typeof(uprobe_unregister_sync) *gyro_uprobe_unreg_sync_t;
 #else
-typedef typeof(uprobe_unregister) *ks_gyro_uprobe_unregister_t;
+typedef typeof(uprobe_unregister) *gyro_uprobe_unregister_t;
 #endif
 
-static ks_gyro_kallsyms_t		p_kallsyms_lookup_name;
-static ks_gyro_kern_path_t		p_kern_path;
-static ks_gyro_path_put_t		p_path_put;
-static ks_gyro_uprobe_register_t	p_uprobe_register;
-#if KS_GYRO_UPROBE_NEW_API
-static ks_gyro_uprobe_unreg_nosync_t	p_uprobe_unregister_nosync;
-static ks_gyro_uprobe_unreg_sync_t	p_uprobe_unregister_sync;
+static gyro_kallsyms_t		p_kallsyms_lookup_name;
+static gyro_kern_path_t		p_kern_path;
+static gyro_path_put_t		p_path_put;
+static gyro_uprobe_register_t	p_uprobe_register;
+#if GYRO_UPROBE_NEW_API
+static gyro_uprobe_unreg_nosync_t	p_uprobe_unregister_nosync;
+static gyro_uprobe_unreg_sync_t	p_uprobe_unregister_sync;
 #else
-static ks_gyro_uprobe_unregister_t	p_uprobe_unregister;
+static gyro_uprobe_unregister_t	p_uprobe_unregister;
 #endif
 static bool gyro_symbols_ready;
 
@@ -287,7 +287,7 @@ static const char s_sym_kln[] = "kallsyms_lookup_name";
 static const char s_sym_kp[]  = "kern_path";
 static const char s_sym_pp[]  = "path_put";
 static const char s_sym_ur[]  = "uprobe_register";
-#if KS_GYRO_UPROBE_NEW_API
+#if GYRO_UPROBE_NEW_API
 static const char s_sym_un[]  = "uprobe_unregister_nosync";
 static const char s_sym_us[]  = "uprobe_unregister_sync";
 #else
@@ -296,7 +296,7 @@ static const char s_sym_uu[]  = "uprobe_unregister";
 
 static struct kprobe g_gyro_kp_klookup;
 
-static int ks_gyro_resolve_symbols(void)
+static int gyro_resolve_symbols(void)
 {
 	int ret;
 
@@ -315,35 +315,35 @@ static int ks_gyro_resolve_symbols(void)
 		return ret;
 	}
 	p_kallsyms_lookup_name =
-		(ks_gyro_kallsyms_t)g_gyro_kp_klookup.addr;
+		(gyro_kallsyms_t)g_gyro_kp_klookup.addr;
 	unregister_kprobe(&g_gyro_kp_klookup);
 
 	if (!p_kallsyms_lookup_name)
 		return -ENOENT;
 
 resolve_rest:
-	p_kern_path = (ks_gyro_kern_path_t)
+	p_kern_path = (gyro_kern_path_t)
 		p_kallsyms_lookup_name(s_sym_kp);
-	p_path_put = (ks_gyro_path_put_t)
+	p_path_put = (gyro_path_put_t)
 		p_kallsyms_lookup_name(s_sym_pp);
-	p_uprobe_register = (ks_gyro_uprobe_register_t)
+	p_uprobe_register = (gyro_uprobe_register_t)
 		p_kallsyms_lookup_name(s_sym_ur);
-#if KS_GYRO_UPROBE_NEW_API
-	p_uprobe_unregister_nosync = (ks_gyro_uprobe_unreg_nosync_t)
+#if GYRO_UPROBE_NEW_API
+	p_uprobe_unregister_nosync = (gyro_uprobe_unreg_nosync_t)
 		p_kallsyms_lookup_name(s_sym_un);
-	p_uprobe_unregister_sync = (ks_gyro_uprobe_unreg_sync_t)
+	p_uprobe_unregister_sync = (gyro_uprobe_unreg_sync_t)
 		p_kallsyms_lookup_name(s_sym_us);
 	if (!p_uprobe_unregister_nosync || !p_uprobe_unregister_sync)
 		pr_warn("unregister (nosync/sync) unresolved\n");
 #else
-	p_uprobe_unregister = (ks_gyro_uprobe_unregister_t)
+	p_uprobe_unregister = (gyro_uprobe_unregister_t)
 		p_kallsyms_lookup_name(s_sym_uu);
 	if (!p_uprobe_unregister)
 		pr_warn("uprobe_unregister unresolved\n");
 #endif
 
 	if (!p_kern_path || !p_path_put || !p_uprobe_register
-#if KS_GYRO_UPROBE_NEW_API
+#if GYRO_UPROBE_NEW_API
 	    || !p_uprobe_unregister_nosync || !p_uprobe_unregister_sync
 #else
 	    || !p_uprobe_unregister
@@ -358,12 +358,12 @@ resolve_rest:
 	return 0;
 }
 
-static bool ks_gyro_owner_is_current_locked(void)
+static bool gyro_owner_is_current_locked(void)
 {
 	return g_gyro.owner_pid && g_gyro.owner_pid == task_tgid(current);
 }
 
-static bool ks_gyro_owner_alive_locked(void)
+static bool gyro_owner_alive_locked(void)
 {
 	struct task_struct *task;
 	bool alive = false;
@@ -379,11 +379,11 @@ static bool ks_gyro_owner_alive_locked(void)
 	return alive;
 }
 
-static void ks_gyro_clear_state_locked(void)
+static void gyro_clear_state_locked(void)
 {
 	struct pid *owner;
 	unsigned long flags;
-#if !KS_GYRO_UPROBE_NEW_API
+#if !GYRO_UPROBE_NEW_API
 	struct inode *inode;
 #endif
 
@@ -399,7 +399,7 @@ static void ks_gyro_clear_state_locked(void)
 	g_gyro.raw_x_bits = 0;
 	g_gyro.raw_y_bits = 0;
 	g_gyro.captured = 0;
-#if KS_GYRO_UPROBE_NEW_API
+#if GYRO_UPROBE_NEW_API
 	g_gyro.uprobe = NULL;
 #else
 	inode = g_gyro.inode;
@@ -409,14 +409,14 @@ static void ks_gyro_clear_state_locked(void)
 
 	if (owner)
 		put_pid(owner);
-#if !KS_GYRO_UPROBE_NEW_API
+#if !GYRO_UPROBE_NEW_API
 	if (inode)
 		iput(inode);
 #endif
 	memset(&g_gyro.consumer, 0, sizeof(g_gyro.consumer));
 }
 
-static void ks_gyro_stop_motion_locked(void)
+static void gyro_stop_motion_locked(void)
 {
 	unsigned long flags;
 
@@ -427,13 +427,13 @@ static void ks_gyro_stop_motion_locked(void)
 	spin_unlock_irqrestore(&g_gyro.lock, flags);
 }
 
-static int ks_gyro_register_uprobe_locked(int convert_offset, int sensor_api)
+static int gyro_register_uprobe_locked(int convert_offset, int sensor_api)
 {
 	struct path path;
 	struct inode *inode;
 	struct pid *owner;
 	unsigned long flags;
-#if KS_GYRO_UPROBE_NEW_API
+#if GYRO_UPROBE_NEW_API
 	struct uprobe *uprobe;
 #else
 	struct inode *inode_ref;
@@ -444,7 +444,7 @@ static int ks_gyro_register_uprobe_locked(int convert_offset, int sensor_api)
 		return -EOPNOTSUPP;
 	if (convert_offset <= 0)
 		return -EINVAL;
-	if (sensor_api != KS_GYRO_API_AIDL && sensor_api != KS_GYRO_API_HIDL)
+	if (sensor_api != GYRO_API_AIDL && sensor_api != GYRO_API_HIDL)
 		return -EINVAL;
 	if (g_gyro.registered)
 		return -EBUSY;
@@ -459,23 +459,23 @@ static int ks_gyro_register_uprobe_locked(int convert_offset, int sensor_api)
 	g_gyro.owner_pid = owner;
 	spin_unlock_irqrestore(&g_gyro.lock, flags);
 
-	result = p_kern_path(KS_GYRO_SS_PATH, LOOKUP_FOLLOW, &path);
+	result = p_kern_path(GYRO_SS_PATH, LOOKUP_FOLLOW, &path);
 	if (result) {
-		ks_gyro_clear_state_locked();
+		gyro_clear_state_locked();
 		return result;
 	}
 
 	inode = d_backing_inode(path.dentry);
 	if (!inode) {
 		p_path_put(&path);
-		ks_gyro_clear_state_locked();
+		gyro_clear_state_locked();
 		return -ENODEV;
 	}
 
 	memset(&g_gyro.consumer, 0, sizeof(g_gyro.consumer));
-	g_gyro.consumer.handler = ks_gyro_uprobe_handler;
+	g_gyro.consumer.handler = gyro_uprobe_handler;
 
-#if KS_GYRO_UPROBE_NEW_API
+#if GYRO_UPROBE_NEW_API
 	uprobe = p_uprobe_register(inode, convert_offset, 0, &g_gyro.consumer);
 	result = PTR_ERR_OR_ZERO(uprobe);
 #else
@@ -483,11 +483,11 @@ static int ks_gyro_register_uprobe_locked(int convert_offset, int sensor_api)
 #endif
 	if (result) {
 		p_path_put(&path);
-		ks_gyro_clear_state_locked();
+		gyro_clear_state_locked();
 		return result;
 	}
 
-#if KS_GYRO_UPROBE_NEW_API
+#if GYRO_UPROBE_NEW_API
 	spin_lock_irqsave(&g_gyro.lock, flags);
 	g_gyro.uprobe = uprobe;
 #else
@@ -495,7 +495,7 @@ static int ks_gyro_register_uprobe_locked(int convert_offset, int sensor_api)
 	if (!inode_ref) {
 		p_uprobe_unregister(inode, convert_offset, &g_gyro.consumer);
 		p_path_put(&path);
-		ks_gyro_clear_state_locked();
+		gyro_clear_state_locked();
 		return -ENODEV;
 	}
 	spin_lock_irqsave(&g_gyro.lock, flags);
@@ -506,21 +506,21 @@ static int ks_gyro_register_uprobe_locked(int convert_offset, int sensor_api)
 	p_path_put(&path);
 
 	pr_info("uprobe registered on %s off=0x%x api=%d\n",
-		KS_GYRO_SS_PATH, convert_offset, sensor_api);
+		GYRO_SS_PATH, convert_offset, sensor_api);
 	return 0;
 }
 
-static int ks_gyro_unregister_uprobe_locked(void)
+static int gyro_unregister_uprobe_locked(void)
 {
 	unsigned long flags;
-#if !KS_GYRO_UPROBE_NEW_API
+#if !GYRO_UPROBE_NEW_API
 	struct inode *inode;
 #endif
 
 	if (!g_gyro.registered)
 		return 0;
 
-#if KS_GYRO_UPROBE_NEW_API
+#if GYRO_UPROBE_NEW_API
 	if (!p_uprobe_unregister_nosync || !p_uprobe_unregister_sync ||
 	    !g_gyro.uprobe)
 		return -EOPNOTSUPP;
@@ -537,7 +537,7 @@ static int ks_gyro_unregister_uprobe_locked(void)
 	g_gyro.registered = false;
 	spin_unlock_irqrestore(&g_gyro.lock, flags);
 
-	ks_gyro_clear_state_locked();
+	gyro_clear_state_locked();
 	pr_info("uprobe unregistered\n");
 	return 0;
 }
@@ -552,11 +552,11 @@ static int gyro_setup(int convert_offset, int sensor_api)
 
 	if (convert_offset <= 0)
 		return -EINVAL;
-	if (sensor_api != KS_GYRO_API_AIDL && sensor_api != KS_GYRO_API_HIDL)
+	if (sensor_api != GYRO_API_AIDL && sensor_api != GYRO_API_HIDL)
 		return -EINVAL;
 
 	mutex_lock(&g_gyro_lifecycle_lock);
-	result = ks_gyro_resolve_symbols();
+	result = gyro_resolve_symbols();
 	if (result)
 		goto out;
 
@@ -564,14 +564,14 @@ static int gyro_setup(int convert_offset, int sensor_api)
 		same = g_gyro.sensor_api == sensor_api &&
 		       g_gyro.convert_offset == convert_offset;
 
-		if (!ks_gyro_owner_is_current_locked() &&
-		    ks_gyro_owner_alive_locked()) {
+		if (!gyro_owner_is_current_locked() &&
+		    gyro_owner_alive_locked()) {
 			result = -EBUSY;
 			goto out;
 		}
 
 		if (same) {
-			if (!ks_gyro_owner_is_current_locked()) {
+			if (!gyro_owner_is_current_locked()) {
 				new_owner = get_pid(task_tgid(current));
 				if (!new_owner) {
 					result = -ESRCH;
@@ -591,13 +591,13 @@ static int gyro_setup(int convert_offset, int sensor_api)
 			goto out;
 		}
 
-		ks_gyro_stop_motion_locked();
-		result = ks_gyro_unregister_uprobe_locked();
+		gyro_stop_motion_locked();
+		result = gyro_unregister_uprobe_locked();
 		if (result)
 			goto out;
 	}
 
-	result = ks_gyro_register_uprobe_locked(convert_offset, sensor_api);
+	result = gyro_register_uprobe_locked(convert_offset, sensor_api);
 out:
 	mutex_unlock(&g_gyro_lifecycle_lock);
 	return result;
@@ -613,7 +613,7 @@ static int gyro_motion(u32 x_bits, u32 y_bits, bool enabled)
 		result = -ENODEV;
 		goto out;
 	}
-	if (!ks_gyro_owner_is_current_locked()) {
+	if (!gyro_owner_is_current_locked()) {
 		result = -EBUSY;
 		goto out;
 	}
@@ -633,11 +633,11 @@ static int gyro_disable(void)
 	int result = 0;
 
 	mutex_lock(&g_gyro_lifecycle_lock);
-	if (g_gyro.registered && !ks_gyro_owner_is_current_locked()) {
+	if (g_gyro.registered && !gyro_owner_is_current_locked()) {
 		result = -EBUSY;
 		goto out;
 	}
-	ks_gyro_stop_motion_locked();
+	gyro_stop_motion_locked();
 out:
 	mutex_unlock(&g_gyro_lifecycle_lock);
 	return result;
@@ -648,30 +648,30 @@ static int gyro_cleanup(void)
 	int result = 0;
 
 	mutex_lock(&g_gyro_lifecycle_lock);
-	if (g_gyro.registered && !ks_gyro_owner_is_current_locked() &&
-	    ks_gyro_owner_alive_locked()) {
+	if (g_gyro.registered && !gyro_owner_is_current_locked() &&
+	    gyro_owner_alive_locked()) {
 		result = -EBUSY;
 		goto out;
 	}
 
-	ks_gyro_stop_motion_locked();
-	result = ks_gyro_unregister_uprobe_locked();
+	gyro_stop_motion_locked();
+	result = gyro_unregister_uprobe_locked();
 	if (!result && !g_gyro.registered && g_gyro.owner_pid)
-		ks_gyro_clear_state_locked();
+		gyro_clear_state_locked();
 out:
 	mutex_unlock(&g_gyro_lifecycle_lock);
 	return result;
 }
 
-long ks_gyro_setup(void __user *arg)
+long gyro_setup(void __user *arg)
 {
-	struct ks_gyro_setup_req req;
+	struct gyro_setup_req req;
 
 	if (!arg)
 		return -EINVAL;
 	if (copy_from_user(&req, arg, sizeof(req)))
 		return -EFAULT;
-	if (req.version != KS_GYRO_ABI_VERSION)
+	if (req.version != GYRO_ABI_VERSION)
 		return -EINVAL;
 
 	req.result = gyro_setup(req.convert_offset, req.sensor_api);
@@ -680,9 +680,9 @@ long ks_gyro_setup(void __user *arg)
 	return 0;
 }
 
-long ks_gyro_motion(void __user *arg)
+long gyro_motion(void __user *arg)
 {
-	struct ks_gyro_motion_req req;
+	struct gyro_motion_req req;
 	u32 xb, yb;
 
 	if (!arg)
@@ -698,9 +698,9 @@ long ks_gyro_motion(void __user *arg)
 	return 0;
 }
 
-long ks_gyro_get(void __user *arg)
+long gyro_get(void __user *arg)
 {
-	struct ks_gyro_state st;
+	struct gyro_state st;
 	unsigned long flags;
 
 	if (!arg)
@@ -723,45 +723,45 @@ long ks_gyro_get(void __user *arg)
 	return 0;
 }
 
-long ks_gyro_disable(void)
+long gyro_disable(void)
 {
 	return gyro_disable();
 }
 
-long ks_gyro_cleanup(void)
+long gyro_cleanup(void)
 {
 	return gyro_cleanup();
 }
 
-void ks_gyro_release(void)
+void gyro_release(void)
 {
 	mutex_lock(&g_gyro_lifecycle_lock);
-	if (!g_gyro.registered || !ks_gyro_owner_is_current_locked()) {
+	if (!g_gyro.registered || !gyro_owner_is_current_locked()) {
 		mutex_unlock(&g_gyro_lifecycle_lock);
 		return;
 	}
-	ks_gyro_stop_motion_locked();
-	if (ks_gyro_unregister_uprobe_locked())
+	gyro_stop_motion_locked();
+	if (gyro_unregister_uprobe_locked())
 		pr_warn("release: unregister failed\n");
 	mutex_unlock(&g_gyro_lifecycle_lock);
 }
 
-int ks_gyro_init(void)
+int gyro_init(void)
 {
 	spin_lock_init(&g_gyro.lock);
 	return 0;
 }
 
-void ks_gyro_exit(void)
+void gyro_exit(void)
 {
 	int result;
 
 	mutex_lock(&g_gyro_lifecycle_lock);
-	ks_gyro_stop_motion_locked();
-	result = ks_gyro_unregister_uprobe_locked();
+	gyro_stop_motion_locked();
+	result = gyro_unregister_uprobe_locked();
 	if (result)
 		pr_err("exit unregister failed: %d\n", result);
 	else if (!g_gyro.registered && g_gyro.owner_pid)
-		ks_gyro_clear_state_locked();
+		gyro_clear_state_locked();
 	mutex_unlock(&g_gyro_lifecycle_lock);
 }

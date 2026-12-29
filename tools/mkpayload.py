@@ -16,18 +16,18 @@ import re
 import struct
 import sys
 
-# 32 字节主密钥。改这里要同步改 tools/flasher/jni/loader.c 里的 k_obf。
+
 KEY = bytes([
     0x9e, 0x37, 0x79, 0xb9, 0x7f, 0x4a, 0x7c, 0x15,
     0xc3, 0x27, 0x8f, 0xd4, 0x62, 0xa1, 0x0b, 0xe6,
     0x11, 0xcd, 0x54, 0x3a, 0xf8, 0x70, 0x92, 0x1d,
     0x8b, 0x4e, 0x26, 0xd9, 0x35, 0x6f, 0xa8, 0x03,
 ])
-# C 侧存的是 key 每 4 字节异或这个掩码
+
 MASK = 0xA5C3E10F
 
 
-# ---------- ChaCha20 ----------
+
 def _rotl(v, c):
     return ((v << c) | (v >> (32 - c))) & 0xFFFFFFFF
 
@@ -67,7 +67,7 @@ def chacha20_xor(data, key, nonce):
     return bytes(out)
 
 
-# ---------- ko 元信息 ----------
+
 def read_vermagic(path):
     with open(path, 'rb') as f:
         blob = f.read()
@@ -89,7 +89,7 @@ def kver_from_name(path):
     return m.group(1) if m else None
 
 
-# ---------- 生成 ----------
+
 def c_bytes(data, per_line=16, indent='\t'):
     lines = []
     for i in range(0, len(data), per_line):
@@ -109,7 +109,7 @@ def emit(entries, out_path):
     for i, e in enumerate(entries):
         body.append('__attribute__((used, section(".wind_payload"), aligned(8)))\n')
         body.append('static const char b64_%d[] =\n' % i)
-        # base64 每 100 字符一行, 避免单行过长
+
         s = base64.b64encode(e['cipher']).decode()
         for j in range(0, len(s), 100):
             body.append('\t"%s"\n' % s[j:j + 100])
@@ -149,8 +149,8 @@ def main():
             print('[!] 跳过 %s: 读不到 vermagic' % path, file=sys.stderr)
             continue
         plain = open(path, 'rb').read()
-        # 先 gzip 再加密：ko 里大量符号表/模板可压到 1/3 左右，
-        # 设备侧解压后再 insmod，加载行为与未压缩完全一致
+
+
         packed = gzip.compress(plain, 9)
         nonce = os.urandom(12)
         cipher = chacha20_xor(packed, KEY, nonce)
@@ -164,7 +164,7 @@ def main():
         print('[x] 没有任何 ko 可用', file=sys.stderr)
         return 1
 
-    # 同 (family, kver) 只留一条
+
     seen = {}
     for e in entries:
         seen[(e.get('family', ''), e['kver'])] = e

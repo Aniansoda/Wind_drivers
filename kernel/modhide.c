@@ -25,10 +25,8 @@ static bool g_list_hidden;
 static bool g_sysfs_hidden;
 static struct kobject *g_saved_parent;
 static struct kset    *g_saved_kset;
-/*
- * modules 链表头缓存。摘链前必须能解析到它，否则 restore 会失败，
- * 而 free_module() 会对一个没人挂过的 list 节点做 list_del → 写 LIST_POISON → panic。
- */
+
+ 
 static struct list_head *g_modules_head;
 
 static bool modhide_kptr(const void *p)
@@ -59,21 +57,13 @@ int wind_modhide_list_hidden(void)
 	return READ_ONCE(g_list_hidden) ? 1 : 0;
 }
 
-/* ---------------- rmmod 兜底 ----------------
- * 模块把自己从 modules 链表摘掉之后，delete_module() 的 find_module(name)
- * 按名字查不到 → rmmod 直接报 “module not found”(ENODEV)，而且此时
- * OP_MODULE_SHOW 也没通道可用 → 模块永远下不掉，只能重启。
- *
- * 这里在 delete_module 入口看一眼名字：是我们就先把链表项挂回去，
- * 让这次 rmmod 正常找到模块并走可卸载流程。
- * kprobe 上下文不能睡眠，所以用 __copy_from_user_inatomic 读名字。
- */
+ 
 static struct kprobe g_rmmod_kp;
 static bool g_rmmod_kp_on;
 
 static int modhide_rmmod_pre(struct kprobe *p, struct pt_regs *regs)
 {
-	/* 模块名最长 64 字节（MODULE_NAME_LEN 在不同版本里有不同定义，这里用字面量） */
+	 
 	char name[64];
 	const char __user *uname;
 	bool matched = false;
@@ -87,7 +77,7 @@ static int modhide_rmmod_pre(struct kprobe *p, struct pt_regs *regs)
 		if (name[0] && !strncmp(name, THIS_MODULE->name, sizeof(name) - 1))
 			matched = true;
 	} else {
-		/* 名字读不到就按“可能是我”处理：宁可短暂暴露，也别让 rmmod 卡死 */
+		 
 		matched = true;
 	}
 	if (!matched)
@@ -131,7 +121,7 @@ static void modhide_rmmod_unwatch(void)
 	}
 }
 
-/* ---------------- 摘除 / 恢复 ---------------- */
+ 
 
 int wind_modhide_init(void)
 {
@@ -145,10 +135,9 @@ int wind_modhide_init(void)
 		mutex_unlock(&g_modhide_lock);
 		return 0;
 	}
-	/*
-	 * 摘链前先确认能恢复：解析不到 modules 链表头就放弃隐藏，
-	 * 否则卸载时 restore 失败会把模块变成一个无法回收的孤立节点。
-	 */
+	
+
+ 
 	if (!g_modules_head)
 		g_modules_head = modhide_modules_head();
 	if (!g_modules_head) {
@@ -182,7 +171,7 @@ int wind_modhide_init(void)
 		mutex_unlock(&g_modhide_lock);
 		return -EINVAL;
 	}
-	/* modules 链表被多处 RCU 遍历，必须用 RCU 版本 */
+	 
 	list_del_rcu(&THIS_MODULE->list);
 	g_list_hidden = true;
 	mutex_unlock(&g_modhide_lock);
@@ -192,7 +181,7 @@ int wind_modhide_init(void)
 	return 0;
 }
 
-/* 只恢复链表项：不做任何可能睡眠的动作，可从 kprobe 上下文调用 */
+ 
 static int modhide_list_restore_locked(void)
 {
 	if (!g_list_hidden)
@@ -209,7 +198,7 @@ static int modhide_list_restore_locked(void)
 	return 0;
 }
 
-/* 调用方必须已持有 g_modhide_lock；kobject_add 可能睡眠，故只在正常上下文调用 */
+ 
 static int modhide_restore_locked(void)
 {
 	int ret = 0;
@@ -252,20 +241,16 @@ int wind_modhide_restore(void)
 	return ret;
 }
 
-/*
- * kprobe / 原子上下文专用：拿不到锁就跳过（不能在这里睡眠）。
- * 拿不到锁往往说明另一个上下文正在恢复，直接返回 -EBUSY。
- */
+ 
 int wind_modhide_try_restore(void)
 {
 	int ret;
 
 	if (!mutex_trylock(&g_modhide_lock))
 		return -EBUSY;
-	/*
-	 * kprobe 上下文不能睡眠：只把链表项挂回去（rmmod 就够了），
-	 * sysfs 的 kobject_add 留到 driver_unload 的正常上下文里做。
-	 */
+	
+
+ 
 	ret = modhide_list_restore_locked();
 	mutex_unlock(&g_modhide_lock);
 	return ret;
@@ -275,7 +260,7 @@ void wind_modhide_exit(void)
 {
 	modhide_rmmod_unwatch();
 	mutex_lock(&g_modhide_lock);
-	/* 仍然隐藏时不清标志：清了会让 free_module 以为节点还在链表上 */
+	 
 	if (!g_list_hidden && !g_sysfs_hidden) {
 		g_modules_head = NULL;
 		g_saved_parent = NULL;

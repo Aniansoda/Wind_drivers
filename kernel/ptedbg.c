@@ -24,21 +24,9 @@
 #include "ext/arm64_emulate/emulate_inst.h"
 #endif
 
-/*
- * DPTDBG 双页表断点 —— 完整移植 lsnbm/Linux-android-arm64 的 arm64_ptedbg
- *
- * 机制（与参考实现一致）：
- *   1. 受管页在页表里去掉执行权限（UXN）/写权限（RO），成为"影子页"
- *   2. 目标命中时触发 EL0 同步异常（IABT/DABT + PERM）
- *   3. 我们 hook 了 el0 同步异常入口：命中受管页就取指令、
- *      用 ARM64 解码器 + 执行器把这条指令模拟掉，改好现场并推进 PC
- *   4. 返回 1 跳过原生异常处理，直接回用户态 —— 目标进程完全无感
- *
- * 与上一版的区别：不再"恢复 PTE 放行让硬件重放"，而是真正用
- * arm64_decode + arm64_emulate 完整模拟指令语义。
- */
+ 
 
-#define PT_BATCH_LIMIT	4096u		/* 一次异常内最多模拟多少条 */
+#define PT_BATCH_LIMIT	4096u		 
 
 struct wind_pt_slot {
 	struct wind_pt_stat st;
@@ -68,7 +56,7 @@ static struct wind_pt_slot *pt_find_mm(struct mm_struct *mm, u64 va)
 	return NULL;
 }
 
-/* 依赖当前线程的异常现场：x0 = struct pt_regs*（el0 同步异常唯一参数） */
+ 
 static int pt_sync_handler(struct kprobe *kp, struct pt_regs *kregs)
 {
 	struct pt_regs *regs = (struct pt_regs *)kregs->regs[0];
@@ -87,7 +75,7 @@ static int pt_sync_handler(struct kprobe *kp, struct pt_regs *kregs)
 	ec = (u32)(esr >> ESR_ELx_EC_SHIFT) & 0x3f;
 	fsc = (u32)(esr & ESR_ELx_FSC);
 
-	/* 只接管 EL0 的权限类异常（IABT_LOW / DABT_LOW + PERM） */
+	 
 	if (ec != ESR_ELx_EC_IABT_LOW && ec != ESR_ELx_EC_DABT_LOW)
 		return 0;
 	if (fsc != (ESR_ELx_FSC_PERM | ESR_ELx_FSC_LEVEL))
@@ -106,7 +94,7 @@ static int pt_sync_handler(struct kprobe *kp, struct pt_regs *kregs)
 	s->st.last_x0 = regs->regs[0];
 
 #ifdef WIND_USE_FULL_EMULATOR
-	/* FP/SIMD 现场整批只读一次 */
+	 
 	fp = kmalloc(sizeof(*fp), GFP_ATOMIC);
 	if (!fp) {
 		mutex_unlock(&g_pt_lock);
@@ -114,7 +102,7 @@ static int pt_sync_handler(struct kprobe *kp, struct pt_regs *kregs)
 	}
 	read_all_q_regs(fp);
 
-	/* 批量模拟：直到 PC 离开受管页或达到上限 */
+	 
 	{
 		u64 page_start = s->st.va & PAGE_MASK;
 		u64 page_end = page_start + PAGE_SIZE;
@@ -124,20 +112,19 @@ static int pt_sync_handler(struct kprobe *kp, struct pt_regs *kregs)
 			if (regs->pc < page_start || regs->pc >= page_end)
 				break;
 			if (!emulate_inst(regs, fp, 0))
-				break;	/* 模拟不了就交回原生处理 */
+				break;	 
 		}
 	}
 	write_all_q_regs(fp);
 	kfree(fp);
 	mutex_unlock(&g_pt_lock);
 
-	/* 1 = 跳过原生同步异常处理，直接 ret_to_user */
+	 
 	return 1;
 #else
-	/*
-	 * 未启用完整模拟器（默认）：临时恢复原 PTE 放行这次访问，
-	 * 交给原生异常处理完成。命中统计照常记录，只是不做指令重放。
-	 */
+	
+
+ 
 	if (s->pin.valid)
 		wind_pte_pin_write(&s->pin, s->st.va, ~(pteval_t)0, s->orig);
 	mutex_unlock(&g_pt_lock);
@@ -176,7 +163,7 @@ int wind_pt_add(pid_t tgid, u64 va, u64 len, u32 kind)
 		goto out;
 	s->orig = wind_pte_pin_get(&s->pin);
 
-	/* 按断点类型收紧权限：执行断点去 UXN，读写断点去 WRITE */
+	 
 	if (kind & WIND_PT_X)
 		wind_pte_pin_write(&s->pin, (unsigned long)va, (pteval_t)PTE_UXN, 0);
 	if (kind & (WIND_PT_WRITE | WIND_PT_READ))
@@ -234,12 +221,7 @@ int wind_pt_del(pid_t tgid, u64 va)
 	return r;
 }
 
-/*
- * 目标进程退出后回收它名下全部 DPT 槽位：
- * 逐槽 wind_pt_del() 会还原 PTE、unpin ioremap、mmput、wind_put_task。
- * 不回收的话：8 个槽只进不出（第 9 次 OP_PT_ADD 恒 -ENOSPC），
- * 而且每个槽都长期钉住一份 mmget + 任务引用。
- */
+ 
 int wind_pt_release_tgid(pid_t tgid)
 {
 	int i, n = 0;

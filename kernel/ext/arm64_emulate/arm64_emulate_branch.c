@@ -1,10 +1,6 @@
-/*
-ARM64 指令执行器：分支与系统类。
 
-emu_* 函数是已解码指令的固定执行函数，直接完成一条指令的语义并更新软件现场与 PC。
-支持 B、BL、BR、BLR、RET、B.cond、CBZ/CBNZ、TBZ/TBNZ，以及 NOP、YIELD、CLREX、DSB、DMB、ISB、DC ZVA、MRS 和 MSR。
-emu_build_branch_executor() 负责按指令、条件码、立即数和系统寄存器选择具体执行函数。
-*/
+
+ 
 #include "emulate_inst.h"
 
 static inline void emu_b_immediate(struct pt_regs *regs, struct fp_regs *fp_regs, const struct arm64_executor_entry *entry)
@@ -439,12 +435,8 @@ static inline void emu_isb_sy(struct pt_regs *regs, struct fp_regs *fp_regs, con
     regs->pc += 4;
     return;
 }
-/*
-emu: 模拟
-msr: AArch64 的 MSR 指令，把通用寄存器 Xt 的值写入系统寄存器。
-register: 表示源操作数来自通用寄存器，而不是立即数。
-s3_3_c4_c2_0: 系统寄存器的标准 AArch64 编码字段: S<op0>_<op1>_C<CRn>_C<CRm>_<op2>.这里是针对NZCV
-*/
+
+ 
 static inline void emu_msr_register_s3_3_c4_c2_0(struct pt_regs *regs, struct fp_regs *fp_regs, const struct arm64_executor_entry *entry)
 {
     write_nzcv(regs, read_gpr_or_zr(regs, entry->decoded.rt));
@@ -508,7 +500,7 @@ static inline void emu_mrs_s3_3_c14_c0_2(struct pt_regs *regs, struct fp_regs *f
 static inline void emu_br_x(struct pt_regs *regs, struct fp_regs *fp_regs, const struct arm64_executor_entry *entry)
 {
     regs->pc = read_gpr_or_zr(regs, entry->decoded.rn);
-    /* 更新 PSTATE.BTYPE[11:10]； */
+     
     regs->pstate = (regs->pstate & ~(3ULL << 10)) | (1ULL << 10);
     return;
 }
@@ -517,7 +509,7 @@ static inline void emu_blr_x(struct pt_regs *regs, struct fp_regs *fp_regs, cons
     uint64_t pc = regs->pc;
     regs->pc = read_gpr_or_zr(regs, entry->decoded.rn);
     write_gpr_or_zr(regs, 30, pc + 4, true);
-    /* 更新 PSTATE.BTYPE[11:10]； */
+     
     regs->pstate = (regs->pstate & ~(3ULL << 10)) | (2ULL << 10);
     return;
 }

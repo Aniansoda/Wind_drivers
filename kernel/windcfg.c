@@ -7,7 +7,6 @@
 #include <linux/pid.h>
 #include <linux/rcupdate.h>
 #include "windcfg.h"
-#include "ace.h"
 #include "kgsl.h"
 extern int hide_file(const char *path);
 extern int hide_process(pid_t pid);
@@ -85,12 +84,10 @@ void windcfg_bind_pid(pid_t tgid)
 			pr_warn("[wind-cfg] tgid=%d(%s) 是系统关键进程, 只绑定不隐藏\n",
 				tgid, windcfg_pid_comm(tgid));
 		g_bound_tgid = tgid;
-		ace_set_pid((u32)tgid);
 		return;
 	}
 	g_bound_tgid = tgid;
-	ret = ace_set_pid((u32)tgid);
-	pr_info("[wind-cfg] bind tgid=%d ace=%d\n", tgid, ret);
+	pr_info("[wind-cfg] bind tgid=%d\n", tgid);
 	if (cfg_hide_pid) {
 		ret = hide_process(tgid);
 		pr_info("[wind-cfg] hide_process(%d)=%d\n", tgid, ret);

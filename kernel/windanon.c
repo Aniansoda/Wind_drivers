@@ -13,27 +13,10 @@
 #include <linux/task_work.h>
 
 #include "windanon.h"
-#include "windipi.h"
-#include "ptedbg.h"
 #include "comm.h"
 #include "resolve.h"
 
-/*
- * paradise 风格的通道（不再劫持 sys_call_table）：
- *
- *   用户态 syscall(142, 0x7a3b9c4d, 0x2f8e1d6b, 0, &fd)
- *        │
- *        ▼  __arm64_sys_reboot 上的 kprobe（paradise 也是这么做的）
- *   识别两个 magic → 在调用者进程里：
- *        get_unused_fd_flags(O_CLOEXEC)
- *        anon_inode_getfile("wind", &wind_anon_fops, NULL, O_RDWR|O_CLOEXEC)
- *        fd_install(fd, file)
- *        put_user(fd, out)
- *       返回 0 并跳过真正的 reboot
- *
- *   之后所有功能都是 ioctl(fd, WIND_IOC_*, arg)，
- *   命令编码与 paradise 一致：_IOWR(0x57, nr, size)。
- */
+ 
 
 static bool g_anon_up;
 static struct kprobe g_reboot_kp;
@@ -60,7 +43,7 @@ int wind_hook_state(void)
 	return READ_ONCE(g_anon_up) ? 1 : 0;
 }
 
-/* ---------------- file_operations ---------------- */
+ 
 
 static int wind_anon_open(struct inode *inode, struct file *file)
 {
@@ -74,92 +57,9 @@ static int wind_anon_release(struct inode *inode, struct file *file)
 
 static long wind_anon_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 {
-	void __user *uarg = (void __user *)arg;
-	int r;
-
-	switch (cmd) {
-	case WIND_IOC_IPI_SESSION: {
-		struct wind_ipi_req q;
-
-		if (copy_from_user(&q, uarg, sizeof(q)))
-			return -EFAULT;
-		if (!q.tid)
-			return -EINVAL;
-		return wind_ipi_session_create(q.tid, q.capacity);
-	}
-	case WIND_IOC_IPI_START: {
-		struct wind_ipi_start_req q;
-
-		if (copy_from_user(&q, uarg, sizeof(q)))
-			return -EFAULT;
-		return wind_ipi_sampler_start(q.interval_us);
-	}
-	case WIND_IOC_IPI_STOP:
-		return wind_ipi_sampler_stop();
-	case WIND_IOC_IPI_STATS: {
-		struct wind_ipi_stats st;
-
-		r = wind_ipi_stats_get(&st);
-		if (r)
-			return r;
-		if (copy_to_user(uarg, &st, sizeof(st)))
-			return -EFAULT;
-		return 0;
-	}
-	case WIND_IOC_IPI_READ: {
-		struct wind_ipi_fp_regs fr;
-
-		r = wind_ipi_read_one(&fr);
-		if (r)
-			return r;
-		if (copy_to_user(uarg, &fr, sizeof(fr)))
-			return -EFAULT;
-		return 0;
-	}
-	case WIND_IOC_IPI_WRITE: {
-		struct wind_ipi_fp_regs fr;
-
-		if (copy_from_user(&fr, uarg, sizeof(fr)))
-			return -EFAULT;
-		if (fr.valid)
-			return wind_ipi_write_fp(&fr);
-		return wind_ipi_write_regs(&fr.gp);
-	}
-	case WIND_IOC_PT_ADD: {
-		struct wind_pt_req q;
-
-		if (copy_from_user(&q, uarg, sizeof(q)))
-			return -EFAULT;
-		return wind_pt_add(q.tgid, q.va, q.len, q.kind);
-	}
-	case WIND_IOC_PT_DEL: {
-		struct wind_pt_req q;
-
-		if (copy_from_user(&q, uarg, sizeof(q)))
-			return -EFAULT;
-		return wind_pt_del(q.tgid, q.va);
-	}
-	case WIND_IOC_PT_CLEAR:
-		wind_pt_clear();
-		return 0;
-	case WIND_IOC_PT_QUERY: {
-		struct wind_pt_stat st[8];
-		int n;
-
-		n = wind_pt_query(st, ARRAY_SIZE(st));
-		if (n < 0)
-			return n;
-		if (copy_to_user(uarg, st, n * sizeof(st[0])))
-			return -EFAULT;
-		return n;
-	}
-	default:
-		/*
-		 * 其余功能全部走原来的操作码表（读/写内存、隐藏、触摸、
-		 * 陀螺仪、UDP、UXN、ACE、统计等），同一条 anon fd 的 ioctl。
-		 */
-		return wind_dispatch_ioctl(cmd, arg);
-	}
+	if (_IOC_TYPE(cmd) != WIND_IOC_MAGIC)
+		return -ENOTTY;
+	return wind_dispatch_ioctl(cmd, arg);
 }
 
 static const struct file_operations wind_anon_fops = {
@@ -169,7 +69,7 @@ static const struct file_operations wind_anon_fops = {
 	.unlocked_ioctl	= wind_anon_ioctl,
 };
 
-/* ---------------- 通道建立（paradise_install_fd） ---------------- */
+ 
 
 static int wind_anon_install_fd(int __user *out)
 {
@@ -191,23 +91,12 @@ static int wind_anon_install_fd(int __user *out)
 	if (out) {
 		ret = put_user(fd, out);
 		if (ret)
-			return ret;	/* fd 已安装，不能原地回收 */
+			return ret;	 
 	}
 	return 0;
 }
 
-/*
- * paradise 的 supercall：
- *   kprobe pre_handler 处于原子上下文，不能在那里做 kmalloc/安装 fd（会睡眠）。
- *   paradise 的做法是用 task_work 把安装动作挂到当前进程，等它从 syscall
- *   返回用户态时再执行（paradise_install_fd_tw）。
- *   这里同样：pre_handler 只做 kmalloc(GFP_ATOMIC) + task_work_add，
- *   回调里再建 anon fd 并 put_user 写回 out。
- *
- *   不在 pre_handler 里跳过原函数：这两个 magic 不是内核认的
- *   LINUX_REBOOT_MAGIC，真正的 reboot 会以 -EINVAL 返回，没有副作用；
- *   用户态也不看返回值，只取写进 out 的 fd。
- */
+ 
 struct wind_tw {
 	struct callback_head twork;
 	int __user *out;
@@ -248,11 +137,9 @@ static int wind_reboot_pre(struct kprobe *kp, struct pt_regs *regs)
 	struct wind_tw *w;
 	int ret;
 
-	/*
-	 * x0 正常情况下是 syscall wrapper 传进来的 pt_regs 指针（内核地址）。
-	 * 加一道高半区校验，万一有人以参数值直接调用 __arm64_sys_reboot
-	 * （比如 reboot 的 magic 值当 x0），也不会去解引用非法地址而 oops。
-	 */
+	
+
+ 
 	if ((unsigned long)sregs < 0xffff000000000000ULL)
 		return 0;
 	if (sregs->regs[0] != WIND_SUPER_MAGIC1 ||

@@ -29,7 +29,7 @@ struct ipibp_point {
 static struct ipibp_point g_pts[IPIBP_MAX_POINTS];
 static struct kprobe g_dbg_kp;
 static bool g_reg;
-/* 是否真的初始化过：没初始化时 rmmod 绝不能去写调试寄存器 */
+ 
 static bool g_ipibp_inited;
 
 struct ipibp_wr {
@@ -434,7 +434,7 @@ void ipibp_exit(void)
 	int i;
 
 	if (!READ_ONCE(g_ipibp_inited))
-		return;		/* 本 level 从未初始化过：不碰任何调试寄存器 */
+		return;		 
 
 	WRITE_ONCE(g_reg, false);
 	if (g_dbg_kp.addr) {

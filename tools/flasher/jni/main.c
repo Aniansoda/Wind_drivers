@@ -13,21 +13,6 @@
 
 #include "loader.h"
 #include "payload.h"
-#include "lic_core.h"
-
-#if defined(__has_include)
-# if __has_include("lic_preset.h")
-#  include "lic_preset.h"
-# endif
-#endif
-#ifndef WIND_LIC_TOKEN
-#define WIND_LIC_TOKEN ""
-#endif
-#ifndef WIND_LIC_SECRET
-static const unsigned char wind_lic_secret[32] = { 0 };
-#else
-static const unsigned char wind_lic_secret[32] = WIND_LIC_SECRET;
-#endif
 
 #define CFG_PATH       "/data/local/tmp/wind.cfg"
 #define KO_DEFAULT     "/data/local/tmp/wind.ko"
@@ -99,10 +84,9 @@ struct cfg {
 	int  oppo_backdoor;
 	int  force_load;
 	int  gyro;
-	int  paras;
-	int  transport;	/* 1=hook 通道(ioctl) 2=共享页(WD) */
-	int  touch;	/* 1=开启触摸注入 */
-	int  touch_mode;	/* 0=接管真实触摸 1=新建虚拟触控 */
+	int  transport;	 
+	int  touch;	 
+	int  touch_mode;	 
 };
 
 static int brand_is_oppo(void)
@@ -137,7 +121,6 @@ static void cfg_defaults(struct cfg *c)
 	c->oppo_backdoor = 1;
 	c->force_load    = 1;
 	c->gyro          = 1;
-	c->paras         = 0;
 }
 
 static int read_line(char *buf, size_t cap)
@@ -207,7 +190,6 @@ static void load_cfg(struct cfg *c)
 		else if (!strcmp(line, "oppo_backdoor")) c->oppo_backdoor = atoi(v) != 0;
 		else if (!strcmp(line, "force_load"))    c->force_load    = atoi(v) != 0;
 		else if (!strcmp(line, "gyro"))          c->gyro          = atoi(v) != 0;
-		else if (!strcmp(line, "paras"))         c->paras         = atoi(v);
 		}
 	fclose(f);
 }
@@ -226,7 +208,6 @@ static void save_cfg(const struct cfg *c)
 	fprintf(f, "oppo_backdoor=%d\n", c->oppo_backdoor);
 	fprintf(f, "force_load=%d\n",    c->force_load);
 	fprintf(f, "gyro=%d\n",          c->gyro);
-	fprintf(f, "paras=%d\n",         c->paras);
 	fclose(f);
 	putchar('\n');
 	fflush(stdout);
@@ -280,39 +261,11 @@ static int module_loaded(void)
 static void dump_dmesg(void)
 {
 	char *argv[] = { "sh", "-c",
-		"dmesg | grep -E 'wind|gyro|wrpbp|clonebp|ace|kgsl|version magic|invalid module|Unknown symbol|BUG:|Unable to handle' | tail -24",
+		"dmesg | grep -E 'wind|gyro|kgsl|version magic|invalid module|Unknown symbol|BUG:|Unable to handle' | tail -24",
 		NULL };
 
 	printf(TAG " " K_DIM "内核日志:" K_RST "\n");
 	run(argv);
-}
-
-static int lic_gate(void)
-{
-	struct lic_info li;
-	unsigned long long now = (unsigned long long)time(NULL);
-	int r;
-
-	if (!WIND_LIC_TOKEN[0]) {
-		k_err("[KEY] -> 未注入授权，无法刷入，请联系作者");
-		return 1;
-	}
-	r = lic_verify(WIND_LIC_TOKEN, now, wind_lic_secret,
-		       (unsigned int)sizeof(wind_lic_secret), &li);
-	if (r == LIC_ERR_EXPIRED) {
-		k_err("[KEY] -> 授权已到期请告知作者续费");
-		return 1;
-	}
-	if (r == LIC_ERR_EARLY) {
-		k_err("[KEY] -> 授权尚未生效，请联系作者");
-		return 1;
-	}
-	if (r != LIC_ERR_NONE) {
-		k_err("[KEY] -> 授权无效，请重新获取");
-		return 1;
-	}
-	k_ok("[KEY] -> 授权有效，剩余 %d 天 (#%u)", lic_remaining_days(&li, now), li.key_id);
-	return 0;
 }
 
 int main(int argc, char **argv)
@@ -322,9 +275,6 @@ int main(int argc, char **argv)
 	char line[64];
 
 	banner();
-
-	if (lic_gate() != 0)
-		return 1;
 
 	if (getuid() != 0) {
 		char self[512];
@@ -354,8 +304,6 @@ int main(int argc, char **argv)
 		k_err("找不到 %s (%s)", ko, strerror(errno));
 		return 1;
 	}
-	k_info("目标: %s", ko);
-
 	cfg_defaults(&c);
 
 	if (access(CFG_PATH, R_OK) == 0) {
@@ -376,6 +324,7 @@ int main(int argc, char **argv)
 				k_warn("陀螺仪控制当前是 [关] —— 自瞄不会有任何效果");
 				c.gyro = ask01("陀螺仪控制", 1);
 			}
+			printf("\n");
 			goto do_load;
 		}
 	}
@@ -471,9 +420,9 @@ do_load:
 
 	{
 		char a_hd[32], a_hp[32], a_hg[32], a_ob[32], a_fl[32], a_gy[32];
-		char a_ps[32], a_kp[320], a_tr[32], a_tc[32], a_tm[32];
+		char a_kp[320], a_tr[32], a_tc[32], a_tm[32];
 		char a_il[32], a_ci[32];
-		char *ins[18];
+		char *ins[16];
 		int rc;
 
 		snprintf(a_hd, sizeof(a_hd), "hide_driver=%d",   c.hide_driver);
@@ -482,18 +431,14 @@ do_load:
 		snprintf(a_ob, sizeof(a_ob), "oppo_backdoor=%d", c.oppo_backdoor);
 		snprintf(a_fl, sizeof(a_fl), "force_load=%d",    c.force_load);
 		snprintf(a_gy, sizeof(a_gy), "gyro=%d",          c.gyro);
-		/* 通讯统一走 hook 通道，不再有 prctl / io_uring 分支 */
-		snprintf(a_ps, sizeof(a_ps), "paras=%s", "off");
+		 
 		snprintf(a_tr, sizeof(a_tr), "transport=%d",     c.transport ? c.transport : 1);
 		snprintf(a_tc, sizeof(a_tc), "touch=%d",          c.touch ? 1 : 0);
 		snprintf(a_tm, sizeof(a_tm), "touch_mode=%d",     c.touch ? (c.touch_mode ? 1 : 0) : 0);
 		snprintf(a_kp, sizeof(a_kp), "ko_path=%s",       ko);
-		/*
-		 * 必须显式传这两项：
-		 *   init_level   默认 0 → 只做 sym+lic，通道/子系统全不启动；
-		 *   chan_install 默认 0 → 一个 hook 都不装。
-		 * 两条合起来就是“insmod 成功但用户态永远连不上”。
-		 */
+		
+
+ 
 		snprintf(a_il, sizeof(a_il), "init_level=3");
 		snprintf(a_ci, sizeof(a_ci), "chan_install=1");
 
@@ -505,23 +450,22 @@ do_load:
 		ins[5]  = a_ob;
 		ins[6]  = a_fl;
 		ins[7]  = a_gy;
-		ins[8]  = a_ps;
-		ins[9]  = a_tr;
-		ins[10] = a_tc;
-		ins[11] = a_tm;
-		ins[12] = a_kp;
-		ins[13] = a_il;
-		ins[14] = a_ci;
-		ins[15] = NULL;
+		ins[8]  = a_tr;
+		ins[9]  = a_tc;
+		ins[10] = a_tm;
+		ins[11] = a_kp;
+		ins[12] = a_il;
+		ins[13] = a_ci;
+		ins[14] = NULL;
 
-		/* 先试 memfd 直接装载：参数一并传给 finit_module，不落盘 */
+		 
 		rc = -1;
 		if (wind_payload_cnt > 0) {
 			char mp[768];
 			int mr;
 
-			snprintf(mp, sizeof(mp), "%s %s %s %s %s %s %s %s %s %s %s %s",
-				 a_hd, a_hp, a_hg, a_ob, a_fl, a_gy, a_ps, a_tr, a_tc,
+			snprintf(mp, sizeof(mp), "%s %s %s %s %s %s %s %s %s %s %s",
+				 a_hd, a_hp, a_hg, a_ob, a_fl, a_gy, a_tr, a_tc,
 				 a_tm, a_il, a_ci);
 			mr = wind_payload_load_mem(mp);
 			if (mr == WPE_OK) {
@@ -562,12 +506,9 @@ do_load:
 	}
 	{
 		int i;
-		const char *msg = (c.paras != 0)
-			? "Wind驱动寄生操作ok (驱动已加载)"
-			: "Wind驱动载入操作ok (驱动已加载)";
 
 		for (i = 0; i < 5; i++)
-			k_ok("%s", msg);
+			k_ok("Wind驱动载入操作ok (驱动已加载)");
 	}
 	sleep(1);
 

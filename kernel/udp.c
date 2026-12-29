@@ -26,7 +26,6 @@
 #include "ks_abi.h"
 #include "udp.h"
 
-#define UDP_CAP_RING 256U
 
 static DEFINE_MUTEX(g_udp_init_lock);
 static DEFINE_SPINLOCK(g_udp_lock);
