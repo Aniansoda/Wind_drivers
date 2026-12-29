@@ -407,6 +407,9 @@ long ipibp_control(void __user *uarg)
 	}
 }
 
+static int ipibp_probe_on = 1;
+module_param_named(ipibp_probe, ipibp_probe_on, int, 0444);
+
 int ipibp_init(void)
 {
 	memset(&g_pts, 0, sizeof(g_pts));
@@ -414,7 +417,9 @@ int ipibp_init(void)
 	memset(&g_dbg_kp, 0, sizeof(g_dbg_kp));
 	g_dbg_kp.symbol_name = "do_debug_exception";
 	g_dbg_kp.pre_handler = ipibp_dbg_pre;
-	if (register_kprobe(&g_dbg_kp) != 0) {
+	if (!ipibp_probe_on) {
+		pr_warn(PFX "ipibp_probe=0 跳过装探针\n");
+	} else if (register_kprobe(&g_dbg_kp) != 0) {
 		pr_warn(PFX "do_debug_exception 挂不上, 命中将无法记录\n");
 		g_dbg_kp.addr = NULL;
 	}
