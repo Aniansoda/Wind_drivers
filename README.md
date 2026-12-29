@@ -2,7 +2,7 @@
 
 **中文** | [English](README.en.md) | [日本語](README.ja.md) | [Русский](README.ru.md) | [한국어](README.ko.md)
 
-单模块 `wind.ko`，面向 Android GKI arm64 内核（5.4–6.18）。通讯改为 paradise 风格的匿名 inode fd + ioctl，不再使用 netlink、寄生 syscall 或 sys_call_table 劫持。
+单模块 `wind.ko`，面向 Android GKI arm64 内核（5.4–6.18）。通讯改为匿名 inode fd + ioctl，不再使用 netlink、寄生 syscall 或 sys_call_table 劫持
 
 ---
 
@@ -50,7 +50,7 @@ ioctl(fd, cmd, arg);
 #define WIND_IOCTL(nr) _IOWR(WIND_IOC_MAGIC, (nr), uint64_t)
 ```
 
-`0x56` 独立于 paradise 使用的 `0x57`，命令号不重复。内核只接受 `_IOC_TYPE(cmd) == 0x56` 的请求。
+内核只接受 `_IOC_TYPE(cmd) == 0x56` 的请求
 
 ---
 
@@ -187,4 +187,4 @@ tools/
 | 致谢 | 小黑 — JiagNight |
 | 邮箱 | xuboyuan763@gmail.com |
 
-仅供学习与研究使用。
+仅供学习与研究使用
