@@ -1,5 +1,6 @@
 ccflags-y += -DWIND_BUILD_STAMP='"$(shell date -u +%Y%m%d-%H%M)-$(shell git -C $(src)/.. rev-parse --short HEAD 2>/dev/null || echo nogit)"'
 ccflags-y += -Os -fno-unwind-tables -fno-asynchronous-unwind-tables
+ccflags-y += -Wno-declaration-after-statement -Wno-gcc-compat
 ifeq ($(shell test $(VERSION) -lt 5 && echo yes),yes)
 ccflags-y += -std=gnu99
 endif

@@ -15,7 +15,6 @@
 #include <linux/errno.h>
 #include <linux/cpumask.h>
 #include <asm/ptrace.h>
-#include <asm/irq_regs.h>
 #include <asm/thread_info.h>
 #include <asm/processor.h>
 
@@ -112,7 +111,7 @@ static void wind_ipi_fill_fp(struct wind_ipi_fp_regs *out, struct task_struct *t
 static void wind_ipi_call_fn(void *data)
 {
 	struct wind_ipi_ctx *c = data;
-	struct pt_regs *r = get_irq_regs();
+	struct pt_regs *r = task_pt_regs(current);
 
 	if (current != c->task) {
 		c->result = -EINVAL;
@@ -318,6 +317,7 @@ int wind_ipi_session_create(u32 tid, u32 capacity)
 {
 	struct task_struct *t;
 	struct wind_ipi_slot *ring;
+	unsigned long flags;
 
 	if (!tid)
 		return -EINVAL;
@@ -355,17 +355,19 @@ int wind_ipi_session_create(u32 tid, u32 capacity)
 	g_ipi.written = 0;
 	g_ipi.pending = false;
 
-	spin_lock_irq(&g_ipi.stat_lock);
+	spin_lock_irqsave(&g_ipi.stat_lock, flags);
 	memset(&g_ipi.st, 0, sizeof(g_ipi.st));
 	g_ipi.st.tid = tid;
 	g_ipi.st.capacity = capacity;
-	spin_unlock_irq(&g_ipi.stat_lock);
+	spin_unlock_irqrestore(&g_ipi.stat_lock, flags);
 	mutex_unlock(&g_ipi.lock);
 	return 0;
 }
 
 int wind_ipi_session_destroy(void)
 {
+	unsigned long flags;
+
 	mutex_lock(&g_ipi.lock);
 	wind_ipi_sampler_stop_locked();
 	if (g_ipi.task) {
@@ -379,15 +381,17 @@ int wind_ipi_session_destroy(void)
 	g_ipi.head = 0;
 	g_ipi.count = 0;
 	g_ipi.written = 0;
-	spin_lock_irq(&g_ipi.stat_lock);
+	spin_lock_irqsave(&g_ipi.stat_lock, flags);
 	memset(&g_ipi.st, 0, sizeof(g_ipi.st));
-	spin_unlock_irq(&g_ipi.stat_lock);
+	spin_unlock_irqrestore(&g_ipi.stat_lock, flags);
 	mutex_unlock(&g_ipi.lock);
 	return 0;
 }
 
 int wind_ipi_sampler_start(u32 interval_us)
 {
+	unsigned long flags;
+
 	mutex_lock(&g_ipi.lock);
 	if (!g_ipi.task || !g_ipi.ring) {
 		mutex_unlock(&g_ipi.lock);
@@ -404,13 +408,13 @@ int wind_ipi_sampler_start(u32 interval_us)
 		interval_us = WIND_IPI_MAX_INTERVAL_US;
 	g_ipi.interval_us = interval_us;
 
-	spin_lock_irq(&g_ipi.stat_lock);
+	spin_lock_irqsave(&g_ipi.stat_lock, flags);
 	memset(&g_ipi.st, 0, sizeof(g_ipi.st));
 	g_ipi.st.tid = g_ipi.tid;
 	g_ipi.st.capacity = g_ipi.capacity;
 	g_ipi.pending = false;
 	g_ipi.st.running = 1;
-	spin_unlock_irq(&g_ipi.stat_lock);
+	spin_unlock_irqrestore(&g_ipi.stat_lock, flags);
 
 	WRITE_ONCE(g_ipi.running, 1);
 	mod_timer(&g_ipi.timer,

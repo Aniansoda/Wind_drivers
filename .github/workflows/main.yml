@@ -980,7 +980,7 @@ jobs:
           echo "== 检查未定义符号是否都在 Module.symvers 里"
           SYM=kernel-src/Module.symvers
           if [ -f "$SYM" ]; then
-            awk '{print $(NF-1)}' "$SYM" | sort -u > /tmp/ksyms.txt
+            awk '{print $2}' "$SYM" | sort -u > /tmp/ksyms.txt
             nm -u "$KM" 2>/dev/null | awk '{print $2}' | grep -v '^__crc_' | sort -u > /tmp/und.txt
             # 这些是编译器插桩产生的运行时钩子，由内核 CFI/ubsan/stack-protector
           # 机制在加载时补齐，不属于"模块引用了内核未导出接口"，排除掉
