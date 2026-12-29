@@ -585,6 +585,7 @@ static int __init driver_entry(void)
 	int ret;
 
 	WRITE_ONCE(chan_init_mark, 0x5A5A);
+	wind_ipi_init();
 	/* init_level < 0：空 init，只验证“内核调用模块 init”这条路径本身是否可用 */
 	if (init_level < 0)
 		return 0;
@@ -693,6 +694,7 @@ static void __exit driver_unload(void)
 	synchronize_rcu();
 	printk("[+] wind: unload start\n");
 	wind_hook_remove();          /* 先拆 ioctl 通道：之后不会再有新请求进来 */
+	wind_ipi_exit();
 	printk("[+] wind: -hook\n");
 	printk("[+] wind: -chan\n");
 	synchronize_rcu();
