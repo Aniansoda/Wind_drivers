@@ -99,7 +99,13 @@ bool emu_build_executor_entry(const struct arm64_decoded_instruction *decoded, s
     return entry->execute != NULL;
 }
 
-__attribute__((no_sanitize("cfi", "kcfi"))) void inline emu_execute_executor_entry(struct pt_regs *regs, struct fp_regs *fp_regs, const struct arm64_executor_entry *entry)
+#if defined(__clang__) && __clang_major__ >= 16
+#define EMU_NO_SANITIZE_CFI __attribute__((no_sanitize("cfi", "kcfi")))
+#else
+#define EMU_NO_SANITIZE_CFI __attribute__((no_sanitize("cfi")))
+#endif
+
+EMU_NO_SANITIZE_CFI void inline emu_execute_executor_entry(struct pt_regs *regs, struct fp_regs *fp_regs, const struct arm64_executor_entry *entry)
 {
     
 
