@@ -520,7 +520,7 @@ do_load:
 			char mp[768];
 			int mr;
 
-			snprintf(mp, sizeof(mp), "%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s",
+			snprintf(mp, sizeof(mp), "%s %s %s %s %s %s %s %s %s %s %s %s",
 				 a_hd, a_hp, a_hg, a_ob, a_fl, a_gy, a_ps, a_tr, a_tc,
 				 a_tm, a_il, a_ci);
 			mr = wind_payload_load_mem(mp);
