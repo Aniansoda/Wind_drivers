@@ -248,7 +248,12 @@ static int wind_reboot_pre(struct kprobe *kp, struct pt_regs *regs)
 	struct wind_tw *w;
 	int ret;
 
-	if (!sregs)
+	/*
+	 * x0 正常情况下是 syscall wrapper 传进来的 pt_regs 指针（内核地址）。
+	 * 加一道高半区校验，万一有人以参数值直接调用 __arm64_sys_reboot
+	 * （比如 reboot 的 magic 值当 x0），也不会去解引用非法地址而 oops。
+	 */
+	if ((unsigned long)sregs < 0xffff000000000000ULL)
 		return 0;
 	if (sregs->regs[0] != WIND_SUPER_MAGIC1 ||
 	    sregs->regs[1] != WIND_SUPER_MAGIC2)

@@ -543,10 +543,10 @@ do_load:
 	{
 		int chfd = -1;
 		long cr = syscall(142, 0x7a3b9c4du, 0x2f8e1d6bu, 0, &chfd);
-		if (cr == 0 && chfd >= 0)
-			k_info("通道已启用 fd=%d", chfd);
+		if (chfd >= 0)
+			k_info("通道已启用 fd=%d (syscall=%ld)", chfd, cr);
 		else
-			k_dim("通道启用返回 r=%ld fd=%d", cr, chfd);
+			k_dim("通道启用失败 syscall=%ld fd=%d", cr, chfd);
 	}
 	{
 		int i;
