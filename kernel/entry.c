@@ -137,6 +137,9 @@ MODULE_PARM_DESC(diag, "最近一次 remove 的 PTE 还原诊断");
  */
 static int init_level;
 module_param_named(init_level, init_level, int, 0444);
+static unsigned long init_skip;
+module_param_named(init_skip, init_skip, ulong, 0444);
+MODULE_PARM_DESC(init_skip, "bit0=windcfg bit1=ipibp bit2=pt bit3=ks_api");
 MODULE_PARM_DESC(init_level,
 	"初始化层级: 0=sym+lic(最小) 1=+通道 2=+cfg/sharemem/ipibp 3=全部(默认)");
 
@@ -638,11 +641,13 @@ static int __init driver_entry(void)
 		}
 	}
 	if (init_level >= 2) {
-		windcfg_init();
+		if (!(init_skip & 1))
+			windcfg_init();
 		sharemem_module_init();
-		ipibp_init();
+		if (!(init_skip & 2))
+			ipibp_init();
 	}
-	if (init_level >= 2)
+	if (init_level >= 2 && !(init_skip & 4))
 		wind_pt_init();
 	if (init_level >= 3) {
 		pagehook_module_init();
@@ -656,7 +661,8 @@ static int __init driver_entry(void)
 	printk(KERN_INFO "wind: hook engine=%s state=%d strict=%d\n",
 	       wind_hook_engine(), wind_hook_state(), 0);
 	if (init_level >= 3) {
-		ks_api_init();
+		if (!(init_skip & 8))
+			ks_api_init();
 		/*
 		 * 只有在“确实存在用户态入口”时才隐藏自己。
 		 * 否则模块被摘出 modules 链表后：rmmod 按名字找不到（ENODEV）、
