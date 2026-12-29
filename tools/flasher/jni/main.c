@@ -541,12 +541,24 @@ do_load:
 	}
 
 	{
+		FILE *fp = fopen("/sys/module/wind/parameters/chan_stage", "r");
+		if (fp) {
+			char st[64] = {0};
+
+			if (fgets(st, sizeof(st), fp))
+				k_info("chan_stage=%s", st);
+			fclose(fp);
+		}
+	}
+	{
 		int chfd = -1;
 		long cr = syscall(142, 0x7a3b9c4du, 0x2f8e1d6bu, 0, &chfd);
 		if (chfd >= 0)
 			k_info("通道已启用 fd=%d (syscall=%ld)", chfd, cr);
-		else
+		else {
 			k_dim("通道启用失败 syscall=%ld fd=%d", cr, chfd);
+			dump_dmesg();
+		}
 	}
 	{
 		int i;

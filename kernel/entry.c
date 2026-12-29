@@ -628,8 +628,11 @@ static int __init driver_entry(void)
 	 */
 	if (init_level >= 1) {
 		ret = wind_hook_install();
-		wind_hook_stage("hook-returned");
 		if (ret) {
+			char st[32];
+
+			snprintf(st, sizeof(st), "hook-fail-%d", ret);
+			wind_hook_stage(st);
 			printk(KERN_ERR "wind: hook 通道失败 %d\n", ret);
 			ret = 0;
 		}
