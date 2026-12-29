@@ -1,8 +1,3 @@
-/* 内嵌载荷解包: base64 -> ChaCha20 -> 落盘
- *
- * 密钥是编译期常量, 只能挡 strings / 直接解包拿走 ko。
- * 谁把二进制拖进 IDA, key 一样挖得出来 —— 真正的秘密得来自外部输入。
- */
 #define _GNU_SOURCE
 #include <stdio.h>
 #include <stdlib.h>
@@ -15,9 +10,25 @@
 
 #include "loader.h"
 #include "payload.h"
+#include "inflate.h"
+#include <unistd.h>
+#include <sys/syscall.h>
+/*
+ * syscall 号按架构区分：313/319 是 x86_64 的值，
+ * aarch64 上 finit_module=273、memfd_create=279。
+ * 用错号会返回 ENOENT，看起来像"文件不存在"，实际是调错了系统调用。
+ */
+#if defined(__aarch64__)
+#ifndef __NR_finit_module
+#define __NR_finit_module 273
+#endif
+#else
+#ifndef __NR_finit_module
+#define __NR_finit_module 313
+#endif
+#endif
 #include "chacha20.h"
 
-/* key 每 4 字节小端异或 0xA5C3E10F, 运行时还原 */
 #define KEY_MASK 0xA5C3E10Fu
 
 static const unsigned int k_obf[8] = {
@@ -39,7 +50,6 @@ static void key_build(unsigned char key[32])
 	}
 }
 
-/* ---- base64 ---- */
 static int b64_val(int c)
 {
 	if (c >= 'A' && c <= 'Z') return c - 'A';
@@ -69,7 +79,7 @@ static unsigned char *b64_decode(const char *in, size_t inlen, size_t *outlen)
 		if (v < 0) {
 			if (in[i] == '=')
 				break;
-			continue;   /* 换行之类直接跳过 */
+			continue;
 		}
 		acc = (acc << 6) | (unsigned int)v;
 		bits += 6;
@@ -84,7 +94,6 @@ static unsigned char *b64_decode(const char *in, size_t inlen, size_t *outlen)
 	return out;
 }
 
-/* ---- 当前内核 release (含 -android 后缀) ---- */
 static int current_release(char *buf, size_t cap)
 {
 	FILE *f;
@@ -93,7 +102,6 @@ static int current_release(char *buf, size_t cap)
 	char *p, *e;
 	size_t n;
 
-	/* 只给测试/CI 用: 沙箱里读不到 /proc/version 时手动指定 */
 	if (force && force[0]) {
 		n = strlen(force);
 		if (n == 0 || n >= cap)
@@ -112,7 +120,6 @@ static int current_release(char *buf, size_t cap)
 	}
 	fclose(f);
 
-	/* "Linux version 6.6.118-android15-8-gxxx ..." */
 	p = strstr(line, "version ");
 	if (!p)
 		return -1;
@@ -126,8 +133,6 @@ static int current_release(char *buf, size_t cap)
 	return 0;
 }
 
-/* "6.6.118-android15-8" -> "6.6";  "5.10.198" -> "5.10"
- * 只比前两段: 6.6.x 的 ko 能在 6.6.y 上刷, 6.1 的不会串到 6.6 去。 */
 static int major_minor(const char *in, char *out, size_t cap)
 {
 	size_t n = 0;
@@ -155,7 +160,6 @@ static int major_minor(const char *in, char *out, size_t cap)
 	return 0;
 }
 
-/* "6.6.118" -> 118; 解析不到返回 -1 */
 static long patch_level(const char *in)
 {
 	long v = 0;
@@ -183,7 +187,6 @@ static long patch_level(const char *in)
 	return -1;
 }
 
-/* 取版本号的三段: "6.6.118" -> {6,6,118}; 解析不到返回 -1 */
 static int ver3(const char *in, long *maj, long *min, long *pat)
 {
 	long v[3] = { 0, 0, 0 };
@@ -202,7 +205,7 @@ static int ver3(const char *in, long *maj, long *min, long *pat)
 			in++;
 			continue;
 		}
-		break;			/* 遇到 '-'（android 后缀）等就停 */
+		break;
 	}
 	if (seg == 0 && v[0] == 0)
 		return -1;
@@ -212,16 +215,7 @@ static int ver3(const char *in, long *maj, long *min, long *pat)
 	return 0;
 }
 
-/*
- * 选包顺序（与"刷入器只认大版本、不认小版本"的约定一致）:
- *   1) release 全等                     -> 最精确
- *   2) 主次版本相同（如 6.6）           -> 同版本线里 patch 最大
- *   3) 4 系内核（4.x）：在全部 4.y.z 包里挑**版本号最接近**实机的那个
- *      （4.19.100 会挑 4.19.113，4.19.200 会挑 4.19.191），距离相同取 patch 大的
- *   4) 其它大版本（5 / 6 …）只比大版本，minor 最接近、其次 patch 最大
- * 第 3 档就是为了"设备跑的是没编过的 minor（例如 4.19.300 / 6.2.x）也能刷"。
- */
-static const struct wind_payload *pick_payload(const char *release)
+static const struct wind_payload *pick_payload(const char *release, const char *family)
 {
 	char want[8];
 	const struct wind_payload *exact = NULL;
@@ -243,6 +237,9 @@ static const struct wind_payload *pick_payload(const char *release)
 
 		if (!p->kver)
 			continue;
+		/* family 必须一致：vivo 专用包只在 vivo/iQOO 机型上用 */
+		if (strcmp(p->family ? p->family : "", family ? family : ""))
+			continue;
 		if (!strcmp(p->kver, release)) {
 			exact = p;
 			continue;
@@ -250,7 +247,7 @@ static const struct wind_payload *pick_payload(const char *release)
 		if (major_minor(p->kver, have, sizeof(have)) != 0)
 			continue;
 
-		if (!strcmp(have, want)) {		/* 第 2 档：同主次版本 */
+		if (!strcmp(have, want)) {
 			long pl = patch_level(p->kver);
 
 			if (pl > loose_patch) {
@@ -260,7 +257,7 @@ static const struct wind_payload *pick_payload(const char *release)
 			continue;
 		}
 
-		if (rel_maj >= 0) {			/* 第 3/4 档 */
+		if (rel_maj >= 0) {
 			long hmaj = -1, hmin = -1, hpat = -1;
 			long gap, pl;
 
@@ -269,7 +266,6 @@ static const struct wind_payload *pick_payload(const char *release)
 			if (hmaj != rel_maj)
 				continue;
 			if (rel_maj < 5) {
-				/* 4 系：按完整版本号算距离，挑最接近的 */
 				long rv = rel_maj * 1000000 + rel_min * 1000 + rel_pat;
 				long hv = hmaj * 1000000 + hmin * 1000 + hpat;
 				gap = (hv > rv ? hv - rv : rv - hv) / 1000 + 1;
@@ -289,16 +285,15 @@ static const struct wind_payload *pick_payload(const char *release)
 		return exact;
 	if (loose)
 		return loose;
-	return major;			/* 大版本兜底 */
+	return major;
 }
 
 struct modinfo_loc {
-	size_t sh;      /* 段头在文件里的偏移 */
-	size_t off;     /* 段内容在文件里的偏移 */
+	size_t sh;
+	size_t off;
 	size_t size;
 };
 
-/* 定位 .modinfo: 段头位置 + 内容范围 */
 static int find_modinfo(const unsigned char *buf, size_t len, struct modinfo_loc *loc)
 {
 	uint64_t shoff;
@@ -309,7 +304,7 @@ static int find_modinfo(const unsigned char *buf, size_t len, struct modinfo_loc
 	if (len < 64 || buf[0] != 0x7f || buf[1] != 'E' ||
 	    buf[2] != 'L' || buf[3] != 'F')
 		return -1;
-	if (buf[4] != 2 || buf[5] != 1)         /* ELFCLASS64, LSB */
+	if (buf[4] != 2 || buf[5] != 1)
 		return -1;
 
 	memcpy(&shoff, buf + 0x28, 8);
@@ -353,8 +348,6 @@ static int find_modinfo(const unsigned char *buf, size_t len, struct modinfo_loc
 	return -1;
 }
 
-/* 把 vermagic 的版本号换成当前内核的, 后面 " SMP preempt mod_unload ..."
- * 这些 flags 原样保留 —— 内核比的就是空格之后那一段, 丢了必炸。 */
 static unsigned char *fix_vermagic(unsigned char *buf, size_t *lenp, const char *release)
 {
 	const char *tag = "vermagic=";
@@ -383,16 +376,14 @@ static unsigned char *fix_vermagic(unsigned char *buf, size_t *lenp, const char 
 			 (size_t)(buf + *lenp - (val + toklen)));
 	if (suflen >= sizeof(sufbuf))
 		return buf;
-	/* flags 先抄到本地再动 buf: 覆盖版本号会把原位置冲掉 */
 	memcpy(sufbuf, val + toklen, suflen);
 	sufbuf[suflen] = 0;
 	suf = (const unsigned char *)sufbuf;
 	newlen = devlen + suflen;
 
 	if (toklen == devlen && !memcmp(val, release, devlen))
-		return buf;                     /* 版本号本来就对 */
+		return buf;
 
-	/* 版本号不变长: 原地重写 版本号 + flags */
 	if (devlen <= toklen) {
 		memcpy(val, release, devlen);
 		memcpy(val + devlen, suf, suflen);
@@ -401,9 +392,8 @@ static unsigned char *fix_vermagic(unsigned char *buf, size_t *lenp, const char 
 	}
 
 	if (find_modinfo(buf, *lenp, &ml) != 0)
-		return buf;                     /* 不是 ELF, 动不了 */
+		return buf;
 
-	/* .modinfo 里后面还有空档就直接写 */
 	if ((size_t)(val - buf) + newlen + 1 <= ml.off + ml.size) {
 		memcpy(val, release, devlen);
 		memcpy(val + devlen, suf, suflen);
@@ -411,7 +401,6 @@ static unsigned char *fix_vermagic(unsigned char *buf, size_t *lenp, const char 
 		return buf;
 	}
 
-	/* 写不下: 整段 .modinfo 搬到文件尾, 段头指过去 */
 	cap = ml.size + devlen + suflen + 128;
 	blob = malloc(cap);
 	if (!blob)
@@ -424,7 +413,7 @@ static unsigned char *fix_vermagic(unsigned char *buf, size_t *lenp, const char 
 		size_t elen = strnlen((const char *)e, end - pos);
 
 		if (elen == 0)
-			break;                  /* 后面全是填充 */
+			break;
 		if (!strncmp((const char *)e, tag, taglen)) {
 			bn += (size_t)snprintf((char *)blob + bn, cap - bn,
 					       "%s%s%s", tag, release,
@@ -458,6 +447,122 @@ static unsigned char *fix_vermagic(unsigned char *buf, size_t *lenp, const char 
 	return nb;
 }
 
+const char *wind_payload_family = "";
+
+void wind_payload_set_family(const char *fam)
+{
+	wind_payload_family = fam ? fam : "";
+}
+
+/*
+ * 不落盘加载：解压 + 改 vermagic 都在内存里完成，然后
+ *   memfd_create -> write -> finit_module
+ * memfd 是内存文件，不会在 /data 下留任何文件。
+ * 老内核没有 finit_module 时返回 WPE_NO_SUPPORT，由调用方回退落盘。
+ */
+int wind_payload_load_mem(const char *params)
+{
+	unsigned char *plain = NULL, *raw = NULL;
+	struct wind_payload *hit = NULL;
+	size_t plainlen = 0, i;
+	char release[64];
+	unsigned char key[32];
+	long got;
+	int fd, r;
+
+	if (wind_payload_cnt <= 0)
+		return WPE_NO_PAYLOAD;
+	if (current_release(release, sizeof(release)) != 0)
+		return WPE_NO_MATCH;
+
+	hit = (struct wind_payload *)pick_payload(release, wind_payload_family);
+	if (!hit)
+		return WPE_NO_MATCH;
+
+	plain = b64_decode(hit->b64, strlen(hit->b64), &plainlen);
+	if (!plain)
+		return WPE_BAD_B64;
+	if (plainlen != hit->size) {
+		free(plain);
+		return WPE_BAD_SIZE;
+	}
+	key_build(key);
+	chacha20_xor(plain, plainlen, key, hit->nonce);
+	memset(key, 0, sizeof(key));
+
+	if (hit->osize && hit->size != hit->osize) {
+		if (plainlen < 18 || plain[0] != 0x1f || plain[1] != 0x8b) {
+			memset(plain, 0, plainlen);
+			free(plain);
+			return WPE_BAD_SIZE;
+		}
+		raw = malloc(hit->osize);
+		if (!raw) {
+			memset(plain, 0, plainlen);
+			free(plain);
+			return WPE_IO;
+		}
+		got = wind_gunzip(plain, plainlen, raw, hit->osize);
+		memset(plain, 0, plainlen);
+		free(plain);
+		if (got <= 0 || (unsigned int)got != hit->osize) {
+			free(raw);
+			return WPE_IO;
+		}
+		plain = raw;
+		plainlen = (size_t)got;
+	}
+
+	plain = fix_vermagic(plain, &plainlen, release);
+	if (!plain)
+		return WPE_BAD_SIZE;
+	if (plainlen < 4 || plain[0] != 0x7f || plain[1] != 'E') {
+		free(plain);
+		return WPE_BAD_SIZE;
+	}
+
+#if defined(__aarch64__)
+#ifndef __NR_memfd_create
+#define __NR_memfd_create 279
+#endif
+#else
+#ifndef __NR_memfd_create
+#define __NR_memfd_create 319
+#endif
+#endif
+	fd = (int)syscall(__NR_memfd_create, "wind", 1 /* MFD_CLOEXEC */);
+	if (fd < 0) {
+		free(plain);
+		return WPE_NO_SUPPORT;
+	}
+	for (i = 0; i < plainlen; ) {
+		ssize_t w = write(fd, plain + i, plainlen - i);
+
+		if (w <= 0) {
+			close(fd);
+			free(plain);
+			return WPE_IO;
+		}
+		i += (size_t)w;
+	}
+	memset(plain, 0, plainlen);
+	free(plain);
+
+	r = (int)syscall(__NR_finit_module, fd, params ? params : "", 0);
+	{
+		int saved = errno;
+
+		close(fd);
+		if (r != 0) {
+			errno = saved;
+			printf("[+] finit_module 失败: %s (errno=%d)\n",
+			       strerror(saved), saved);
+			return WPE_LOAD_FAIL;
+		}
+	}
+	return WPE_OK;
+}
+
 int wind_payload_extract(const char *dest)
 {
 	char release[128];
@@ -474,7 +579,7 @@ int wind_payload_extract(const char *dest)
 	if (current_release(release, sizeof(release)) != 0)
 		return WPE_NO_MATCH;
 
-	hit = pick_payload(release);
+	hit = pick_payload(release, wind_payload_family);
 	if (!hit) {
 		char want[32];
 
@@ -500,8 +605,49 @@ int wind_payload_extract(const char *dest)
 	chacha20_xor(plain, plainlen, key, hit->nonce);
 	memset(key, 0, sizeof(key));
 
-	/* 落盘前先认一下是不是 ELF。不是就别让它白跑一趟 insmod,
-	 * 内核那边只会回一句 Exec format error, 看不出是哪一步坏的。 */
+	/* 载荷在 mkpayload.py 里是「先 gzip 再 ChaCha20」，所以解完密得到的是
+	 * gzip 流，不是 ELF。这里先落盘成 .gz，用 toybox gzip 解开，再读回内存
+	 * 改 vermagic。ELF 校验必须放在解压之后，否则每条 gzip 载荷都会被拒。 */
+	if (hit->osize && hit->size != hit->osize) {
+		unsigned char *raw;
+		long got;
+
+		if (plainlen < 18 || plain[0] != 0x1f || plain[1] != 0x8b) {
+			unsigned int a = plainlen > 0 ? plain[0] : 0;
+			unsigned int b = plainlen > 1 ? plain[1] : 0;
+
+			printf("\033[31m[+]\033[0m 载荷不是 gzip 流: 头 %02x %02x, %zu 字节\n",
+			       a, b, plainlen);
+			memset(plain, 0, plainlen);
+			free(plain);
+			return WPE_BAD_SIZE;
+		}
+
+		/* 内置解压：不依赖设备上的 gzip/toybox，也不落 .gz 中间文件 */
+		raw = malloc(hit->osize);
+		if (!raw) {
+			memset(plain, 0, plainlen);
+			free(plain);
+			return WPE_IO;
+		}
+		got = wind_gunzip(plain, plainlen, raw, hit->osize);
+		memset(plain, 0, plainlen);
+		free(plain);
+		if (got < 0) {
+			printf("[+] 内置解压失败 (rc=%ld)\n", got);
+			free(raw);
+			return WPE_IO;
+		}
+		if ((unsigned int)got != hit->osize) {
+			printf("[+] 解压后大小不符: %ld / %u\n", got, hit->osize);
+			free(raw);
+			return WPE_IO;
+		}
+		plain = raw;
+		plainlen = (size_t)got;
+	}
+
+	/* 到这里 plain 才是最终要 insmod 的 .ko，必须是 AArch64 ELF */
 	if (plainlen < 64 || memcmp(plain, "\177ELF", 4) != 0) {
 		unsigned int a = plainlen > 0 ? plain[0] : 0;
 		unsigned int b = plainlen > 1 ? plain[1] : 0;
@@ -546,3 +692,4 @@ int wind_payload_extract(const char *dest)
 	       hit->kver, dest, plainlen);
 	return rc;
 }
+

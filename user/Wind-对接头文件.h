@@ -16,132 +16,129 @@
 #include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <sys/socket.h>
-#include <linux/netlink.h>
 #include <sys/uio.h>
 #include <netinet/in.h>
 #include <sys/syscall.h>
 
-#ifndef WIND_NL_DEFAULT_UNIT
-#define WIND_NL_DEFAULT_UNIT 29
-#define WIND_NL_UNIT_MIN     29
-#define WIND_NL_UNIT_MAX     35
-#endif
+#pragma pack(push, 1)
+struct wind_ipi_regs {          
+	uint64_t x[31];         
+	uint64_t sp;            
+	uint64_t pc;            
+	uint64_t pstate;        
+	uint32_t valid;         
+	uint32_t is_user;       
+};
+
+struct wind_ipi_fp_regs {
+	struct wind_ipi_regs gp;
+	uint8_t  q_pad[8];
+	uint8_t  q[32][16];
+	uint32_t fpsr;
+	uint32_t fpcr;
+	uint64_t timestamp_ns;
+	uint32_t valid;
+	uint32_t fp_source;     
+};
+
+struct wind_ipi_stats {
+	uint64_t attempts, valid, not_running, invalid, send_errors;
+	uint64_t coalesced, overwritten;
+	uint32_t tid, running, capacity, buffered;
+};
+
+struct wind_ipi_req {
+	uint32_t tid;
+	uint32_t capacity;
+};
+#pragma pack(pop)
 
 #define WIND_OP_BASE 0x574E0000
+#define IPIBP_MAX_POINTS     16
+#define IPIBP_ACT_SET        0
+#define IPIBP_ACT_ENABLE     1
+#define IPIBP_ACT_DISABLE    2
+#define IPIBP_ACT_CLEAR      3
+#define IPIBP_ACT_QUERY      4
+#define IPIBP_BCR_E          (1u << 0)
+#define IPIBP_BCR_PMC        (0x2u << 1)
+#define IPIBP_BCR_BAS_MATCH  (0x3u << 5)
 
-#define WIND_NL_MAGIC 0x574E4C31u
+struct ipibp_req {
+	uint32_t action;
+	uint32_t slot;
+	uint64_t addr;
+	uint32_t ctl;
+	uint32_t rsv;
+} __attribute__((packed));
 
-/* ---- 寄生通讯 (内核 paras= 参数对应的用户态客户端) ----
- * 不新建任何 socket/协议号: 载荷里带魔数, 内核在既有 syscall 上识别。
- *   PARAS_ZYGOTE: 请求走 process_vm_writev, 结果走 process_vm_readv
- *   PARAS_NETD  : 请求走 sendto, 结果内核直接回写到同一缓冲
- * 载荷 24 字节, 与 kernel/paras.c 的 struct paras_hdr 一一对应。
- */
-#define WIND_PARAS_MAGIC 0x534E4557u   /* 'W','E','N','S' 小端 */
-
-/* 模块自隐藏状态 (对应 OP_MODULE_STATE 返回值) */
-enum WIND_MODHIDE_STATE
-{
-	WIND_MODHIDE_OFF  = 0,
-	WIND_MODHIDE_LIST = 1,   /* 只摘了 module 链表 / 只摘了 sysfs */
-	WIND_MODHIDE_FULL = 2,   /* 链表 + sysfs 都摘了 */
-};
-
-enum WIND_PARAS_MODE
-{
-	WIND_PARAS_OFF    = 0,
-	WIND_PARAS_ZYGOTE = 1,
-	WIND_PARAS_NETD   = 2,
-	WIND_PARAS_URING  = 4,
-};
-
-typedef struct _WIND_PARAS_HDR
-{
-	uint8_t  m[4];      /* WIND_PARAS_MAGIC 的 4 个字节 */
-	uint32_t seq;
-	uint32_t op;
-	uint64_t arg;       /* 用户指针, 与 ioctl 第三参数同义 */
-	uint32_t sum;       /* seq*0x9E3779B1 ^ op ^ (arg>>32) ^ arg */
-} __attribute__((packed)) WIND_PARAS_HDR, *PWIND_PARAS_HDR;
-
-static_assert(sizeof(WIND_PARAS_HDR) == 24, "WIND_PARAS_HDR 必须 24 字节");
-
-static inline uint32_t wind_paras_sum(const WIND_PARAS_HDR &h)
-{
-	return (uint32_t)(h.seq * 0x9E3779B1u) ^ h.op ^
-	       (uint32_t)(h.arg >> 32) ^ (uint32_t)h.arg;
-}
-
-static inline void wind_paras_fill(WIND_PARAS_HDR &h, uint32_t seq,
-                                   uint32_t op, uint64_t arg)
-{
-	h.m[0] = (uint8_t)(WIND_PARAS_MAGIC & 0xFF);
-	h.m[1] = (uint8_t)((WIND_PARAS_MAGIC >> 8) & 0xFF);
-	h.m[2] = (uint8_t)((WIND_PARAS_MAGIC >> 16) & 0xFF);
-	h.m[3] = (uint8_t)((WIND_PARAS_MAGIC >> 24) & 0xFF);
-	h.seq = seq;
-	h.op = op;
-	h.arg = arg;
-	h.sum = wind_paras_sum(h);
-}
-
-#define WIND_OP_FIRST (WIND_OP_BASE + 0x01)
-#define WIND_OP_LAST  (WIND_OP_BASE + 0xFF)
-
-#define WIND_DEV_MISC  "/dev/windc"
-#define WIND_DEV_NULL  "/dev/null"
-#define WIND_DEV_LOCAL "/data/local/tmp/windc"
-
-#define MMAP_PID_SHIFT 32
-#define MMAP_OFF_MASK  0xFFFFFFFFULL
+struct ipibp_stat {
+	uint32_t cnt;
+	uint32_t online;
+	uint64_t hits[IPIBP_MAX_POINTS];
+	uint64_t pc[IPIBP_MAX_POINTS];
+	uint32_t enable[IPIBP_MAX_POINTS];
+	uint32_t rsv;
+} __attribute__((packed));
+#define WIND_HOOK_FRAME_OP   0x574E00FEu
+#define WIND_HOOK_PROBE_OP   0xFFFFFFFFu
+#define WIND_HOOK_PROBE_MAGIC 0x57444F4Eu
 
 enum OPERATIONS
 {
-	OP_BIND          = WIND_OP_BASE + 0x01,
-	OP_UNBIND        = WIND_OP_BASE + 0x02,
-	OP_READ_MEM      = WIND_OP_BASE + 0x03,
-	OP_WRITE_MEM     = WIND_OP_BASE + 0x04,
-	OP_READ_BATCH    = WIND_OP_BASE + 0x05,
-	OP_WRITE_BATCH   = WIND_OP_BASE + 0x06,
-	OP_SET_MODE      = WIND_OP_BASE + 0x07,
-	OP_MODULE_BASE   = WIND_OP_BASE + 0x08,
-	OP_HIDE_FILE     = WIND_OP_BASE + 0x09,
-	OP_HIDE_PROCESS  = WIND_OP_BASE + 0x0A,
-	OP_UNHIDE_ALL    = WIND_OP_BASE + 0x0B,
-	OP_KGSL_HIDE     = WIND_OP_BASE + 0x0E,
-	OP_KGSL_HOOK     = WIND_OP_BASE + 0x0F,
-	OP_GYRO_INSTALL  = WIND_OP_BASE + 0x10,
-	OP_GYRO_REMOVE   = WIND_OP_BASE + 0x11,
-	OP_GYRO_SET      = WIND_OP_BASE + 0x12,
-	OP_GYRO_ENABLE   = WIND_OP_BASE + 0x13,
-
-
-	OP_GYRO_STOP   = WIND_OP_BASE + 0x2C,
-	OP_GYRO_RESUME = WIND_OP_BASE + 0x2D,
-
-	OP_STATS = WIND_OP_BASE + 0x33,
-
-	OP_CLONEBP_SET          = WIND_OP_BASE + 0x40,
-	OP_CLONEBP_REMOVE       = WIND_OP_BASE + 0x41,
-	OP_CLONEBP_GET_CONFIG   = WIND_OP_BASE + 0x42,
-	OP_CLONEBP_GET_RECORDS  = WIND_OP_BASE + 0x43,
-	OP_CLONEBP_SET_RECORD   = WIND_OP_BASE + 0x44,
-	OP_CLONEBP_CLEAR_RECORDS= WIND_OP_BASE + 0x45,
-	OP_CLONEBP_REFRESH      = WIND_OP_BASE + 0x46,
-	OP_CLONEBP_TIMING       = WIND_OP_BASE + 0x47,
-
-	OP_ACE_SET              = WIND_OP_BASE + 0x50,
-	OP_ACE_QUERY            = WIND_OP_BASE + 0x51,
-	OP_PAGE_HOOK            = WIND_OP_BASE + 0x57,
-	OP_HOOK_VIEW            = WIND_OP_BASE + 0x58,
-	OP_PAGEHOOK_STAT        = WIND_OP_BASE + 0x59,
-	OP_MEM_ALLOC            = WIND_OP_BASE + 0x5A,
-	OP_MEM_FREE             = WIND_OP_BASE + 0x5B,
-	OP_MODULE_HIDE          = WIND_OP_BASE + 0x60,
-	OP_MODULE_SHOW          = WIND_OP_BASE + 0x61,
-	OP_MODULE_STATE         = WIND_OP_BASE + 0x62,
-	OP_DIAG                 = WIND_OP_BASE + 0x63,
-	OP_PARAS_STATE          = WIND_OP_BASE + 0x64,
+	OP_BIND                = WIND_OP_BASE + 0x01,
+	OP_UNBIND              = WIND_OP_BASE + 0x02,
+	OP_SET_MODE            = WIND_OP_BASE + 0x07,
+	OP_READ_MEM            = WIND_OP_BASE + 0x03,
+	OP_WRITE_MEM           = WIND_OP_BASE + 0x04,
+	OP_READ_BATCH          = WIND_OP_BASE + 0x05,
+	OP_WRITE_BATCH         = WIND_OP_BASE + 0x06,
+	OP_MODULE_BASE         = WIND_OP_BASE + 0x08,
+	OP_HIDE_FILE           = WIND_OP_BASE + 0x09,
+	OP_HIDE_PROCESS        = WIND_OP_BASE + 0x0A,
+	OP_UNHIDE_ALL          = WIND_OP_BASE + 0x0B,
+	OP_KGSL_HIDE           = WIND_OP_BASE + 0x0E,
+	OP_KGSL_HOOK           = WIND_OP_BASE + 0x0F,
+	OP_STATS               = WIND_OP_BASE + 0x33,
+	OP_ACE_SET             = WIND_OP_BASE + 0x50,
+	OP_ACE_QUERY           = WIND_OP_BASE + 0x51,
+	OP_PAGE_HOOK           = WIND_OP_BASE + 0x57,
+	OP_HOOK_VIEW           = WIND_OP_BASE + 0x58,
+	OP_PAGEHOOK_STAT       = WIND_OP_BASE + 0x59,
+	OP_MEM_ALLOC           = WIND_OP_BASE + 0x5A,
+	OP_MEM_FREE            = WIND_OP_BASE + 0x5B,
+	OP_MODULE_HIDE         = WIND_OP_BASE + 0x60,
+	OP_MODULE_SHOW         = WIND_OP_BASE + 0x61,
+	OP_MODULE_STATE        = WIND_OP_BASE + 0x62,
+	OP_DIAG                = WIND_OP_BASE + 0x63,
+	OP_TOUCH               = WIND_OP_BASE + 0x70,
+	OP_TOUCH_STATUS        = WIND_OP_BASE + 0x71,
+	OP_GYRO_SETUP        = WIND_OP_BASE + 0x73,
+	OP_GYRO_MOTION       = WIND_OP_BASE + 0x74,
+	OP_GYRO_GET          = WIND_OP_BASE + 0x75,
+	OP_GYRO_DISABLE      = WIND_OP_BASE + 0x76,
+	OP_UDP_INIT            = WIND_OP_BASE + 0x77,
+	OP_UDP_READ            = WIND_OP_BASE + 0x78,
+	OP_UDP_STOP            = WIND_OP_BASE + 0x79,
+	OP_UXN                 = WIND_OP_BASE + 0x7A,
+	OP_IPIBP               = WIND_OP_BASE + 0x80,
+	OP_PT_ADD              = WIND_OP_BASE + 0x90,
+	OP_PT_DEL              = WIND_OP_BASE + 0x91,
+	OP_PT_CLEAR            = WIND_OP_BASE + 0x92,
+	OP_PT_QUERY            = WIND_OP_BASE + 0x93,
+	OP_GHOST_RESERVE       = WIND_OP_BASE + 0xB0,
+	OP_GHOST_WRITE         = WIND_OP_BASE + 0xB1,
+	OP_GHOST_INFO          = WIND_OP_BASE + 0xB2,
+	OP_GHOST_DESTROY       = WIND_OP_BASE + 0xB3,
+	OP_VINPUT_INIT         = WIND_OP_BASE + 0xB8,
+	OP_VINPUT_EVENT        = WIND_OP_BASE + 0xB9,
+	OP_VINPUT_ACTIVE       = WIND_OP_BASE + 0xBA,
+	OP_IPI_SESSION         = WIND_OP_BASE + 0xC8,
+	OP_IPI_START           = WIND_OP_BASE + 0xC9,
+	OP_IPI_STOP            = WIND_OP_BASE + 0xCA,
+	OP_IPI_STATS           = WIND_OP_BASE + 0xCB,
+	OP_IPI_READ            = WIND_OP_BASE + 0xCC,
+	OP_IPI_WRITE           = WIND_OP_BASE + 0xCD,
 };
 
 enum READ_MODE
@@ -149,14 +146,6 @@ enum READ_MODE
 	MODE_FAST = 0,
 	MODE_SAFE = 1,
 };
-
-typedef struct _WIND_NL_MSG
-{
-	uint32_t magic;
-	uint32_t op;
-	uint64_t arg;
-	int64_t  result;
-} WIND_NL_MSG, *PWIND_NL_MSG;
 
 typedef struct _COPY_MEMORY
 {
@@ -192,10 +181,120 @@ typedef struct _MODE_REQUEST
 	uint32_t mode;
 } MODE_REQUEST, *PMODE_REQUEST;
 
-typedef struct _GYRO_REQUEST
-{
-	uint32_t rx, ry, rz;
-} GYRO_REQUEST, *PGYRO_REQUEST;
+struct touch_event_req {
+	int32_t  slot;
+	int32_t  x;
+	int32_t  y;
+	int32_t  down;
+};
+
+#define TOUCH_STATUS_PATH_MAX 96
+#define TOUCH_STATUS_COMM_MAX 16
+
+struct touch_status {
+	uint8_t  installed;
+	uint8_t  last_reject_reason;
+	uint16_t pad0;
+	uint32_t patched_uid;
+	uint64_t reject_uid_count;
+	uint64_t reject_name_count;
+	uint64_t reject_path_count;
+	uint64_t reject_caps_count;
+	char     patched_path[TOUCH_STATUS_PATH_MAX];
+	char     patched_comm[TOUCH_STATUS_COMM_MAX];
+	int32_t  abs_x_min;
+	int32_t  abs_x_max;
+	int32_t  abs_y_min;
+	int32_t  abs_y_max;
+	uint8_t  has_mt_slot;
+	uint8_t  has_mt_tracking_id;
+	uint8_t  has_btn_touch;
+	uint8_t  pad1[5];
+};
+
+#define GYRO_ABI_VERSION      1
+#define GYRO_SENSOR_TYPE_GYRO 4
+#define GYRO_API_AIDL         0
+#define GYRO_API_HIDL         1
+
+struct gyro_setup_req {
+	uint32_t version;
+	uint32_t convert_offset;
+	uint32_t sensor_api;
+	uint32_t result;
+};
+
+struct gyro_motion_req {
+	uint32_t x;
+	uint32_t y;
+	uint32_t enabled;
+	uint32_t result;
+};
+
+struct gyro_state {
+	uint32_t installed;
+	uint32_t enabled;
+	int32_t  sensor_type;
+	uint32_t convert_offset;
+	uint32_t sensor_api;
+	uint32_t injects;
+	uint32_t result;
+	uint32_t reserved;
+};
+
+#define UDP_CAP_MAX_PAYLOAD 2048
+#define UDP_CAP_READ_MAX    32
+#define UDP_CAP_RING        256
+#define UDP_CAP_F_TRUNC     0x1
+
+struct udp_cap_packet {
+	uint32_t src_ip;
+	uint32_t dst_ip;
+	uint16_t src_port;
+	uint16_t dst_port;
+	uint16_t payload_len;
+	uint16_t flags;
+	uint32_t sock_uid;
+	uint64_t seq;
+	uint64_t ts_ns;
+	uint32_t reserved;
+	uint8_t  payload[UDP_CAP_MAX_PAYLOAD];
+};
+
+struct udp_cap_init_req {
+	int32_t  pid;
+	uint32_t min_payload;
+	uint32_t max_payload;
+	uint32_t max_count;
+	uint32_t captured;
+	uint32_t overflow;
+	uint32_t reserved;
+};
+
+struct udp_cap_read_req {
+	uint32_t max_count;
+	uint32_t out_count;
+	uint64_t buf;
+	uint64_t captured;
+	uint64_t overflow;
+	uint32_t reserved;
+};
+
+#define UXN_BIT  (1ULL << 54)
+#define UXN_MARK (1ULL << 58)
+#define UXN_ACTION_QUERY  0
+#define UXN_ACTION_ARM    1
+#define UXN_ACTION_DISARM 2
+#define UXN_MAX_PAGES     16
+
+struct uxn_request {
+	int32_t  pid;
+	uint32_t action;
+	uint64_t addr;
+	uint64_t orig_pte;
+	uint32_t state;
+	uint32_t reserved;
+};
 
 typedef struct _WIND_MAP_STATS
 {
@@ -208,124 +307,9 @@ typedef struct _WIND_MAP_STATS
 	uint64_t tr_misses;
 } WIND_MAP_STATS, *PWIND_MAP_STATS;
 
-#define CLONEBP_MAX_POINTS   32
-#define CLONEBP_RECORD_MAX   256
-#define CLONEBP_MAX_PAGES    64
-#define CLONEBP_PATCH_MAX    16
-#define CLONEBP_REG_MAX      8
-#define CLONEBP_FREG_MAX     8
-#define CLONEBP_BRK_IMM_BASE 0x1000
-
-/* 浮点寄存器写回宽度 (freg_width) */
-#define FREG_WIDTH_S  0   /* S<n> 32bit  (默认) */
-#define FREG_WIDTH_D  1   /* D<n> 64bit */
-#define FREG_WIDTH_Q  2   /* Q<n> 128bit */
-
-#define CLONEBP_MODE_LOG     0
-#define CLONEBP_MODE_REWRITE 1
-
-#define CLONEBP_F_ONESHOT    0x1
-#define CLONEBP_F_KEEP_ORIG  0x2
-#define CLONEBP_F_NO_FLUSH   0x4
-
-enum CLONEBP_STAT_IDX
-{
-	CLONEBP_ST_IFAULT_IN = 0,
-	CLONEBP_ST_DFAULT_IN = 1,
-	CLONEBP_ST_BRK_HIT   = 2,
-	CLONEBP_ST_TLB_FLUSH = 3,
-	CLONEBP_ST_CLONE_OK  = 4,
-	CLONEBP_ST_CLONE_FAIL= 5,
-	CLONEBP_ST_MAX       = 6,
-};
-
-typedef struct _CLONEBP_POINT_CONFIG
-{
-	uint64_t addr;
-	uint32_t mode;
-	uint32_t reg_base;
-	uint32_t reg_mask;
-	uint32_t flags;
-	uint64_t reg_val[CLONEBP_REG_MAX];
-	uint32_t imm;
-	uint32_t patch_len;
-	uint8_t  patch[CLONEBP_PATCH_MAX];
-	uint32_t freg_base;
-	uint32_t freg_mask;
-	uint32_t freg_val[CLONEBP_FREG_MAX]; /* float 位模式 */
-	uint32_t freg_width;                     /* FREG_WIDTH_S/D/Q */
-	uint64_t freg_val64[CLONEBP_FREG_MAX];   /* D 值 / Q 低 64 位 */
-	uint64_t freg_val64_hi[CLONEBP_FREG_MAX];/* Q 高 64 位 */
-	uint32_t fpcr_mask;                      /* 0=不写 FPCR */
-	uint32_t fpcr_val;                       /* FPCR 目标位 */
-	uint64_t tpidrro_val;                    /* TPIDRRO_EL0 目标位 */
-	uint64_t tpidrro_mask;                   /* 0=不写 */
-} CLONEBP_POINT_CONFIG, *PCLONEBP_POINT_CONFIG;
-
-typedef struct _CLONEBP_SET_REQUEST
-{
-	uint32_t pid;
-	uint32_t point_count;
-	CLONEBP_POINT_CONFIG points[];
-} CLONEBP_SET_REQUEST, *PCLONEBP_SET_REQUEST;
-
-typedef struct _CLONEBP_RECORD
-{
-	uint64_t trigger_pc;
-	uint64_t hit_addr;
-	uint32_t hits;
-	uint32_t reserved;
-} CLONEBP_RECORD, *PCLONEBP_RECORD;
-
-typedef struct _CLONEBP_SET_RECORD_REQUEST
-{
-	uint32_t pid;
-	uint32_t point_index;
-	CLONEBP_POINT_CONFIG point;
-} CLONEBP_SET_RECORD_REQUEST, *PCLONEBP_SET_RECORD_REQUEST;
-
-typedef struct _CLONEBP_CONFIG
-{
-	uint32_t active_count;
-	uint32_t shadow_pages;
-	uint64_t faults_in_i;
-	uint64_t faults_in_d;
-	uint64_t brk_hits;
-	uint64_t tlb_flushes;
-	uint64_t clone_ok;
-	uint64_t clone_fail;
-	uint32_t reserved[2];
-} CLONEBP_CONFIG, *PCLONEBP_CONFIG;
-
-typedef struct _CLONEBP_RECORDS_REQUEST
-{
-	uint32_t point_index;
-	uint32_t start_index;
-	uint32_t capacity;
-	uint32_t reserved;
-	CLONEBP_RECORD *records;
-	uint32_t *count_out;
-} CLONEBP_RECORDS_REQUEST, *PCLONEBP_RECORDS_REQUEST;
-
-
-
-#define CLONEBP_TIMING_BALANCE  (1u << 0)
-#define CLONEBP_TIMING_JITTER   (1u << 1)
-#define CLONEBP_TIMING_TARGET_MAX 200000u
-#define CLONEBP_TIMING_BAILOUT_MIN 1u
-#define CLONEBP_TIMING_BAILOUT_MAX 4096u
-
-typedef struct _CLONEBP_TIMING_CONFIG
-{
-	uint32_t mode;
-	uint32_t target_ns;
-	uint32_t jitter_ns;
-	uint32_t bailout_max;
-	uint64_t cost_ns;
-	uint64_t pad_ns;
-	uint64_t evt_cnt;
-	uint32_t reserved[2];
-} CLONEBP_TIMING_CONFIG, *PCLONEBP_TIMING_CONFIG;
+#define FREG_WIDTH_S  0
+#define FREG_WIDTH_D  1
+#define FREG_WIDTH_Q  2
 
 #define ACE_F_MAPS     (1u << 0)
 #define ACE_F_MODS     (1u << 1)
@@ -437,479 +421,28 @@ typedef struct _SHAREMEM_REQUEST
 static_assert(sizeof(PAGE_HOOK_REQUEST) == 32, "PAGE_HOOK_REQUEST 必须 32 字节");
 static_assert(sizeof(HOOK_VIEW_REQUEST) == 16, "HOOK_VIEW_REQUEST 必须 16 字节");
 
-
-
-/* 寄生通道真实状态 (OP_PARAS_STATE) —— 模块自隐藏后 sysfs 读不到, 只能走这里 */
 #define WIND_DIAG_MAX 1024
 
-typedef struct _PARAS_STATE
-{
-	int32_t  host;        /* 0=off 1=zygote 2=netd 3=both 4=uring 5=all */
-	int32_t  hooks;       /* 实际挂上的探针数, 0 = 寄生不可用 */
-	uint64_t reqs;
-	uint64_t bad;
-	char     host_name[24];
-} __attribute__((packed)) PARAS_STATE;
-
-static_assert(sizeof(PARAS_STATE) == 48, "PARAS_STATE 必须 48 字节");
 static_assert(sizeof(SHAREMEM_REQUEST) == 40, "SHAREMEM_REQUEST 必须 40 字节");
 
 class c_wind
 {
 public:
 
-	int clonebp_set(const CLONEBP_SET_REQUEST *req) { return xfer(OP_CLONEBP_SET, (uintptr_t)req); }
-	int clonebp_remove() { return xfer(OP_CLONEBP_REMOVE, 0); }
-	int clonebp_get_config(CLONEBP_CONFIG *out) { return out ? xfer(OP_CLONEBP_GET_CONFIG, (uintptr_t)out) : -1; }
-	int clonebp_get_records(uint32_t idx, uint32_t start, CLONEBP_RECORD *recs, uint32_t cap, uint32_t *cnt)
+	explicit c_wind(int channel_fd = -1)
 	{
-		CLONEBP_RECORDS_REQUEST r;
-		memset(&r, 0, sizeof(r));
-		r.point_index = idx; r.start_index = start; r.capacity = cap;
-		r.records = recs; r.count_out = cnt;
-		return xfer(OP_CLONEBP_GET_RECORDS, (uintptr_t)&r);
-	}
-	int clonebp_clear_records(int32_t idx) { int32_t a[2] = { idx, 0 }; return xfer(OP_CLONEBP_CLEAR_RECORDS, (uintptr_t)a); }
-	int clonebp_refresh() { return xfer(OP_CLONEBP_REFRESH, 0); }
-
-	int clonebp_set_timing(CLONEBP_TIMING_CONFIG *io) { return io ? xfer(OP_CLONEBP_TIMING, (uintptr_t)io) : -1; }
-
-
-	int ace_set(uint32_t tgid) { ACE_SET_REQUEST r; memset(&r,0,sizeof(r)); r.tgid=tgid; r.features=0xFFFFFFFFu; r.verbose=2; r.inte=2; return xfer(OP_ACE_SET,(uintptr_t)&r); }
-	int ace_verbose(int on) { ACE_SET_REQUEST r; memset(&r,0,sizeof(r)); r.tgid=0; r.features=0xFFFFFFFFu; r.verbose=on; r.inte=2; return xfer(OP_ACE_SET,(uintptr_t)&r); }
-	int ace_inte(int mode) { ACE_SET_REQUEST r; memset(&r,0,sizeof(r)); r.tgid=0; r.features=0xFFFFFFFFu; r.verbose=2; r.inte=mode; return xfer(OP_ACE_SET,(uintptr_t)&r); }
-	int ace_set_features(uint32_t mask) { ACE_SET_REQUEST r; memset(&r,0,sizeof(r)); r.tgid=0; r.features=mask; r.verbose=2; r.inte=2; return xfer(OP_ACE_SET,(uintptr_t)&r); }
-
-	int ace_get_stat(ACE_STAT *out) { if(!out) return -1; ACE_QUERY_REQUEST r; memset(&r,0,sizeof(r)); r.cmd=ACE_QUERY_STAT; long ret=xfer(OP_ACE_QUERY,(uintptr_t)&r); if(ret==0) *out=r.stat; return (int)ret; }
-	int ace_get_features(uint32_t *out) { if(!out) return -1; ACE_QUERY_REQUEST r; memset(&r,0,sizeof(r)); r.cmd=ACE_QUERY_FEATURES; long ret=xfer(OP_ACE_QUERY,(uintptr_t)&r); if(ret==0) *out=r.features; return (int)ret; }
-	int ace_get_pkgname(uint32_t pid, char *out, uint32_t cap) { if(!out||!cap) return -1; ACE_QUERY_REQUEST r; memset(&r,0,sizeof(r)); r.cmd=ACE_QUERY_PKGNAME; r.pid=pid; long ret=xfer(OP_ACE_QUERY,(uintptr_t)&r); if(ret==0) { snprintf(out,cap,"%s",r.pkgname); } return (int)ret; }
-
-	/* ---- 页级执行补丁 hook ---- */
-	int page_hook(uintptr_t address, const void *patch, uint32_t size)
-	{
-		PAGE_HOOK_REQUEST r;
-		memset(&r, 0, sizeof(r));
-		r.pid = 0;
-		r.action = PAGE_HOOK_INSTALL;
-		r.address = (uint64_t)address;
-		r.patch_buffer = (uint64_t)(uintptr_t)patch;
-		r.patch_size = size;
-		r.flags = 0;
-		return (int)xfer(OP_PAGE_HOOK, (uintptr_t)&r);
-	}
-
-	int page_unhook(uintptr_t address)
-	{
-		PAGE_HOOK_REQUEST r;
-		memset(&r, 0, sizeof(r));
-		r.action = PAGE_HOOK_REMOVE;
-		r.address = (uint64_t)address;
-		return (int)xfer(OP_PAGE_HOOK, (uintptr_t)&r);
-	}
-
-	int page_set_view_data(uintptr_t address)
-	{
-		HOOK_VIEW_REQUEST r;
-		memset(&r, 0, sizeof(r));
-		r.view = PAGE_HOOK_VIEW_DATA;
-		r.address = (uint64_t)address;
-		return (int)xfer(OP_HOOK_VIEW, (uintptr_t)&r);
-	}
-
-	int page_hook_stat(PAGEHOOK_STAT *out)
-	{
-		if (!out) return -1;
-		return (int)xfer(OP_PAGEHOOK_STAT, (uintptr_t)out);
-	}
-
-	/* ---------------- 模块自隐藏 ---------------- */
-
-	/* 摘 module 链表 + 摘 /sys/module。摘完 lsmod / /proc/modules /
-	 * /proc/kallsyms 都看不到 wind。注意: rmmod 前必须先 module_show() */
-	int module_hide()
-	{
-		return (int)xfer(OP_MODULE_HIDE, (uintptr_t)0);
-	}
-
-	/* 恢复: 挂回 module 链表并重建 /sys/module, 之后 rmmod 才可用 */
-	int module_show()
-	{
-		return (int)xfer(OP_MODULE_SHOW, (uintptr_t)0);
-	}
-
-	/* 0=未隐藏 1=只摘了链表/sysfs 之一 2=链表+sysfs 都摘了 */
-	int module_state()
-	{
-		return (int)xfer(OP_MODULE_STATE, (uintptr_t)0);
-	}
-
-	/* ---------------- 诊断 (隐藏后 sysfs 不可用, 走 netlink) ---------------- */
-
-	/* 把 diag 文本写进 buf, 返回字节数(不含结尾 NUL), 失败返回负值。
-	 * 内容与 /sys/module/wind/parameters/diag 完全一致 */
-	int diag_text(char *buf, size_t len)
-	{
-		int n;
-
-		if (!buf || len == 0) return -1;
-		if (len > WIND_DIAG_MAX) len = WIND_DIAG_MAX;
-		buf[0] = 0;
-		n = (int)xfer(OP_DIAG, (uintptr_t)buf);
-		if (n < 0) buf[0] = 0;
-		return n;
-	}
-
-	/* 寄生通道真实状态。判断寄生是否可用看 hooks, 别只看 host */
-	int paras_state(PARAS_STATE *out)
-	{
-		if (!out) return -1;
-		memset(out, 0, sizeof(*out));
-		return (int)xfer(OP_PARAS_STATE, (uintptr_t)out);
-	}
-
-	/* 返内核实际生效的寄生模式; hooks==0 时返回 OFF (通道实际不可用) */
-	int paras_mode()
-	{
-		PARAS_STATE st;
-
-		if (paras_state(&st) != 0)
-			return WIND_PARAS_OFF;
-		if (st.hooks <= 0)
-			return WIND_PARAS_OFF;
-		if (st.host == 4 || st.host == 5)
-			return WIND_PARAS_URING;
-		if (st.host == 2)
-			return WIND_PARAS_NETD;
-		if (st.host == 1 || st.host == 3)
-			return WIND_PARAS_ZYGOTE;
-		return WIND_PARAS_OFF;
-	}
-
-	/* ---- 跨进程共享物理页 ----
-	 * 返回当前进程可直接访问的地址, target 侧地址写进 target_out。
-	 */
-	uintptr_t share_alloc(size_t size, uint32_t prot,
-			      uintptr_t *target_out = nullptr,
-			      size_t *allocated_out = nullptr)
-	{
-		SHAREMEM_REQUEST r;
-		memset(&r, 0, sizeof(r));
-		r.size = (uint64_t)size;
-		r.protection = prot;
-		if (xfer(OP_MEM_ALLOC, (uintptr_t)&r) != 0)
-			return 0;
-		if (target_out)    *target_out = (uintptr_t)r.target_address;
-		if (allocated_out) *allocated_out = (size_t)r.allocated_size;
-		return (uintptr_t)r.caller_address;
-	}
-
-	int share_free(uintptr_t target_address)
-	{
-		SHAREMEM_REQUEST r;
-		memset(&r, 0, sizeof(r));
-		r.target_address = (uint64_t)target_address;
-		return (int)xfer(OP_MEM_FREE, (uintptr_t)&r);
-	}
-
-	int ace_enable_feature(uint32_t bit, bool on)
-	{
-		uint32_t cur = 0;
-		if (ace_get_features(&cur) < 0) return -1;
-		cur = on ? (cur | bit) : (cur & ~bit);
-		return ace_set_features(cur);
-	}
-
-private:
-	int fd;
-	int nl_fd;
-	int nl_unit;
-	uint32_t nl_seq;
-	uint32_t paras_seq = 0;
-	int paras_fd = -1;
-	struct sockaddr_in paras_addr = {};
-	pid_t pid;
-	bool bound;
-	pthread_mutex_t mtx;
-
-	long xfer_impl(unsigned int op, uintptr_t arg)
-	{
-		long ret;
-
-		pthread_mutex_lock(&mtx);
-		ret = xfer_locked(op, arg);
-		pthread_mutex_unlock(&mtx);
-		return ret;
-	}
-
-	long xfer_locked(unsigned int op, uintptr_t arg)
-	{
-		if (nl_fd >= 0)
-		{
-			unsigned char sbuf[NLMSG_HDRLEN + sizeof(WIND_NL_MSG)];
-			unsigned char rbuf[NLMSG_HDRLEN + sizeof(WIND_NL_MSG)];
-			struct nlmsghdr *nlh, *rnlh;
-			struct sockaddr_nl sa;
-			struct iovec iov;
-			struct msghdr msg;
-			WIND_NL_MSG *m;
-			ssize_t n;
-
-			memset(sbuf, 0, sizeof(sbuf));
-			nlh = (struct nlmsghdr *)sbuf;
-			nlh->nlmsg_len = NLMSG_LENGTH(sizeof(WIND_NL_MSG));
-			nlh->nlmsg_seq = ++nl_seq;
-			nlh->nlmsg_pid = 0;
-
-			m = (WIND_NL_MSG *)NLMSG_DATA(nlh);
-			m->magic = WIND_NL_MAGIC;
-			m->op = op;
-			m->arg = (uint64_t)arg;
-			m->result = 0;
-
-			memset(&sa, 0, sizeof(sa));
-			sa.nl_family = AF_NETLINK;
-			iov.iov_base = sbuf;
-			iov.iov_len = nlh->nlmsg_len;
-			memset(&msg, 0, sizeof(msg));
-			msg.msg_name = &sa;
-			msg.msg_namelen = sizeof(sa);
-			msg.msg_iov = &iov;
-			msg.msg_iovlen = 1;
-
-			if (sendmsg(nl_fd, &msg, 0) < 0)
-				return -errno;
-
-			n = recv(nl_fd, rbuf, sizeof(rbuf), MSG_DONTWAIT);
-			if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK))
-			{
-				for (int attempt = 0; attempt < 2; attempt++)
-				{
-					struct pollfd pfd;
-					int pr;
-
-					pfd.fd = nl_fd;
-					pfd.events = POLLIN;
-					pfd.revents = 0;
-					pr = poll(&pfd, 1, 50);
-					if (pr > 0)
-					{
-						n = recv(nl_fd, rbuf, sizeof(rbuf), MSG_DONTWAIT);
-						break;
-					}
-					if (pr < 0 && errno != EINTR)
-						return -errno;
-				}
-			}
-			if (n < (ssize_t)(NLMSG_HDRLEN + sizeof(WIND_NL_MSG)))
-				return (n < 0) ? -errno : -ETIMEDOUT;
-
-			rnlh = (struct nlmsghdr *)rbuf;
-			if (rnlh->nlmsg_len < NLMSG_LENGTH(sizeof(WIND_NL_MSG)))
-				return -EBADMSG;
-			m = (WIND_NL_MSG *)NLMSG_DATA(rnlh);
-			if (m->magic != WIND_NL_MAGIC)
-				return -EBADMSG;
-			return (long)m->result;
-		}
-		return ioctl(fd, op, arg);
-	}
-public:
-	/* ---------------- 寄生通讯 ---------------- */
-
-	/* 内核当前生效的寄生模式: 读 /sys/module/wind/parameters/paras */
-	/* 读内核真实寄生状态。不能只看 /sys/module/wind/parameters/paras:
-	 * 那是 insmod 时传的模块参数, 即使 kprobe 全挂不上(被黑名单挡), 它
-	 * 也还是 "zygote"/"netd"。要看 diag 里的 hooks= 字段 —— 0 表示一条
-	 * 探针都没挂上, 寄生通道实际不可用。 */
-	static int paras_kernel_mode()
-	{
-		int fd = ::open("/sys/module/wind/parameters/diag", O_RDONLY);
-		char buf[512];
-		ssize_t n;
-		char host[16] = {0};
-		int hooks = 0;
-
-		if (fd < 0)
-			return WIND_PARAS_OFF;
-		n = ::read(fd, buf, sizeof(buf) - 1);
-		::close(fd);
-		if (n <= 0)
-			return WIND_PARAS_OFF;
-		buf[n] = 0;
-
-		/* 找 "paras: host=xxx(N) hooks=M ..." 这段 */
-		{
-			const char *p = strstr(buf, "paras: host=");
-
-			if (!p)
-				return WIND_PARAS_OFF;
-			p += strlen("paras: host=");
-			if (sscanf(p, "%15[^(](%*d) hooks=%d", host, &hooks) < 2)
-				return WIND_PARAS_OFF;
-		}
-
-		if (hooks <= 0)
-			return WIND_PARAS_OFF;   /* 探针没挂上, 实际不可用 */
-
-		if (!strncmp(host, "zygote", 6))
-			return WIND_PARAS_ZYGOTE;
-		if (!strncmp(host, "netd", 4))
-			return WIND_PARAS_NETD;
-		if (!strncmp(host, "uring", 5) || !strncmp(host, "all", 3))
-			return WIND_PARAS_URING;
-		return WIND_PARAS_OFF;
-	}
-
-	/* zygote 寄生: 请求写进 local_iov -> process_vm_writev,
-	 * 结果用 process_vm_readv 取回(内核把 result 写进 local_iov[0])。 */
-	long xfer_paras_zygote(unsigned int op, uintptr_t arg)
-	{
-		WIND_PARAS_HDR h;
-		struct iovec li, ri;
-		char dummy[64] = {0};
-		long ret;
-
-		wind_paras_fill(h, ++paras_seq, op, (uint64_t)arg);
-
-		li.iov_base = &h;
-		li.iov_len  = sizeof(h);
-		ri.iov_base = dummy;
-		ri.iov_len  = sizeof(dummy);
-
-		/* 目标填自己: 内核在 syscall 返回处拦下, 不会真的跨进程拷 */
-		ret = syscall(__NR_process_vm_writev, (pid_t)getpid(),
-		              &li, 1UL, &ri, 1UL, 0UL);
-		if (ret != (long)sizeof(h))
-			return -EIO;
-
-		li.iov_base = &h;
-		li.iov_len  = sizeof(h);
-		ri.iov_base = dummy;
-		ri.iov_len  = sizeof(dummy);
-		ret = syscall(__NR_process_vm_readv, (pid_t)getpid(),
-		              &li, 1UL, &ri, 1UL, 0UL);
-		if (ret != (long)sizeof(h))
-			return -EIO;
-
-		return (long)h.arg;
-	}
-
-	/* netd 寄生: sendto 一帧, 内核在返回处识别并直接回写同一缓冲 */
-	long xfer_paras_netd(unsigned int op, uintptr_t arg)
-	{
-		WIND_PARAS_HDR h;
-		struct sockaddr_in sa;
-		long ret;
-
-		if (paras_fd < 0)
-		{
-			paras_fd = socket(AF_INET, SOCK_DGRAM, 0);
-			if (paras_fd < 0)
-				return -errno;
-			memset(&sa, 0, sizeof(sa));
-			sa.sin_family = AF_INET;
-			sa.sin_port = htons(9);           /* discard, 不要求有人监听 */
-			sa.sin_addr.s_addr = htonl(0x7F000001u);
-			paras_addr = sa;
-		}
-
-		wind_paras_fill(h, ++paras_seq, op, (uint64_t)arg);
-		sa = paras_addr;
-		ret = sendto(paras_fd, &h, sizeof(h), 0,
-		             (struct sockaddr *)&sa, sizeof(sa));
-		if (ret != (long)sizeof(h))
-			return -errno;
-		return (long)h.arg;
-	}
-
-	/* io_uring 寄生: 借用 io_uring_enter 的 argp 扩展缓冲做载荷。
-	 * 内核在返回处读 argp, 不关心 enter 是否成功。没有 io_uring fd 也能
-	 * 触发(fd 传 0, 返回 -EBADF, 但 kretprobe 已经拦到)。要更"像真的",
-	 * 可以先 io_uring_setup 拿个真 fd。 */
-	long xfer_paras_uring(unsigned int op, uintptr_t arg)
-	{
-		WIND_PARAS_HDR h;
-		long ret;
-
-		wind_paras_fill(h, ++paras_seq, op, (uint64_t)arg);
-		/* IORING_ENTER_EXT_ARG = 1U << 3: 让内核走 argp/argsz 读取路径 */
-		ret = syscall(__NR_io_uring_enter, 0, 0UL, 0UL,
-		              1UL << 3, &h, (size_t)sizeof(h));
-		if (ret == (long)sizeof(h))
-			return (long)h.arg;
-		/* enter 失败不代表通道失败: 内核 kretprobe 在返回处已经把结果
-		 * 回写进 h.arg 了。 */
-		return (long)h.arg;
-	}
-
-	/* 按内核当前模式自动选一条寄生通道 */
-	long xfer_paras(unsigned int op, uintptr_t arg)
-	{
-		/* 用 netlink 查真实状态: 模块自隐藏后 sysfs 已被摘, 静态版本读不到 */
-		int m = paras_mode();
-
-		if (m == WIND_PARAS_ZYGOTE)
-			return xfer_paras_zygote(op, arg);
-		if (m == WIND_PARAS_NETD)
-			return xfer_paras_netd(op, arg);
-		return xfer_impl(op, arg);   /* 没开寄生 -> 回落 netlink */
-	}
-
-public:
-	template <typename T>
-	long xfer(unsigned int op, T arg)
-	{
-		return xfer_impl(op, (uintptr_t)arg);
-	}
-
-	explicit c_wind(int unit = WIND_NL_DEFAULT_UNIT)
-	{
-		fd = -1;
+		fd = channel_fd;
+		nl_fd = -1;
 		nl_unit = -1;
 		bound = false;
 		nl_seq = 0;
 		pid = 0;
 		pthread_mutex_init(&mtx, NULL);
-		frame_.attach(this);
-		snap_.attach(this);
-
-		if (unit <= 0)
-		{
-			for (int u = WIND_NL_UNIT_MIN; u <= WIND_NL_UNIT_MAX; ++u)
-			{
-				if (try_unit(u))
-					break;
-			}
-			if (nl_fd < 0)
-				printf("[ - ] netlink 探测 %d..%d 全部失败, 请确认已加载\n",
-				       WIND_NL_UNIT_MIN, WIND_NL_UNIT_MAX);
-			return;
-		}
-		if (!try_unit(unit))
-			printf("[ - ] netlink unit=%d 不可用: %s\n", unit, strerror(errno));
 	}
 
-	bool try_unit(int unit)
-	{
-		struct sockaddr_nl sa;
+	bool try_hook() { return fd >= 0; }
 
-		int fd = socket(AF_NETLINK, SOCK_RAW, unit);
-
-		if (fd < 0)
-			return false;
-		memset(&sa, 0, sizeof(sa));
-		sa.nl_family = AF_NETLINK;
-		sa.nl_pid = (uint32_t)getpid();
-		if (bind(fd, (struct sockaddr *)&sa, sizeof(sa)) < 0 &&
-		    errno != EADDRINUSE)
-		{
-			close(fd);
-			return false;
-		}
-		nl_fd = fd;
-		nl_unit = unit;
-		return true;
-	}
+	bool attach_fd(int channel_fd) { fd = channel_fd; return fd >= 0; }
 
 	explicit c_wind(const char *dev)
 	{
@@ -920,9 +453,6 @@ public:
 		nl_seq = 0;
 		pid = 0;
 		pthread_mutex_init(&mtx, NULL);
-		frame_.attach(this);
-		snap_.attach(this);
-
 		fd = open(dev, O_RDWR);
 		if (fd < 0)
 			printf("[ - ] open %s 失败: %s\n", dev, strerror(errno));
@@ -930,21 +460,21 @@ public:
 
 	~c_wind()
 	{
-		snap_.stop();
+		snap_stop();
 		if (bound)
 			xfer_locked(OP_UNBIND, 0);
 		if (fd >= 0)
 			close(fd);
-		if (nl_fd >= 0)
-			close(nl_fd);
 		pthread_mutex_destroy(&mtx);
 	}
 
-	bool ok() const { return fd > 0 || nl_fd > 0; }
-	bool is_bound() const { return bound; }
-	pid_t target_pid() const { return pid; }
-	int netlink_unit() const { return nl_unit; }
+	bool ok() const { return fd > 0 || nl_fd >= 0; }
 
+	bool is_bound() const { return bound; }
+
+	pid_t target_pid() const { return pid; }
+
+	int hook_state() const { return nl_fd >= 0 ? 1 : 0; }
 	bool initialize(pid_t target)
 	{
 		if (xfer_impl(OP_BIND, (uintptr_t)target) != 0)
@@ -957,7 +487,7 @@ public:
 		return true;
 	}
 
-	int unbind()
+		int unbind()
 	{
 		int ret = (int)xfer_impl(OP_UNBIND, 0);
 
@@ -966,7 +496,46 @@ public:
 		return ret;
 	}
 
-	int set_mode(int mode)
+		static c_wind &instance(pid_t target = 0, int unit = 0)
+	{
+		static c_wind inst(unit);
+
+		if (target > 0 && !inst.is_bound())
+			inst.initialize(target);
+		return inst;
+	}
+
+		long xfer_impl(unsigned int op, uintptr_t arg)
+	{
+		long ret;
+
+		pthread_mutex_lock(&mtx);
+		ret = xfer_locked(op, arg);
+		if (ret < 0 && (errno == ESRCH || errno == ENOTCONN) &&
+		    op != OP_BIND && op != OP_UNBIND && pid > 0) {
+			if (xfer_locked(OP_BIND, (uintptr_t)pid) == 0)
+				ret = xfer_locked(op, arg);
+		}
+		pthread_mutex_unlock(&mtx);
+		return ret;
+	}
+
+		long xfer_locked(unsigned int op, uintptr_t arg)
+	{
+		if (fd < 0)
+			return -ENODEV;
+		return ioctl(fd, op, (unsigned long)arg);
+	}
+
+		template <typename T>
+	long xfer(unsigned int op, T arg)
+	{
+		return xfer_impl(op, (uintptr_t)arg);
+	}
+
+		long call(unsigned op, uintptr_t arg) { return xfer_impl(op, arg); }
+
+		int set_mode(int mode)
 	{
 		MODE_REQUEST mr;
 
@@ -974,10 +543,11 @@ public:
 		return (int)xfer_impl(OP_SET_MODE, (uintptr_t)&mr);
 	}
 
-	int set_fast() { return set_mode(MODE_FAST); }
-	int set_safe() { return set_mode(MODE_SAFE); }
+		int set_fast() { return set_mode(MODE_FAST); }
 
-	bool read(uintptr_t addr, void *buffer, size_t size)
+		int set_safe() { return set_mode(MODE_SAFE); }
+
+		bool read(uintptr_t addr, void *buffer, size_t size)
 	{
 		COPY_MEMORY cm;
 
@@ -988,7 +558,7 @@ public:
 		return xfer_impl(OP_READ_MEM, (uintptr_t)&cm) == 0;
 	}
 
-	bool write(uintptr_t addr, const void *buffer, size_t size)
+		bool write(uintptr_t addr, const void *buffer, size_t size)
 	{
 		COPY_MEMORY cm;
 
@@ -999,7 +569,7 @@ public:
 		return xfer_impl(OP_WRITE_MEM, (uintptr_t)&cm) == 0;
 	}
 
-	template <typename T>
+		template <typename T>
 	T read(uintptr_t addr)
 	{
 		T res;
@@ -1009,13 +579,13 @@ public:
 		return res;
 	}
 
-	template <typename T>
+		template <typename T>
 	bool write(uintptr_t addr, T value)
 	{
 		return write(addr, &value, sizeof(T));
 	}
 
-	int read_batch(const uintptr_t *addrs, void **buffers, const size_t *sizes, uint32_t count)
+		int read_batch(const uintptr_t *addrs, void **buffers, const size_t *sizes, uint32_t count)
 	{
 		BATCH_REQUEST *req;
 		size_t total;
@@ -1040,7 +610,7 @@ public:
 		return ret;
 	}
 
-	int write_batch(const uintptr_t *addrs, void **buffers, const size_t *sizes, uint32_t count)
+		int write_batch(const uintptr_t *addrs, void **buffers, const size_t *sizes, uint32_t count)
 	{
 		BATCH_REQUEST *req;
 		size_t total;
@@ -1065,7 +635,7 @@ public:
 		return ret;
 	}
 
-	template <typename C>
+		template <typename C>
 	int read_batch(const C &items)
 	{
 		uint32_t n = (uint32_t)items.size();
@@ -1093,7 +663,7 @@ public:
 		return ret;
 	}
 
-	template <typename C>
+		template <typename C>
 	int write_batch(const C &items)
 	{
 		uint32_t n = (uint32_t)items.size();
@@ -1121,14 +691,14 @@ public:
 		return ret;
 	}
 
-	struct FieldRef
+		struct FieldRef
 	{
 		size_t off;
 		size_t size;
 		void *dst;
 	};
 
-	int read_fields(uintptr_t base, const FieldRef *fields, int count)
+		int read_fields(uintptr_t base, const FieldRef *fields, int count)
 	{
 		BATCH_REQUEST *req;
 		size_t total;
@@ -1155,7 +725,7 @@ public:
 		return ret;
 	}
 
-	uintptr_t get_module_base(const char *name)
+		uintptr_t get_module_base(const char *name)
 	{
 		MODULE_BASE mb;
 		char buf[0x100] = {0};
@@ -1171,14 +741,14 @@ public:
 		return mb.base;
 	}
 
-	uintptr_t base_plus(const char *name, uintptr_t off)
+		uintptr_t base_plus(const char *name, uintptr_t off)
 	{
 		uintptr_t b = get_module_base(name);
 
 		return b ? b + off : 0;
 	}
 
-	void *map(uintptr_t target_va, size_t length)
+		void *map(uintptr_t target_va, size_t length)
 	{
 		if (fd < 0)
 			return MAP_FAILED;
@@ -1186,13 +756,13 @@ public:
 		            (off_t)(target_va & ~(uintptr_t)(getpagesize() - 1)));
 	}
 
-	static void unmap(void *p, size_t length)
+		static void unmap(void *p, size_t length)
 	{
 		if (p && p != MAP_FAILED)
 			munmap(p, length);
 	}
 
-	void *map_target(uintptr_t va, size_t length)
+		void *map_target(uintptr_t va, size_t length)
 	{
 		uintptr_t page = va & ~(uintptr_t)(getpagesize() - 1);
 		size_t span = length + (size_t)(va - page);
@@ -1206,7 +776,7 @@ public:
 		return (char *)p + (va - page);
 	}
 
-	void unmap_target(void *p, uintptr_t va, size_t length)
+		void unmap_target(void *p, uintptr_t va, size_t length)
 	{
 		uintptr_t page = va & ~(uintptr_t)(getpagesize() - 1);
 		size_t span = length + (size_t)(va - page);
@@ -1215,193 +785,489 @@ public:
 			munmap((char *)p - (va - page), span);
 	}
 
-	int hide_file(const char *path) { return (int)xfer_impl(OP_HIDE_FILE, (uintptr_t)path); }
-	int hide_process(pid_t target) { return (int)xfer_impl(OP_HIDE_PROCESS, (uintptr_t)target); }
-	int unhide_all() { return (int)xfer_impl(OP_UNHIDE_ALL, 0); }
-
-	int kgsl_hide(pid_t target) { return (int)xfer_impl(OP_KGSL_HIDE, (uintptr_t)target); }
-	int kgsl_hook() { return (int)xfer_impl(OP_KGSL_HOOK, 0); }
-
-	int gyro_install(pid_t target) { return (int)xfer_impl(OP_GYRO_INSTALL, (uintptr_t)target); }
-	int gyro_remove() { return (int)xfer_impl(OP_GYRO_REMOVE, 0); }
-
-	int gyro_set(float rx, float ry, float rz)
+		int module_hide()
 	{
-		GYRO_REQUEST gr;
-		union { float f; uint32_t u; } c;
-
-		c.f = rx; gr.rx = c.u;
-		c.f = ry; gr.ry = c.u;
-		c.f = rz; gr.rz = c.u;
-		return (int)xfer_impl(OP_GYRO_SET, (uintptr_t)&gr);
+		return (int)xfer(OP_MODULE_HIDE, (uintptr_t)0);
 	}
 
-	int gyro_enable(bool enabled) { return (int)xfer_impl(OP_GYRO_ENABLE, (uintptr_t)(enabled ? 1 : 0)); }
-	int gyro_stop() { return (int)xfer_impl(OP_GYRO_STOP, 0); }
-	int gyro_resume() { return (int)xfer_impl(OP_GYRO_RESUME, 0); }
-
-	class Frame
+		int module_show()
 	{
-	public:
-		Frame() : owner_(NULL), gen_(1)
-		{
-			memset(tab_, 0, sizeof(tab_));
-		}
-
-		explicit Frame(c_wind *owner) : owner_(owner), gen_(1)
-		{
-			memset(tab_, 0, sizeof(tab_));
-		}
-
-		void attach(c_wind *owner) { owner_ = owner; }
-
-		void begin()
-		{
-			if (++gen_ == 0)
-			{
-				gen_ = 1;
-				memset(tab_, 0, sizeof(tab_));
-			}
-		}
-
-		bool read(uintptr_t addr, uint64_t &out)
-		{
-			Slot &s = tab_[(addr >> 3) & (kSlots - 1)];
-
-			if (s.gen == gen_ && s.addr == addr)
-			{
-				out = s.val;
-				++hits_;
-				return true;
-			}
-			if (!owner_ || !owner_->read(addr, &out, sizeof(out)))
-				return false;
-			s.addr = addr;
-			s.val = out;
-			s.gen = gen_;
-			return true;
-		}
-
-		int hit_stats() const { return hits_; }
-		void reset_stats() { hits_ = 0; }
-
-	private:
-		enum { kSlots = 2048 };
-		struct Slot
-		{
-			uintptr_t addr;
-			uint64_t val;
-			uint32_t gen;
-			uint32_t pad;
-		};
-
-		c_wind *owner_;
-		Slot tab_[kSlots];
-		uint32_t gen_;
-		int hits_;
-	};
-
-	template <typename T>
-	class Snapshot
-	{
-	public:
-		Snapshot() : owner_(NULL), v_(0), ok_(false), addr_(0), hz_(60), run_(false) {}
-		explicit Snapshot(c_wind *owner) : owner_(owner), v_(0), ok_(false), addr_(0), hz_(60), run_(false) {}
-		~Snapshot() { stop(); }
-
-		void attach(c_wind *owner) { owner_ = owner; }
-
-		void start(uintptr_t addr, int hz = 60)
-		{
-			stop();
-			addr_ = addr;
-			hz_ = (hz < 1) ? 1 : (hz > 240 ? 240 : hz);
-			run_.store(true);
-			th_ = std::thread(&Snapshot::loop, this);
-		}
-
-		void start(c_wind *owner, uintptr_t addr, int hz = 60)
-		{
-			attach(owner);
-			start(addr, hz);
-		}
-
-		void stop()
-		{
-			run_.store(false);
-			if (th_.joinable())
-				th_.join();
-		}
-
-		T value() const { return (T)v_.load(std::memory_order_relaxed); }
-		bool fresh() const { return ok_.load(std::memory_order_relaxed); }
-
-	private:
-		void loop()
-		{
-			const long period_us = 1000000L / hz_;
-
-			while (run_.load(std::memory_order_relaxed))
-			{
-				uint64_t tmp = 0;
-
-				if (owner_ && owner_->read(addr_, &tmp, sizeof(tmp)))
-				{
-					v_.store(tmp, std::memory_order_relaxed);
-					ok_.store(true, std::memory_order_relaxed);
-				}
-				usleep((useconds_t)period_us);
-			}
-		}
-
-		c_wind *owner_;
-		std::atomic<uint64_t> v_;
-		std::atomic<bool> ok_;
-		uintptr_t addr_;
-		int hz_;
-		std::thread th_;
-		std::atomic<bool> run_;
-	};
-
-	static c_wind &instance(pid_t target = 0, int unit = WIND_NL_DEFAULT_UNIT)
-	{
-		static c_wind inst(unit);
-
-		if (target > 0 && !inst.is_bound())
-			inst.initialize(target);
-		return inst;
+		return (int)xfer(OP_MODULE_SHOW, (uintptr_t)0);
 	}
 
-	void frame_begin() { frame_.begin(); }
-	bool frame_read(uintptr_t addr, uint64_t &out) { return frame_.read(addr, out); }
-	template <typename T>
+		int module_state()
+	{
+		return (int)xfer(OP_MODULE_STATE, (uintptr_t)0);
+	}
+
+		int diag_text(char *buf, size_t len)
+	{
+		int n;
+
+		if (!buf || len == 0) return -1;
+		if (len > WIND_DIAG_MAX) len = WIND_DIAG_MAX;
+		buf[0] = 0;
+		n = (int)xfer(OP_DIAG, (uintptr_t)buf);
+		if (n < 0) buf[0] = 0;
+		return n;
+	}
+
+		int hide_file(const char *path) { return (int)xfer_impl(OP_HIDE_FILE, (uintptr_t)path); }
+
+		int hide_process(pid_t target) { return (int)xfer_impl(OP_HIDE_PROCESS, (uintptr_t)target); }
+
+		int unhide_all() { return (int)xfer_impl(OP_UNHIDE_ALL, 0); }
+
+		int kgsl_hide(pid_t target) { return (int)xfer_impl(OP_KGSL_HIDE, (uintptr_t)target); }
+
+		int kgsl_hook() { return (int)xfer_impl(OP_KGSL_HOOK, 0); }
+
+		uintptr_t share_alloc(size_t size, uint32_t prot,
+			      uintptr_t *target_out = nullptr,
+			      size_t *allocated_out = nullptr)
+	{
+		SHAREMEM_REQUEST r;
+		memset(&r, 0, sizeof(r));
+		r.size = (uint64_t)size;
+		r.protection = prot;
+		if (xfer(OP_MEM_ALLOC, (uintptr_t)&r) != 0)
+			return 0;
+		if (target_out)    *target_out = (uintptr_t)r.target_address;
+		if (allocated_out) *allocated_out = (size_t)r.allocated_size;
+		return (uintptr_t)r.caller_address;
+	}
+
+		int share_free(uintptr_t target_address)
+	{
+		SHAREMEM_REQUEST r;
+		memset(&r, 0, sizeof(r));
+		r.target_address = (uint64_t)target_address;
+		return (int)xfer(OP_MEM_FREE, (uintptr_t)&r);
+	}
+
+		int mem_alloc(SHAREMEM_REQUEST *req)
+	{
+		return req ? (int)xfer_impl(OP_MEM_ALLOC, (uintptr_t)req) : -1;
+	}
+
+		int mem_free(SHAREMEM_REQUEST *req)
+	{
+		return req ? (int)xfer_impl(OP_MEM_FREE, (uintptr_t)req) : -1;
+	}
+
+		int ace_set(uint32_t tgid) { ACE_SET_REQUEST r; memset(&r,0,sizeof(r)); r.tgid=tgid; r.features=0xFFFFFFFFu; r.verbose=2; r.inte=2; return xfer(OP_ACE_SET,(uintptr_t)&r); }
+
+		int ace_verbose(int on) { ACE_SET_REQUEST r; memset(&r,0,sizeof(r)); r.tgid=0; r.features=0xFFFFFFFFu; r.verbose=on; r.inte=2; return xfer(OP_ACE_SET,(uintptr_t)&r); }
+
+		int ace_inte(int mode) { ACE_SET_REQUEST r; memset(&r,0,sizeof(r)); r.tgid=0; r.features=0xFFFFFFFFu; r.verbose=2; r.inte=mode; return xfer(OP_ACE_SET,(uintptr_t)&r); }
+
+		int ace_set_features(uint32_t mask) { ACE_SET_REQUEST r; memset(&r,0,sizeof(r)); r.tgid=0; r.features=mask; r.verbose=2; r.inte=2; return xfer(OP_ACE_SET,(uintptr_t)&r); }
+
+		int ace_get_stat(ACE_STAT *out) { if(!out) return -1; ACE_QUERY_REQUEST r; memset(&r,0,sizeof(r)); r.cmd=ACE_QUERY_STAT; long ret=xfer(OP_ACE_QUERY,(uintptr_t)&r); if(ret==0) *out=r.stat; return (int)ret; }
+
+		int ace_get_features(uint32_t *out) { if(!out) return -1; ACE_QUERY_REQUEST r; memset(&r,0,sizeof(r)); r.cmd=ACE_QUERY_FEATURES; long ret=xfer(OP_ACE_QUERY,(uintptr_t)&r); if(ret==0) *out=r.features; return (int)ret; }
+
+		int ace_get_pkgname(uint32_t pid, char *out, uint32_t cap) { if(!out||!cap) return -1; ACE_QUERY_REQUEST r; memset(&r,0,sizeof(r)); r.cmd=ACE_QUERY_PKGNAME; r.pid=pid; long ret=xfer(OP_ACE_QUERY,(uintptr_t)&r); if(ret==0) { snprintf(out,cap,"%s",r.pkgname); } return (int)ret; }
+
+		int ace_enable_feature(uint32_t bit, bool on)
+	{
+		uint32_t cur = 0;
+		if (ace_get_features(&cur) < 0) return -1;
+		cur = on ? (cur | bit) : (cur & ~bit);
+		return ace_set_features(cur);
+	}
+
+		int page_hook(uintptr_t address, const void *patch, uint32_t size)
+	{
+		PAGE_HOOK_REQUEST r;
+		memset(&r, 0, sizeof(r));
+		r.pid = 0;
+		r.action = PAGE_HOOK_INSTALL;
+		r.address = (uint64_t)address;
+		r.patch_buffer = (uint64_t)(uintptr_t)patch;
+		r.patch_size = size;
+		r.flags = 0;
+		return (int)xfer(OP_PAGE_HOOK, (uintptr_t)&r);
+	}
+
+		int page_unhook(uintptr_t address)
+	{
+		PAGE_HOOK_REQUEST r;
+		memset(&r, 0, sizeof(r));
+		r.action = PAGE_HOOK_REMOVE;
+		r.address = (uint64_t)address;
+		return (int)xfer(OP_PAGE_HOOK, (uintptr_t)&r);
+	}
+
+		int page_set_view_data(uintptr_t address)
+	{
+		HOOK_VIEW_REQUEST r;
+		memset(&r, 0, sizeof(r));
+		r.view = PAGE_HOOK_VIEW_DATA;
+		r.address = (uint64_t)address;
+		return (int)xfer(OP_HOOK_VIEW, (uintptr_t)&r);
+	}
+
+		int page_hook_stat(PAGEHOOK_STAT *out)
+	{
+		if (!out) return -1;
+		return (int)xfer(OP_PAGEHOOK_STAT, (uintptr_t)out);
+	}
+
+		int ipi_session(uint32_t tid, uint32_t capacity)
+	{
+		struct wind_ipi_req q;
+		memset(&q, 0, sizeof(q));
+		q.tid = tid;
+		q.capacity = capacity;
+		return (int)xfer_impl(OP_IPI_SESSION, (uintptr_t)&q);
+	}
+
+		int ipi_start(uint32_t interval_us) { return (int)xfer_impl(OP_IPI_START, interval_us); }
+
+		int ipi_stop() { return (int)xfer_impl(OP_IPI_STOP, 0); }
+
+		int ipibp_set(uint32_t slot, uint64_t addr, uint32_t ctl = IPIBP_BCR_PMC)
+	{
+		struct ipibp_req r;
+		memset(&r, 0, sizeof(r));
+		r.action = IPIBP_ACT_SET; r.slot = slot; r.addr = addr; r.ctl = ctl;
+		return (int)xfer_impl(OP_IPIBP, (uintptr_t)&r);
+	}
+
+		int ipibp_enable(uint32_t slot)
+	{
+		struct ipibp_req r;
+		memset(&r, 0, sizeof(r));
+		r.action = IPIBP_ACT_ENABLE; r.slot = slot;
+		return (int)xfer_impl(OP_IPIBP, (uintptr_t)&r);
+	}
+
+		int ipibp_disable(uint32_t slot)
+	{
+		struct ipibp_req r;
+		memset(&r, 0, sizeof(r));
+		r.action = IPIBP_ACT_DISABLE; r.slot = slot;
+		return (int)xfer_impl(OP_IPIBP, (uintptr_t)&r);
+	}
+
+		int ipibp_clear()
+	{
+		struct ipibp_req r;
+		memset(&r, 0, sizeof(r));
+		r.action = IPIBP_ACT_CLEAR;
+		return (int)xfer_impl(OP_IPIBP, (uintptr_t)&r);
+	}
+
+		int ipibp_query(struct ipibp_stat *out)
+	{
+		struct ipibp_req r;
+		if (!out)
+			return -1;
+		memset(&r, 0, sizeof(r));
+		r.action = IPIBP_ACT_QUERY;
+		return (int)xfer_impl(OP_IPIBP, (uintptr_t)out);
+	}
+
+		struct pt_request {
+		int32_t  tgid;
+		uint32_t kind;	
+		uint64_t va;
+		uint64_t len;
+	};
+
+		struct pt_stat {
+		int32_t  used;
+		int32_t  tgid;
+		uint64_t va;
+		uint64_t len;
+		uint32_t kind;
+		uint32_t pad;
+		uint64_t hits;
+		uint64_t last_pc;
+		uint64_t last_x0;
+	};
+
+		int pt_add(int32_t tgid, uint64_t va, uint64_t len, uint32_t kind)
+	{
+		struct pt_request r;
+		memset(&r, 0, sizeof(r));
+		r.tgid = tgid; r.va = va; r.len = len; r.kind = kind;
+		return (int)xfer_impl(OP_PT_ADD, (uintptr_t)&r);
+	}
+
+		int pt_del(int32_t tgid, uint64_t va)
+	{
+		struct pt_request r;
+		memset(&r, 0, sizeof(r));
+		r.tgid = tgid; r.va = va;
+		return (int)xfer_impl(OP_PT_DEL, (uintptr_t)&r);
+	}
+
+		int pt_clear(void) { return (int)xfer_impl(OP_PT_CLEAR, 0); }
+
+		int pt_query(struct pt_stat *out, int max = 8)
+	{
+		(void)max;
+		return (int)xfer_impl(OP_PT_QUERY, (uintptr_t)out);
+	}
+
+		struct ghost_request {
+		int32_t  tgid;
+		uint32_t pad;
+		uint64_t size;
+		uint64_t near;
+		uint64_t base;
+		uint64_t buf;
+	};
+
+		struct ghost_info {
+		int32_t  active;
+		int32_t  tgid;
+		uint64_t base;
+		uint64_t size;
+		uint64_t written;
+		int32_t  status;
+		int32_t  pad;
+	};
+
+		int ghost_reserve(int32_t tgid, uint64_t size, uint64_t near = 0)
+	{
+		struct ghost_request r;
+		memset(&r, 0, sizeof(r));
+		r.tgid = tgid; r.size = size; r.near = near;
+		return (int)xfer_impl(OP_GHOST_RESERVE, (uintptr_t)&r);
+	}
+
+		int ghost_write(uint64_t base, const void *data, uint64_t size)
+	{
+		struct ghost_request r;
+		memset(&r, 0, sizeof(r));
+		r.base = base; r.buf = (uint64_t)(uintptr_t)data; r.size = size;
+		return (int)xfer_impl(OP_GHOST_WRITE, (uintptr_t)&r);
+	}
+
+		int ghost_info(int32_t tgid, struct ghost_info *out)
+	{
+		struct ghost_request r;
+		memset(&r, 0, sizeof(r));
+		r.tgid = tgid; r.buf = (uint64_t)(uintptr_t)out;
+		return (int)xfer_impl(OP_GHOST_INFO, (uintptr_t)&r);
+	}
+
+		int ghost_destroy(int32_t tgid)
+	{
+		struct ghost_request r;
+		memset(&r, 0, sizeof(r));
+		r.tgid = tgid;
+		return (int)xfer_impl(OP_GHOST_DESTROY, (uintptr_t)&r);
+	}
+
+		struct vinput_request {
+		int32_t slots, slot, x, y, touching, pad;
+	};
+
+		int vinput_init(int slots = 10)
+	{
+		struct vinput_request r;
+		memset(&r, 0, sizeof(r));
+		r.slots = slots;
+		return (int)xfer_impl(OP_VINPUT_INIT, (uintptr_t)&r);
+	}
+
+		int vinput_event(int slot, int x, int y, int touching)
+	{
+		struct vinput_request r;
+		memset(&r, 0, sizeof(r));
+		r.slot = slot; r.x = x; r.y = y; r.touching = touching;
+		return (int)xfer_impl(OP_VINPUT_EVENT, (uintptr_t)&r);
+	}
+
+		int vinput_active(void) { return (int)xfer_impl(OP_VINPUT_ACTIVE, 0); }
+
+		int touch(int32_t slot, int32_t x, int32_t y, int down)
+	{
+		touch_event_req r;
+		memset(&r, 0, sizeof(r));
+		r.slot = slot; r.x = x; r.y = y; r.down = down ? 1 : 0;
+		return (int)xfer_impl(OP_TOUCH, (uintptr_t)&r);
+	}
+
+		int touch_down(int x, int y, int slot = 0) { return touch(slot, x, y, 1); }
+
+		int touch_move(int x, int y, int slot = 0) { return touch(slot, x, y, 1); }
+
+		int touch_up(int x, int y, int slot = 0) { return touch(slot, x, y, 0); }
+
+		int touch_status(struct touch_status *out)
+	{
+		return out ? (int)xfer_impl(OP_TOUCH_STATUS, (uintptr_t)out) : -1;
+	}
+
+		int gyro_setup(uint32_t convert_offset, uint32_t sensor_api)
+	{
+		gyro_setup_req r;
+		memset(&r, 0, sizeof(r));
+		r.version = GYRO_ABI_VERSION;
+		r.convert_offset = convert_offset;
+		r.sensor_api = sensor_api;
+		return (int)xfer_impl(OP_GYRO_SETUP, (uintptr_t)&r);
+	}
+
+		int gyro_motion(float x, float y, bool enabled)
+	{
+		gyro_motion_req r;
+		union { float f; uint32_t u; } cx, cy;
+		memset(&r, 0, sizeof(r));
+		cx.f = x; cy.f = y;
+		r.x = cx.u; r.y = cy.u; r.enabled = enabled ? 1 : 0;
+		return (int)xfer_impl(OP_GYRO_MOTION, (uintptr_t)&r);
+	}
+
+		int gyro_get(gyro_state *out)
+	{
+		return out ? (int)xfer_impl(OP_GYRO_GET, (uintptr_t)out) : -1;
+	}
+
+		int gyro_disable() { return (int)xfer_impl(OP_GYRO_DISABLE, 0); }
+
+		int udp_init(int32_t pid, uint32_t min_payload, uint32_t max_payload)
+	{
+		udp_cap_init_req r;
+		memset(&r, 0, sizeof(r));
+		r.pid = pid; r.min_payload = min_payload; r.max_payload = max_payload;
+		return (int)xfer_impl(OP_UDP_INIT, (uintptr_t)&r);
+	}
+
+		int udp_read(udp_cap_packet *pkts, uint32_t max_count,
+		     uint32_t *out_count, uint64_t *captured, uint64_t *overflow)
+	{
+		udp_cap_read_req r;
+		memset(&r, 0, sizeof(r));
+		r.max_count = max_count;
+		r.buf = (uint64_t)(uintptr_t)pkts;
+		if (xfer_impl(OP_UDP_READ, (uintptr_t)&r) != 0)
+			return -1;
+		if (out_count) *out_count = r.out_count;
+		if (captured)  *captured  = r.captured;
+		if (overflow)  *overflow  = r.overflow;
+		return 0;
+	}
+
+		int udp_stop() { return (int)xfer_impl(OP_UDP_STOP, 0); }
+
+		int uxn(int32_t pid, uint32_t action, uintptr_t addr,
+		uint64_t *orig_pte, uint32_t *state)
+	{
+		uxn_request r;
+		memset(&r, 0, sizeof(r));
+		r.pid = pid; r.action = action; r.addr = (uint64_t)addr;
+		if (xfer_impl(OP_UXN, (uintptr_t)&r) != 0)
+			return -1;
+		if (orig_pte) *orig_pte = r.orig_pte;
+		if (state)    *state    = r.state;
+		return 0;
+	}
+
+		int uxn_arm(int32_t pid, uintptr_t addr, uint64_t *orig_pte)
+	{
+		return uxn(pid, UXN_ACTION_ARM, addr, orig_pte, NULL);
+	}
+
+		int uxn_disarm(int32_t pid, uintptr_t addr)
+	{
+		return uxn(pid, UXN_ACTION_DISARM, addr, NULL, NULL);
+	}
+
+		void frame_begin()
+	{
+		if (++frame_gen_ == 0) { frame_gen_ = 1; memset(frame_tab_, 0, sizeof(frame_tab_)); }
+	}
+
+		bool frame_read(uintptr_t addr, uint64_t &out)
+	{
+		frame_slot &s = frame_tab_[(addr >> 3) & (kFrameSlots - 1)];
+		if (s.gen == frame_gen_ && s.addr == addr) { out = s.val; ++frame_hits_; return true; }
+		if (!read(addr, &out, sizeof(out))) return false;
+		s.addr = addr; s.val = out; s.gen = frame_gen_;
+		return true;
+	}
+
+		template <typename T>
 	bool frame_read(uintptr_t addr, T &out)
 	{
 		uint64_t v = 0;
-
-		if (!frame_.read(addr, v))
-			return false;
+		if (!frame_read(addr, v)) return false;
 		out = (T)v;
 		return true;
 	}
-	int frame_hits() const { return frame_.hit_stats(); }
-	void frame_reset_stats() { frame_.reset_stats(); }
 
-	bool snap_start(uintptr_t addr, int hz = 60) { snap_.start(addr, hz); return true; }
-	void snap_stop() { snap_.stop(); }
-	uint64_t snap_u64() const { return (uint64_t)snap_.value(); }
-	template <typename T>
-	T snap_value() const { return (T)snap_.value(); }
-	bool snap_fresh() const { return snap_.fresh(); }
+		int frame_hits() const { return frame_hits_; }
+
+		void frame_reset_stats() { frame_hits_ = 0; }
+
+		bool snap_start(uintptr_t addr, int hz = 60)
+	{
+		snap_stop();
+		snap_addr_ = addr;
+		snap_hz_ = (hz < 1) ? 1 : (hz > 240 ? 240 : hz);
+		snap_run_.store(true);
+		snap_th_ = std::thread(&c_wind::snap_loop, this);
+		return true;
+	}
+
+		void snap_stop()
+	{
+		snap_run_.store(false);
+		if (snap_th_.joinable()) snap_th_.join();
+	}
+
+		void snap_loop()
+	{
+		const long period_us = 1000000L / snap_hz_;
+		while (snap_run_.load(std::memory_order_relaxed)) {
+			uint64_t tmp = 0;
+			if (read(snap_addr_, &tmp, sizeof(tmp))) {
+				snap_v_.store(tmp, std::memory_order_relaxed);
+				snap_ok_.store(true, std::memory_order_relaxed);
+			}
+			usleep((useconds_t)period_us);
+		}
+	}
+
+		uint64_t snap_u64() const { return (uint64_t)snap_v_.load(std::memory_order_relaxed); }
+
+		template <typename T>
+	T snap_value() const { return (T)snap_v_.load(std::memory_order_relaxed); }
+
+		bool snap_fresh() const { return snap_ok_.load(std::memory_order_relaxed); }
+
+		int ipi_stats(struct wind_ipi_stats *out) { return out ? (int)xfer_impl(OP_IPI_STATS, (uintptr_t)out) : -1; }
+
+		int ipi_read(struct wind_ipi_fp_regs *out) { return out ? (int)xfer_impl(OP_IPI_READ, (uintptr_t)out) : -1; }
+
+		int ipi_write(struct wind_ipi_fp_regs *in) { return in ? (int)xfer_impl(OP_IPI_WRITE, (uintptr_t)in) : -1; }
 
 private:
-	Frame frame_;
-	Snapshot<uint64_t> snap_;
+	int fd;
+	int nl_fd;
+	int nl_unit;
+	uint32_t nl_seq;
+	pid_t pid;
+	bool bound;
+	pthread_mutex_t mtx;
 
+	enum { kFrameSlots = 2048 };
+	struct frame_slot { uintptr_t addr; uint64_t val; uint32_t gen; uint32_t pad; };
+	frame_slot frame_tab_[kFrameSlots];
+	uint32_t frame_gen_ = 1;
+	int frame_hits_ = 0;
+	uintptr_t snap_addr_ = 0;
+	int snap_hz_ = 60;
+	std::atomic<uint64_t> snap_v_{0};
+	std::atomic<bool> snap_ok_{false};
+	std::atomic<bool> snap_run_{false};
+	std::thread snap_th_;
 };
-
-#ifdef WIND_ENABLE_LEGACY_GLOBAL_DRIVER
-static c_wind *driver = &c_wind::instance();
-#endif
 
 #endif

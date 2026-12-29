@@ -1,28 +1,3 @@
-// SPDX-License-Identifier: GPL-2.0
-/*
- * windrpc.c — Wind_driver 局域网远程调用层 (双机协同)
- *
- * 目标设备 (跑游戏 + wind.ko, root):
- *     wndr serve <port> <keyhex>
- *     监听 TCP, 用 ChaCha20-Poly1305 (RFC 8439) 认证加密, 把远程请求
- *     翻译成本地 netlink 调用转发给驱动 (AF_NETLINK unit 29)。
- *
- * 协同设备 (局域网内任意机器):
- *     wndr call <host> <port> <keyhex> <cmd> [args...]
- *
- * 预共享密钥 PSK = 32 字节, 命令行传 64 个十六进制字符。
- * AEAD 自带认证: 拿错密钥的端发出的包会被 poly1305 校验拒绝。
- *
- * 编译 (aarch64):
- *     aarch64-linux-gnu-gcc-13 -O2 -static -o wndr windrpc.c
- *  或动态链接:
- *     aarch64-linux-gnu-gcc-13 -O2 -o wndr windrpc.c
- *
- * 协议 (TCP, 每帧 = [u32 LE 长度][密文||16字节tag]):
- *   请求明文 = [u32 seq][u32 op][payload...]
- *   响应明文 = [u32 seq][i64 result][u32 out_len][out bytes]
- *   nonce(12B) = [u64 大端计数][u32 方向], 方向 0=请求 1=响应, 计数从 1 起
- */
 
 #include <stdio.h>
 #include <stdint.h>
@@ -41,11 +16,6 @@
 #include <arpa/inet.h>
 #include <linux/netlink.h>
 
-/* ============================================================
- * 一、ChaCha20-Poly1305 AEAD (RFC 8439)
- * poly1305 部分采用 Andrew Moon 的 public-domain donna 实现。
- * ============================================================ */
-
 typedef uint8_t  u8;
 typedef uint32_t u32;
 typedef uint64_t u64;
@@ -53,7 +23,6 @@ typedef int64_t  i64;
 typedef int32_t  i32;
 typedef uint16_t u16;
 
-/* ---- 小端读写 ---- */
 static u32 ld32(const u8 *p){ return (u32)p[0] | ((u32)p[1]<<8) | ((u32)p[2]<<16) | ((u32)p[3]<<24); }
 static void st32(u8 *p, u32 v){ p[0]=v; p[1]=v>>8; p[2]=v>>16; p[3]=v>>24; }
 static u64 ld64(const u8 *p){ return (u64)ld32(p) | ((u64)ld32(p+4)<<32); }
@@ -105,7 +74,6 @@ static void chacha20_xor(const u8 key[32], u32 counter, const u8 nonce[12],
 	}
 }
 
-/* ---- Poly1305 (donna-32, public domain) ---- */
 typedef struct {
 	u32 r[5];
 	u32 h[5];
@@ -261,7 +229,6 @@ static void poly1305_mac(const u8 key[32], const u8 *msg, size_t len, u8 mac[16]
 	poly1305_finish(&ctx, mac);
 }
 
-/* ---- ChaCha20-Poly1305 AEAD ---- */
 static void aead_encrypt(const u8 key[32], const u8 nonce[12],
 			 const u8 *aad, size_t aad_len,
 			 const u8 *plain, size_t plain_len,
@@ -321,12 +288,8 @@ static bool aead_decrypt(const u8 key[32], const u8 nonce[12],
 	return true;
 }
 
-/* ============================================================
- * 二、驱动操作码与结构 (与 kernel/comm.h 对齐)
- * ============================================================ */
-
 #define WIND_OP_BASE 0x574E0000u
-#define OP_HELLO          0u               /* 远程握手, 非驱动 op */
+#define OP_HELLO          0u
 #define OP_BIND           (WIND_OP_BASE + 0x01)
 #define OP_UNBIND         (WIND_OP_BASE + 0x02)
 #define OP_READ_MEM       (WIND_OP_BASE + 0x03)
@@ -335,10 +298,10 @@ static bool aead_decrypt(const u8 key[32], const u8 nonce[12],
 #define OP_WRITE_BATCH    (WIND_OP_BASE + 0x06)
 #define OP_SET_MODE       (WIND_OP_BASE + 0x07)
 #define OP_MODULE_BASE    (WIND_OP_BASE + 0x08)
-#define OP_GYRO_SET       (WIND_OP_BASE + 0x12)
-#define OP_GYRO_ENABLE    (WIND_OP_BASE + 0x13)
-#define OP_GYRO_STOP      (WIND_OP_BASE + 0x2C)
-#define OP_GYRO_RESUME    (WIND_OP_BASE + 0x2D)
+#define OP_KSGYRO_SETUP   (WIND_OP_BASE + 0x73)
+#define OP_KSGYRO_MOTION  (WIND_OP_BASE + 0x74)
+#define OP_KSGYRO_GET     (WIND_OP_BASE + 0x75)
+#define OP_KSGYRO_DISABLE (WIND_OP_BASE + 0x76)
 #define OP_STATS          (WIND_OP_BASE + 0x33)
 #define OP_CLONEBP_SET    (WIND_OP_BASE + 0x40)
 #define OP_CLONEBP_REMOVE (WIND_OP_BASE + 0x41)
@@ -364,7 +327,13 @@ typedef struct { u64 addr; size_t size; void *buffer; } BATCH_ITEM;
 typedef struct { u32 count; u32 reserved; } BATCH_HEAD;
 typedef struct { i32 pid; char *name; u64 base; } MODULE_BASE;
 typedef struct { u32 mode; } MODE_REQUEST;
-typedef struct { u32 rx, ry, rz; } GYRO_REQUEST;
+typedef struct { u32 version; u32 convert_offset; u32 sensor_api; u32 result; } KS_GYRO_SETUP;
+typedef struct { u32 x; u32 y; u32 enabled; u32 result; } KS_GYRO_MOTION;
+typedef struct { u8 registered; u8 motion_enabled; u16 sensor_api; u32 convert_offset;
+                 u32 raw_x_bits; u32 raw_y_bits; u64 captured_events; u32 result; u32 reserved; } KS_GYRO_STATE;
+#define KS_GYRO_ABI_VERSION 1
+#define KS_GYRO_API_AIDL    0
+#define KS_GYRO_API_HIDL    1
 typedef struct { i32 pid; u32 action; u64 address; u64 patch_buffer; u32 patch_size; u32 flags; } PAGE_HOOK_REQUEST;
 typedef struct { i32 pid; u32 view; u64 address; } HOOK_VIEW_REQUEST;
 
@@ -375,12 +344,7 @@ typedef struct {
 	PAGEHOOK_PAGE_INFO pages[PAGEHOOK_STAT_MAX_PAGES];
 } PAGEHOOK_STAT;
 
-/* 驱动 stats 结构 (memory.c OP_STATS 输出), 保守按 256 字节原始回传 */
 #define STATS_RAW_MAX 256
-
-/* ============================================================
- * 三、netlink 客户端 (转发给本地驱动)
- * ============================================================ */
 
 typedef struct { u32 magic; u32 op; u64 arg; i64 result; } WIND_NL_MSG;
 
@@ -464,10 +428,6 @@ static long nl_xfer(u32 op, u64 arg)
 	return (long)m->result;
 }
 
-/* ============================================================
- * 四、操作分发 (请求 payload -> 驱动 -> 响应 payload)
- * ============================================================ */
-
 static long dispatch(u32 op, const u8 *in, u32 inlen, u8 *out, u32 *outlen)
 {
 	switch (op) {
@@ -535,7 +495,6 @@ static long dispatch(u32 op, const u8 *in, u32 inlen, u8 *out, u32 *outlen)
 			if (!bh) { free(buf); free(items); return -ENOMEM; }
 			bh->count = count;
 			memcpy((u8 *)bh + sizeof(BATCH_HEAD), items, count * sizeof(BATCH_ITEM));
-			/* 重定向 item.buffer 到连续 buf */
 			{
 				BATCH_ITEM *d = (BATCH_ITEM *)((u8 *)bh + sizeof(BATCH_HEAD));
 				u8 *wp2 = buf;
@@ -550,7 +509,6 @@ static long dispatch(u32 op, const u8 *in, u32 inlen, u8 *out, u32 *outlen)
 	}
 
 	case OP_WRITE_BATCH: {
-		/* 保留: 同 READ_BATCH 反向; 首版省略, 走单次 WRITE_MEM 即可 */
 		return -ENOTSUP;
 	}
 
@@ -582,26 +540,48 @@ static long dispatch(u32 op, const u8 *in, u32 inlen, u8 *out, u32 *outlen)
 		return r;
 	}
 
-	case OP_GYRO_SET: {
-		GYRO_REQUEST gr;
+	case OP_KSGYRO_SETUP: {
+		KS_GYRO_SETUP gs;
+		long r;
 		if (inlen < 12) return -EINVAL;
-		gr.rx = ld32(in); gr.ry = ld32(in + 4); gr.rz = ld32(in + 8);
-		*outlen = 0;
-		return nl_xfer(OP_GYRO_SET, (u64)(uintptr_t)&gr);
+		memset(&gs, 0, sizeof(gs));
+		gs.version = ld32(in);
+		gs.convert_offset = ld32(in + 4);
+		gs.sensor_api = ld32(in + 8);
+		r = nl_xfer(OP_KSGYRO_SETUP, (u64)(uintptr_t)&gs);
+		if (r != 0) { *outlen = 0; return r; }
+		st32(out, gs.result);
+		*outlen = 4;
+		return 0;
 	}
 
-	case OP_GYRO_ENABLE: {
-		if (inlen < 4) return -EINVAL;
-		return nl_xfer(OP_GYRO_ENABLE, (u64)ld32(in));
+	case OP_KSGYRO_MOTION: {
+		KS_GYRO_MOTION gm;
+		long r;
+		if (inlen < 12) return -EINVAL;
+		memset(&gm, 0, sizeof(gm));
+		gm.x = ld32(in); gm.y = ld32(in + 4); gm.enabled = ld32(in + 8);
+		r = nl_xfer(OP_KSGYRO_MOTION, (u64)(uintptr_t)&gm);
+		if (r != 0) { *outlen = 0; return r; }
+		st32(out, gm.result);
+		*outlen = 4;
+		return 0;
 	}
 
-	case OP_GYRO_STOP:
-		*outlen = 0;
-		return nl_xfer(OP_GYRO_STOP, 0);
+	case OP_KSGYRO_GET: {
+		KS_GYRO_STATE st;
+		long r;
+		memset(&st, 0, sizeof(st));
+		r = nl_xfer(OP_KSGYRO_GET, (u64)(uintptr_t)&st);
+		if (r != 0) { *outlen = 0; return r; }
+		memcpy(out, &st, sizeof(st));
+		*outlen = sizeof(st);
+		return 0;
+	}
 
-	case OP_GYRO_RESUME:
+	case OP_KSGYRO_DISABLE:
 		*outlen = 0;
-		return nl_xfer(OP_GYRO_RESUME, 0);
+		return nl_xfer(OP_KSGYRO_DISABLE, 0);
 
 	case OP_PAGE_HOOK: {
 		PAGE_HOOK_REQUEST r;
@@ -657,18 +637,12 @@ static long dispatch(u32 op, const u8 *in, u32 inlen, u8 *out, u32 *outlen)
 
 	case OP_CLONEBP_SET:
 	case OP_CLONEBP_GET_CONFIG:
-		/* 克隆页断点结构较大且含变长点数组, 首版透传原始字节给驱动
-		 * 会因内嵌指针失效, 故明确拒绝, 提示走 OP_PAGE_HOOK 路径。 */
 		return -ENOTSUP;
 
 	default:
 		return -ENOTSUP;
 	}
 }
-
-/* ============================================================
- * 五、安全信道 (TCP + AEAD 分帧)
- * ============================================================ */
 
 static u8 KEY[32];
 static int have_key;
@@ -756,7 +730,7 @@ static int recv_frame(int fd, u64 *ctr, u32 dir, u8 **plain, u32 *plen)
 	make_nonce(nonce, *ctr, dir);
 	if (!aead_decrypt(KEY, nonce, NULL, 0, cipher, frame_len - 16, tag, out)) {
 		free(cipher); free(tag); free(out);
-		return -2; /* 认证失败 */
+		return -2;
 	}
 	(*ctr)++;
 	free(cipher); free(tag);
@@ -764,10 +738,6 @@ static int recv_frame(int fd, u64 *ctr, u32 dir, u8 **plain, u32 *plen)
 	*plen = frame_len - 16;
 	return 0;
 }
-
-/* ============================================================
- * 六、服务端
- * ============================================================ */
 
 static int serve(int port)
 {
@@ -850,10 +820,6 @@ static int serve(int port)
 	}
 }
 
-/* ============================================================
- * 七、客户端
- * ============================================================ */
-
 static int connect_server(const char *host, int port)
 {
 	int fd = socket(AF_INET, SOCK_STREAM, 0);
@@ -875,7 +841,6 @@ static int connect_server(const char *host, int port)
 	return fd;
 }
 
-/* 发一条请求, 收一条响应, 打印 result。返回驱动返回值。 */
 static long call1(int fd, u64 *rx, u64 *tx, u32 op, const u8 *payload, u32 plen,
 		  u8 *out, u32 *outlen)
 {
@@ -965,7 +930,6 @@ static int client_cmd(const char *host, int port, int argc, char **argv)
 		if (r == 0 && outlen) { printf("data="); dump_hex(out, outlen); }
 	}
 	else if (!strcmp(cmd, "write")) {
-		/* write <pid> <addrhex> <hexbytes> */
 		u8 *p;
 		u32 hlen, i;
 		if (argc < 3) { fprintf(stderr, "write <pid> <addrhex> <hexbytes>\n"); close(fd); return 1; }
@@ -1005,7 +969,6 @@ static int client_cmd(const char *host, int port, int argc, char **argv)
 		free(p);
 	}
 	else if (!strcmp(cmd, "pagehook")) {
-		/* pagehook <pid> <addrhex> <hexpatch>   (先 bind 再装) */
 		u8 *p;
 		u32 hlen, i, patchlen;
 		if (argc < 4) { fprintf(stderr, "pagehook <pid> <addrhex> <hexpatch>\n"); close(fd); return 1; }
@@ -1057,25 +1020,49 @@ static int client_cmd(const char *host, int port, int argc, char **argv)
 				(unsigned long long)st.switch_cnt);
 		} else printf("\n");
 	}
-	else if (!strcmp(cmd, "gyro_set")) {
+	else if (!strcmp(cmd, "gyro_setup")) {
 		u8 p[12];
-		if (argc < 4) { fprintf(stderr, "gyro_set <x> <y> <z>  (float 位模式或 0)\n"); close(fd); return 1; }
+		if (argc < 2) { fprintf(stderr, "gyro_setup <offset> [aidl|hidl]\n"); close(fd); return 1; }
+		st32(p, KS_GYRO_ABI_VERSION);
+		st32(p + 4, (u32)strtoul(argv[1], NULL, 0));
+		st32(p + 8, (argc > 2 && !strcmp(argv[2], "hidl")) ? KS_GYRO_API_HIDL
+							   : KS_GYRO_API_AIDL);
+		r = call1(fd, &rx, &tx, OP_KSGYRO_SETUP, p, 12, out, &outlen);
+		printf("gyro_setup rc=%ld result=%d\n", r,
+		       (r == 0 && outlen >= 4) ? (int)ld32(out) : -1);
+	}
+	else if (!strcmp(cmd, "gyro_motion")) {
+		u8 p[12];
+		if (argc < 3) { fprintf(stderr, "gyro_motion <x> <y> [enable]\n"); close(fd); return 1; }
 		st32(p, (u32)strtoul(argv[1], NULL, 0));
 		st32(p + 4, (u32)strtoul(argv[2], NULL, 0));
-		st32(p + 8, (u32)strtoul(argv[3], NULL, 0));
-		r = call1(fd, &rx, &tx, OP_GYRO_SET, p, 12, out, &outlen);
-		printf("gyro_set rc=%ld\n", r);
+		st32(p + 8, (argc > 3) ? (u32)atoi(argv[3]) : 1);
+		r = call1(fd, &rx, &tx, OP_KSGYRO_MOTION, p, 12, out, &outlen);
+		printf("gyro_motion rc=%ld result=%d\n", r,
+		       (r == 0 && outlen >= 4) ? (int)ld32(out) : -1);
 	}
-	else if (!strcmp(cmd, "gyro_enable")) {
-		u8 p[4];
-		if (argc < 2) { fprintf(stderr, "gyro_enable <0|1>\n"); close(fd); return 1; }
-		st32(p, (u32)atoi(argv[1]));
-		r = call1(fd, &rx, &tx, OP_GYRO_ENABLE, p, 4, out, &outlen);
-		printf("gyro_enable rc=%ld\n", r);
+	else if (!strcmp(cmd, "gyro_get")) {
+		KS_GYRO_STATE st;
+		r = call1(fd, &rx, &tx, OP_KSGYRO_GET, NULL, 0, out, &outlen);
+		printf("gyro_get rc=%ld", r);
+		if (r == 0 && outlen >= sizeof(st)) {
+			memcpy(&st, out, sizeof(st));
+			printf(" registered=%u motion=%u api=%u offset=0x%x"
+			       " raw=(0x%x,0x%x) captured=%llu result=%d",
+			       st.registered, st.motion_enabled, st.sensor_api,
+			       st.convert_offset, st.raw_x_bits, st.raw_y_bits,
+			       (unsigned long long)st.captured_events, (int)st.result);
+		}
+		printf("\n");
+	}
+	else if (!strcmp(cmd, "gyro_disable")) {
+		r = call1(fd, &rx, &tx, OP_KSGYRO_DISABLE, NULL, 0, out, &outlen);
+		printf("gyro_disable rc=%ld\n", r);
 	}
 	else {
 		fprintf(stderr, "未知命令: %s\n", cmd);
-		fprintf(stderr, "命令: hello bind unbind read write mode modulebase pagehook pageunhook pagestat gyro_set gyro_enable\n");
+		fprintf(stderr, "命令: hello bind unbind read write mode modulebase pagehook pageunhook pagestat "
+		       "gyro_setup gyro_motion gyro_get gyro_disable\n");
 		close(fd);
 		return 1;
 	}
@@ -1083,10 +1070,6 @@ static int client_cmd(const char *host, int port, int argc, char **argv)
 	close(fd);
 	return (r == 0) ? 0 : 1;
 }
-
-/* ============================================================
- * 八、自测 (RFC 8439 向量) 与 main
- * ============================================================ */
 
 static int selftest(void)
 {
@@ -1147,7 +1130,7 @@ static void usage(const char *p)
 		"  %s call <host> <port> <keyhex> <cmd> ...      协同设备调用\n"
 		"  %s selftest                                   自测加密向量\n"
 		"\n命令: hello bind unbind read write mode modulebase\n"
-		"      pagehook pageunhook pagestat gyro_set gyro_enable\n"
+		"      pagehook pageunhook pagestat gyro_setup gyro_motion gyro_get gyro_disable\n"
 		"示例:\n"
 		"  serve: %s serve 7200 000102...9f\n"
 		"  call : %s call 192.168.1.10 7200 <key> read 1234 0x7f00000000 16\n"

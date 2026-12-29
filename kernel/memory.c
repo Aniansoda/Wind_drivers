@@ -9,8 +9,8 @@
 #include <linux/gfp.h>
 #include <linux/sched.h>
 #include <linux/uaccess.h>
+#include <linux/pid.h>
 #include <generated/uapi/linux/version.h>
-/* 4.9 没有 linux/sched/mm.h（4.11 才拆出去），统一用版本宏兜住 */
 #include <linux/version.h>
 #if (LINUX_VERSION_CODE >= KERNEL_VERSION(4, 11, 0))
 #include <linux/sched/mm.h>
@@ -25,6 +25,7 @@
 #include <linux/kernel.h>
 #include <linux/jiffies.h>
 #include <linux/spinlock.h>
+#include <linux/stop_machine.h>
 #include <linux/atomic.h>
 #include <linux/err.h>
 #include <linux/kthread.h>
@@ -36,9 +37,9 @@
 #include <asm/pgtable.h>
 #include <asm/memory.h>
 #include <asm/cacheflush.h>
+#include <linux/smp.h>
 #include <asm/sysreg.h>
 #define WIND_SELF_MAX (1u * 1024 * 1024)
-/* 自读/自写一次最多 kvmalloc 这么多, 总长度不设上限(按块循环) */
 #define WIND_SELF_CHUNK (256u * 1024u)
 static struct wind_phys_map wind_map_phys(phys_addr_t pa, size_t size)
 {
@@ -133,9 +134,6 @@ static inline unsigned long wind_mm_task_size(struct mm_struct *mm)
 		return *(unsigned long *)((char *)mm + mm_task_size_off);
 	return mm->task_size;
 }
-/* 用户态地址判定: 不再直接用 mm->task_size 硬比。
- * task_size 读成 0(结构体布局对不上/PF_KTHREAD)时旧代码会把所有合法用户
- * 地址都判成 -EFAULT, 这是 clonebp SET 返回 -14 的一个来源。 */
 bool wind_is_user_va(struct mm_struct *mm, unsigned long va)
 {
 	unsigned long ts = wind_mm_task_size(mm);
@@ -146,9 +144,6 @@ bool wind_is_user_va(struct mm_struct *mm, unsigned long va)
 		return false;
 	return va < ts;
 }
-/* 物理地址必须落在 RAM 里才允许 ioremap/memcpy: pte_pfn() 对设备内存、
- * ZONE_DEVICE、PGTABLE 之类的页也会返回看着正常的 pfn, 拿它去 memcpy 会
- * 触发 external abort, 表现就是"读到某个地址设备直接重启"。 */
 bool wind_pa_is_ram(phys_addr_t pa)
 {
 	unsigned long pfn = __phys_to_pfn(pa & PAGE_MASK);
@@ -157,12 +152,6 @@ bool wind_pa_is_ram(phys_addr_t pa)
 		return false;
 	return pfn_to_page(pfn) != NULL;
 }
-/*
- * 从用户 PTE 翻出来的数据页才走这一档。
- * 注意不能拿它去过滤页表页: 页表页本身带 PageTable 标志, 而遍历页表时
- * 必须先把页表页 ioremap 下来 —— 早前把这两件事混在一起, 结果所有
- * 跨进程读写/clonebp/pagehook 的页表遍历全被自己挡死(实测 ret=-5/-2/-14)。
- */
 bool wind_pa_is_user_data(phys_addr_t pa)
 {
 	unsigned long pfn = __phys_to_pfn(pa & PAGE_MASK);
@@ -171,17 +160,12 @@ bool wind_pa_is_user_data(phys_addr_t pa)
 	if (!wind_pa_is_ram(pa))
 		return false;
 	page = pfn_to_page(pfn);
-	/* Reserved: 空洞/固件保留区/MMIO; Table: 页表页; count==0: 已释放 */
 	if (PageReserved(page) || PageTable(page))
 		return false;
 	if (!page_count(page))
 		return false;
 	return true;
 }
-/* 写方向再严一档: 用户 PTE 翻出来的页一定是被映射着的(mapcount>=1),
- * 不是就说明这个 PA 是从陈旧/错误的页表项解出来的, 写下去就是改别人的内存。
- * 读不套这一条: VM_PFNMAP 之类(ashmem/graphics buffer)没有 rmap, 但读是安全的,
- * 只管住"写"这一侧, 免得把正常的读也拒掉。 */
 bool wind_pa_may_write(phys_addr_t pa)
 {
 	unsigned long pfn = __phys_to_pfn(pa & PAGE_MASK);
@@ -190,13 +174,8 @@ bool wind_pa_may_write(phys_addr_t pa)
 	if (!wind_pa_is_user_data(pa))
 		return false;
 	page = pfn_to_page(pfn);
-	/* 6.12 起 page_mapcount() 被撤了(改 folio API), 这里直接读 _mapcount:
-	 * 普通页 -1 表示没被任何页表映射, >=0 表示至少映射了一次。 */
 	return atomic_read(&page->_mapcount) >= 0;
 }
-/* 最近一次跨进程读写的现场。这个 ko 里 pr_info / pr_err / printk 全被
- * windlog.h 编译成空, 设备重启之后就什么都没了; 这几个原子变量挂在 diag
- * 上, 重启前后 cat 一下就知道最后一条读写的是哪个 va/pa、在哪一步失败。 */
 static atomic_t g_x_last_kind;
 static atomic_t g_x_last_err;
 static atomic_t g_x_last_len;
@@ -381,7 +360,6 @@ phys_addr_t translate_linear_address(struct mm_struct *mm, uintptr_t va)
 		return 0;
 	if (wind_tr_lookup(va_page, &pa))
 		return pa + (va & (PAGE_SIZE - 1));
-	/* 快路径: 页表页走 map_cache, 不再每层 vmap 一次 */
 	{
 		int cerr = -EINVAL;
 		u64 v = wind_pte_read_cached(mm, (unsigned long)va, &cerr);
@@ -391,9 +369,6 @@ phys_addr_t translate_linear_address(struct mm_struct *mm, uintptr_t va)
 
 			if (!(v & 1))
 				return 0;
-			/* 用 pte_pfn() 而不是裸掩码: 52bit PA 的高位在 PTE
-			 * 的 bit9:8, 直接 & PTE_ADDR_MASK 会丢高位 -> 翻译到
-			 * 完全不同的物理页 */
 			tv = __pte(v);
 			pa = (phys_addr_t)(pte_pfn(tv) << PAGE_SHIFT) +
 			     (va & (PAGE_SIZE - 1));
@@ -402,7 +377,6 @@ phys_addr_t translate_linear_address(struct mm_struct *mm, uintptr_t va)
 			wind_tr_store(va_page, pa & PAGE_MASK);
 			return pa;
 		}
-		/* cerr == -EAGAIN: 抢不到缓存锁, 走下面的慢路径 */
 	}
 	pte = wind_mm_pte_locate(mm, va, &m);
 	if (!pte)
@@ -635,34 +609,141 @@ int wind_va_to_pa(unsigned long va, phys_addr_t *pa_out)
 	*pa_out = pa;
 	return 0;
 }
-int wind_patch_kernel_text(unsigned long va, const void *buf, size_t len)
+/*
+ * 内核 text 补丁的串行化。
+ *
+ * 一条 16 字节绝对跳转如果正被别的核取指时“写了一半”，会执行到半新半旧的
+ * 指令流 → 取指异常 / 随机崩核。所以写入必须在所有核都停下来的窗口里做。
+ *
+ * 但 stop_machine 的回调里不能分配内存：wind_map_phys() 走 get_vm_area +
+ * ioremap_page_range，会睡眠。因此把“建立可写别名 + 查页表”放在外面，
+ * stop_machine 里只做 memcpy + flush。
+ */
+#define WIND_PATCH_MAX_PAGES 4
+struct wind_patch_page {
+	struct wind_phys_map map;
+	phys_addr_t pa;
+	const u8 *src;
+	size_t off;
+	size_t chunk;
+};
+struct wind_patch_ctx {
+	struct wind_patch_page pg[WIND_PATCH_MAX_PAGES];
+	int npages;
+};
+
+static int wind_patch_prepare(unsigned long va, const void *buf, size_t len,
+			      struct wind_patch_ctx *c)
 {
-	unsigned long off = va & ~PAGE_MASK;
-	const u8 *src = (const u8 *)buf;
-	if (!buf || !len)
-		return -EINVAL;
+	const u8 *src = buf;
+
+	memset(c, 0, sizeof(*c));
 	while (len) {
-		struct wind_phys_map m;
-		phys_addr_t pa;
-		unsigned long page_va = va & PAGE_MASK;
+		unsigned long off = va & ~PAGE_MASK;
 		size_t chunk = min((size_t)len, (size_t)(PAGE_SIZE - off));
-		if (wind_va_to_pa(page_va, &pa))
+		phys_addr_t pa;
+		struct wind_phys_map m;
+		int n = c->npages;
+
+		if (n >= WIND_PATCH_MAX_PAGES)
+			return -E2BIG;
+		if (wind_va_to_pa(va & PAGE_MASK, &pa))
 			return -EFAULT;
 		m = wind_map_phys(pa, PAGE_SIZE);
-		if (!m.addr) {
-			pr_err("wind: patch map pa=%pa failed va=%lx\n",
-			       &pa, va);
+		if (!m.addr)
 			return -ENOMEM;
-		}
-		memcpy((u8 *)m.addr + off, src, chunk);
-		wind_unmap_phys(&m);
-		wind_flush_kernel_code((void *)page_va, PAGE_SIZE);
-		off = 0;
+		c->pg[n].map = m;
+		c->pg[n].pa = pa;
+		c->pg[n].src = src;
+		c->pg[n].off = off;
+		c->pg[n].chunk = chunk;
+		c->npages = n + 1;
 		va += chunk;
 		src += chunk;
 		len -= chunk;
 	}
 	return 0;
+}
+
+static void wind_patch_release(struct wind_patch_ctx *c)
+{
+	int i;
+
+	for (i = 0; i < c->npages; i++)
+		wind_unmap_phys(&c->pg[i].map);
+	c->npages = 0;
+}
+
+static int wind_patch_apply(void *data)
+{
+	struct wind_patch_ctx *c = data;
+	int i;
+
+	for (i = 0; i < c->npages; i++) {
+		memcpy((u8 *)c->pg[i].map.addr + c->pg[i].off,
+		       c->pg[i].src, c->pg[i].chunk);
+		/* ic ialluis 全局失效；dc cvau 用哪个别名都指向同一物理行 */
+		wind_flush_kernel_code((void *)c->pg[i].map.addr, PAGE_SIZE);
+	}
+	return 0;
+}
+
+/*
+ * stop_machine 在 GKI 里通常没有导出，直接调用会让模块加载时报
+ * "Unknown symbol stop_machine"。所以运行时解析（kallsyms / kprobe 兜底），
+ * 解析不到就退化成非串行写并告警 —— 至少不会让模块加载不了。
+ */
+typedef int (*wind_stop_machine_fn)(int (*fn)(void *), void *data,
+				    const struct cpumask *cpus);
+static wind_stop_machine_fn g_wind_stop_machine;
+
+/*
+ * stop_machine 是导出符号，直接链接即可：
+ * 加载时内核填好地址，既不需要 kallsyms，也不会产生 GOT 重定位。
+ * 之前用 kallsyms 解析，取不到时退化成非串行写，留下竞争窗口。
+ */
+static wind_stop_machine_fn wind_stop_machine_get(void)
+{
+	g_wind_stop_machine = (wind_stop_machine_fn)&stop_machine;
+	return g_wind_stop_machine;
+}
+
+int wind_patch_kernel_text(unsigned long va, const void *buf, size_t len)
+{
+	struct wind_patch_ctx c;
+	wind_stop_machine_fn sm;
+	int ret;
+
+	if (!buf || !len)
+		return -EINVAL;
+	ret = wind_patch_prepare(va, buf, len, &c);
+	if (ret) {
+		/* 中途失败要把已经建立的别名撤掉，否则泄漏 vmap */
+		wind_patch_release(&c);
+		return ret;
+	}
+	/* 所有核停在同一个同步点后再写，跨 5.4~6.18 都是 3 参数签名 */
+	sm = wind_stop_machine_get();
+	if (sm) {
+		ret = sm(wind_patch_apply, &c, NULL);
+	} else {
+		pr_warn_once("wind: 解析不到 stop_machine, text 补丁退化为非串行写\n");
+		ret = wind_patch_apply(&c);
+	}
+	/*
+	 * 原版的 hook_patch_text 在写完文本后还做两件事，我们之前漏了：
+	 *   1) 按 VA 无效化 TLB（tlbi vaale1is）—— 否则其它核仍走旧映射
+	 *   2) kick_all_cpus_sync —— 让所有核重新取指
+	 * 缺这两步时，别的核可能取到半新半旧的指令流 → 非法指令 → panic 重启。
+	 */
+	if (!ret) {
+		flush_tlb_kernel_range(va, va + len);
+		kick_all_cpus_sync();
+	}
+	wind_patch_release(&c);
+	if (ret)
+		pr_err("wind: patch stop_machine 失败 %d va=%lx\n", ret, va);
+	return ret;
 }
 pteval_t wind_shadow_pte_get(struct mm_struct *mm, unsigned long va, int *err)
 {
@@ -1084,7 +1165,6 @@ static void *wind_slot_lookup_locked(phys_addr_t pa_page)
 	s->stamp = now;
 	return s->addr;
 }
-/* 只在原子上下文用: 命中已有缓存才返回, 绝不分配(分配会睡) */
 static void *wind_slot_peek_locked(phys_addr_t pa_page)
 {
 	unsigned long now = jiffies;
@@ -1097,13 +1177,6 @@ static void *wind_slot_peek_locked(phys_addr_t pa_page)
 	}
 	return NULL;
 }
-/*
- * 页表页也走上面这个 map_cache: 以前 wind_mm_pte_locate_at() 每往下走一层
- * 都要 wind_map_phys(页表页), 一次 4KB 读要两次 vmap + 建页表 + TLB,
- * 大范围读基本全花在建映射上。页表页必然是 RAM(前面 pfn_valid 保证),
- * 所以复用缓存里的 kva 是安全的; 命中时整个遍历只剩几次内存读。
- * 这些函数都在 g_map_mutex 里取指针, 返回前已经释放, 调用方拿不到野指针。
- */
 static pteval_t *wind_walk_pte_ptr_locked(struct mm_struct *mm, unsigned long va,
 					  bool atomic, int *err)
 {
@@ -1159,7 +1232,7 @@ u64 wind_pte_read_cached(struct mm_struct *mm, unsigned long va, int *err)
 	if (!mm)
 		return 0;
 	if (!mutex_trylock(&g_map_mutex))
-		return 0;		/* 拿不到缓存锁: 让调用方走慢路径 */
+		return 0;
 	p = wind_walk_pte_ptr_locked(mm, va, in_atomic() || irqs_disabled(), err);
 	if (p)
 		v = READ_ONCE(*p);
@@ -1192,9 +1265,6 @@ int wind_pte_write_cached(struct mm_struct *mm, unsigned long va, pteval_t mask,
 		     : : "r" ((va & PAGE_MASK) >> PAGE_SHIFT) : "memory");
 	return 0;
 }
-/* 整页缓存读: 以前只肯走 <=32 字节的 tmp 拷贝, 每页都要 ioremap 一次,
- * 大范围读的速度就死在建/拆映射上。现在直接把缓存里的 kva 拷给用户,
- * 命中就是一次哈希 + 一次 copy_to_user。 */
 static bool wind_read_cached_page(phys_addr_t pa_page, size_t off,
 				  void __user *buffer, size_t size, bool safe)
 {
@@ -1215,7 +1285,6 @@ static bool wind_read_cached_page(phys_addr_t pa_page, size_t off,
 	mutex_unlock(&g_map_mutex);
 	return ok;
 }
-/* 写方向同理: 命中缓存就不 ioremap */
 static bool wind_write_cached_page(phys_addr_t pa_page, size_t off,
 				   const void __user *buffer, size_t size)
 {
@@ -1321,24 +1390,51 @@ bool write_physical_address(phys_addr_t pa, const void __user *buffer, size_t si
 		return write_physical_nocache(pa, buffer, size);
 	return write_physical_direct(pa, buffer, size);
 }
-static struct mm_struct *session_get_mm(struct driver_session *sess)
+struct mm_struct *session_get_mm(struct driver_session *sess)
 {
-	if (!sess || !sess->task)
+	if (!sess)
+		return NULL;
+	if (sess->mm_pin) {
+		mmget(sess->mm_pin);
+		return sess->mm_pin;
+	}
+	if (!sess->task)
 		return NULL;
 	return kh_get_task_mm(sess->task);
 }
+
+static void session_unpin_mm(struct driver_session *sess)
+{
+	if (sess && sess->mm_pin) {
+		wind_mmput(sess->mm_pin);
+		sess->mm_pin = NULL;
+	}
+}
+static bool wind_tr_range_cached(uintptr_t addr, size_t size)
+{
+	while (size) {
+		phys_addr_t pa;
+		size_t chunk = min(size, (size_t)(PAGE_SIZE - (addr & (PAGE_SIZE - 1))));
+
+		if (!wind_tr_lookup(addr & PAGE_MASK, &pa))
+			return false;
+		addr += chunk;
+		size -= chunk;
+	}
+	return true;
+}
+
 static bool __read_mm(struct mm_struct *mm, uintptr_t addr, void __user *buffer, size_t size, int mode)
 {
+	bool skip_lock;
+
 	if (!mm || !buffer || !size)
 		return false;
-	/* 长度不设上限: 循环每轮至少前进 1 字节, 翻译失败立刻退出,
-	 * 所以再大的 size 也只跑到目标映射边界为止。只挡地址回绕。 */
 	if (addr + size < addr)
 		return false;
-	/* 持目标 mmap_lock: 不持的话目标 munmap/退出时页表页会被释放并
-	 * 复用, 我们就会把别人的数据当 PTE 解出一个随机物理页再读写 ——
-	 * 这就是"跨进程一跑就崩"的来源。 */
-	kh_mmap_read_lock(mm);
+	skip_lock = (mode == MODE_FAST) && wind_tr_range_cached(addr, size);
+	if (!skip_lock)
+		kh_mmap_read_lock(mm);
 	while (size > 0)
 	{
 		phys_addr_t pa;
@@ -1364,16 +1460,21 @@ static bool __read_mm(struct mm_struct *mm, uintptr_t addr, void __user *buffer,
 		buffer += chunk;
 		size -= chunk;
 	}
-	kh_mmap_read_unlock(mm);
+	if (!skip_lock)
+		kh_mmap_read_unlock(mm);
 	return size == 0;
 }
 static bool __write_mm(struct mm_struct *mm, uintptr_t addr, const void __user *buffer, size_t size, int mode)
 {
+	bool skip_lock;
+
 	if (!mm || !buffer || !size)
 		return false;
 	if (addr + size < addr)
 		return false;
-	kh_mmap_read_lock(mm);
+	skip_lock = (mode == MODE_FAST) && wind_tr_range_cached(addr, size);
+	if (!skip_lock)
+		kh_mmap_read_lock(mm);
 	while (size > 0)
 	{
 		phys_addr_t pa;
@@ -1397,10 +1498,10 @@ static bool __write_mm(struct mm_struct *mm, uintptr_t addr, const void __user *
 		buffer += chunk;
 		size -= chunk;
 	}
-	kh_mmap_read_unlock(mm);
+	if (!skip_lock)
+		kh_mmap_read_unlock(mm);
 	return size == 0;
 }
-/* 自读: 分块走 kvmalloc, 长度不设上限 */
 static bool wind_self_read(uintptr_t src, void __user *dst, size_t size)
 {
 	void *tmp;
@@ -1477,6 +1578,10 @@ bool read_process_memory(struct driver_session *sess, uintptr_t addr, void __use
 	if (wind_tracing())
 		pr_info("wind: rd mm=%px pgd=%px\n", mm, wind_mm_pgd(mm));
 	result = __read_mm(mm, addr, buffer, size, sess->read_mode);
+	if (!result && sess->read_mode == MODE_FAST) {
+		wind_tr_cache_purge();
+		result = __read_mm(mm, addr, buffer, size, sess->read_mode);
+	}
 	if (wind_tracing())
 		pr_info("wind: rd 完成 result=%d\n", (int)result);
 	wind_mmput(mm);
@@ -1494,6 +1599,10 @@ bool write_process_memory(struct driver_session *sess, uintptr_t addr, const voi
 	if (!mm)
 		return false;
 	result = __write_mm(mm, addr, buffer, size, sess->read_mode);
+	if (!result && sess->read_mode == MODE_FAST) {
+		wind_tr_cache_purge();
+		result = __write_mm(mm, addr, buffer, size, sess->read_mode);
+	}
 	wind_mmput(mm);
 	return result;
 }
@@ -1579,34 +1688,116 @@ void session_bind(struct driver_session *sess, pid_t pid)
 {
 	struct pid *pid_struct;
 	struct task_struct *task;
+	struct mm_struct *mm;
+
 	if (!sess)
 		return;
 	wind_map_cache_purge();
+	session_unpin_mm(sess);
 	if (sess->task) {
 		put_task_struct(sess->task);
 		sess->task = NULL;
 	}
 	sess->bound = false;
+	sess->tgid = 0;
 	pid_struct = find_get_pid(pid);
 	if (!pid_struct)
 		return;
-	rcu_read_lock();
-	task = pid_task(pid_struct, PIDTYPE_PID);
-	if (task && task->mm)
-		get_task_struct(task);
-	else
-		task = NULL;
-	rcu_read_unlock();
+	task = get_pid_task(pid_struct, PIDTYPE_PID);
 	put_pid(pid_struct);
 	if (!task)
 		return;
+	/*
+	 * 三重存活判据：只看 task->mm 会把“正在退出”的目标也判成可用
+	 * （PF_EXITING 已置但 exit_mm 还没跑），绑定后 1ms 就失效。
+	 */
+	if (!pid_alive(task) || (READ_ONCE(task->flags) & PF_EXITING)) {
+		put_task_struct(task);
+		return;
+	}
+	mm = get_task_mm(task);
+	if (!mm) {
+		put_task_struct(task);
+		return;
+	}
+	if (!mmget_not_zero(mm)) {
+		wind_mmput(mm);
+		put_task_struct(task);
+		return;
+	}
+	/* 两份引用都还回去：本模块不长期 pin mm，每次操作由 session_get_mm 现取 */
+	wind_mmput(mm);
+	wind_mmput(mm);
 	sess->task = task;
+	sess->tgid = pid;
 	sess->bound = true;
+	wind_tr_cache_purge();
+}
+
+/*
+ * 惰性校验 + 自愈：目标死了就地拆会话，让后续 BIND 能干净重来。
+ * 注意这里不长期持有 mm：长时间 pin 住一个已死进程的 mm 会把它的整个
+ * 地址空间（页表 + 所有匿名页）永久留在内存里，反复 -9 直接 OOM。
+ */
+bool session_revalidate(struct driver_session *sess)
+{
+	struct task_struct *task;
+	struct mm_struct *mm;
+
+	if (!sess || !sess->bound)
+		return false;
+	if (!sess->task)
+		goto dead;
+
+	task = sess->task;
+	if (!pid_alive(task) || (READ_ONCE(task->flags) & PF_EXITING))
+		goto dead;
+
+	mm = get_task_mm(task);
+	if (!mm)
+		goto dead;               /* exit_mm 已跑：地址空间没了 */
+	if (!mmget_not_zero(mm)) {
+		wind_mmput(mm);
+		goto dead;
+	}
+	wind_mmput(mm);                  /* 放掉 mmget_not_zero 的那份，只留 get_task_mm 的 */
+	if (sess->mm_pin != mm) {
+		if (sess->mm_pin)
+			wind_mmput(sess->mm_pin);   /* 放掉过期的缓存引用 */
+		sess->mm_pin = mm;              /* 接管 get_task_mm 给的那份 */
+	} else {
+		/* 还是同一个 mm：新取的那份直接还掉，继续用已有缓存引用 */
+		wind_mmput(mm);
+	}
+	return true;
+
+dead:
+	/*
+	 * 这里只判定、不拆会话：调用方（entry.c）需要先用旧的 sess->tgid
+	 * 去清各个子系统里按 pid 记死的状态，然后再 session_reset()。
+	 */
+	return false;
+}
+
+/* 拆会话但保留结构体本身：避免与并发请求之间出现 kfree 造成的 UAF */
+void session_reset(struct driver_session *sess)
+{
+	if (!sess)
+		return;
+	session_unpin_mm(sess);
+	if (sess->task) {
+		put_task_struct(sess->task);
+		sess->task = NULL;
+	}
+	sess->bound = false;
+	sess->tgid = 0;
+	wind_tr_cache_purge();
 }
 void session_destroy(struct driver_session *sess)
 {
 	if (!sess)
 		return;
+	session_unpin_mm(sess);
 	if (sess->task) {
 		put_task_struct(sess->task);
 		sess->task = NULL;

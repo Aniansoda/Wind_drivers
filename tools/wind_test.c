@@ -1,7 +1,7 @@
 /*
  * wind_test.c — Wind_driver 用户态完整功能测试程序
  *
- * 通过 netlink (默认 unit 29) 与 wind.ko 通信, 覆盖驱动全部 OP。
+ * 通过 prctl hook (opt=0x5744) 与 wind.ko 通信, 覆盖驱动全部 OP。
  * 纯 C / POSIX, 无 Android 依赖; 可交叉编译成 arm64 ELF 直接 push 到设备跑。
  *
  * 用法:
@@ -23,15 +23,21 @@
 #include <stdbool.h>
 #include <unistd.h>
 #include <errno.h>
-#include <sys/socket.h>
+#include <sys/syscall.h>
+#include <sys/ioctl.h>
 #include <sys/types.h>
-#include <linux/netlink.h>
 
 /* ===================== 协议常量 (与 kernel/comm.h 对齐) ===================== */
 
 #define WIND_OP_BASE    0x574E0000u
-#define WIND_NL_MAGIC   0x574E4C31u
-#define WIND_NL_UNIT    29
+#define WIND_HOOK_OPT       0x5744u
+#define WIND_CHAN_FD        0x5745u
+#define WIND_RT_FD_BASE     0x5A0u
+#define WIND_RT_FD_PROBE    (WIND_RT_FD_BASE + 0xFFu)
+
+struct wind_ioctl_hdr { uint32_t pid, pad; uint64_t a, b, c; };
+#define WIND_HOOK_PROBE_OP  0xFFFFFFFFu
+#define WIND_HOOK_PROBE_MAGIC 0x57444F4Eu
 
 enum {
     OP_BIND            = WIND_OP_BASE + 0x01,
@@ -47,10 +53,6 @@ enum {
     OP_UNHIDE_ALL      = WIND_OP_BASE + 0x0B,
     OP_KGSL_HIDE       = WIND_OP_BASE + 0x0E,
     OP_KGSL_HOOK       = WIND_OP_BASE + 0x0F,
-    OP_GYRO_INSTALL    = WIND_OP_BASE + 0x10,
-    OP_GYRO_REMOVE     = WIND_OP_BASE + 0x11,
-    OP_GYRO_SET        = WIND_OP_BASE + 0x12,
-    OP_GYRO_ENABLE     = WIND_OP_BASE + 0x13,
 
     OP_WRPBP_SET           = WIND_OP_BASE + 0x26,
     OP_WRPBP_REMOVE        = WIND_OP_BASE + 0x27,
@@ -60,10 +62,14 @@ enum {
     OP_WRPBP_CLEAR_RECORDS = WIND_OP_BASE + 0x2B,
     OP_WRPBP_SET_FREGS     = WIND_OP_BASE + 0x56,
 
-    OP_GYRO_STOP   = WIND_OP_BASE + 0x2C,
-    OP_GYRO_RESUME = WIND_OP_BASE + 0x2D,
 
     OP_STATS = WIND_OP_BASE + 0x33,
+
+    /* uprobe 陀螺仪（libsensorservice.so，KS 移植版） */
+    OP_KSGYRO_SETUP   = WIND_OP_BASE + 0x73,
+    OP_KSGYRO_MOTION  = WIND_OP_BASE + 0x74,
+    OP_KSGYRO_GET     = WIND_OP_BASE + 0x75,
+    OP_KSGYRO_DISABLE = WIND_OP_BASE + 0x76,
 
     OP_CLONEBP_SET           = WIND_OP_BASE + 0x40,
     OP_CLONEBP_REMOVE        = WIND_OP_BASE + 0x41,
@@ -119,12 +125,6 @@ enum { BP_LEN_1 = 1, BP_LEN_2 = 2, BP_LEN_4 = 4, BP_LEN_8 = 8 };
 
 /* ===================== 协议结构体 (与 kernel/comm.h 对齐) ===================== */
 
-typedef struct _WIND_NL_MSG {
-    uint32_t magic;
-    uint32_t op;
-    uint64_t arg;
-    int64_t  result;
-} WIND_NL_MSG;
 
 typedef struct _COPY_MEMORY {
     int32_t    pid;
@@ -153,9 +153,37 @@ typedef struct _BATCH_REQUEST {
 
 typedef struct _MODE_REQUEST { uint32_t mode; } MODE_REQUEST;
 
-typedef struct _GYRO_REQUEST {
-    uint32_t rx, ry, rz;
-} GYRO_REQUEST;
+/* 与 kernel/ks_abi.h 一一对应，尺寸断言在那一侧 */
+#define KS_GYRO_ABI_VERSION     1
+#define KS_GYRO_SENSOR_TYPE_GYRO 4   /* SensorEvent.sensor: 陀螺仪 = 4 */
+#define KS_GYRO_API_AIDL        0
+#define KS_GYRO_API_HIDL        1
+
+typedef struct _KS_GYRO_SETUP_REQ {
+    uint32_t version;           /* == KS_GYRO_ABI_VERSION        */
+    uint32_t convert_offset;    /* SensorEvent 里数据偏移        */
+    uint32_t sensor_api;        /* 0=AIDL 1=HIDL                 */
+    uint32_t result;            /* 出参: 安装结果                */
+} KS_GYRO_SETUP_REQ;
+
+typedef struct _KS_GYRO_MOTION_REQ {
+    uint32_t x;                 /* float 位模式                 */
+    uint32_t y;
+    uint32_t enabled;           /* 0 = 停止注入                 */
+    uint32_t result;            /* 出参                         */
+} KS_GYRO_MOTION_REQ;
+
+typedef struct _KS_GYRO_STATE {
+    uint8_t  registered;
+    uint8_t  motion_enabled;
+    uint16_t sensor_api;
+    uint32_t convert_offset;
+    uint32_t raw_x_bits;
+    uint32_t raw_y_bits;
+    uint64_t captured_events;
+    uint32_t result;
+    uint32_t reserved;
+} KS_GYRO_STATE;
 
 typedef struct _CLONEBP_TIMING_CONFIG {
     uint32_t mode;
@@ -201,7 +229,13 @@ typedef struct _CLONEBP_RECORD {
     uint64_t hit_addr;
     uint32_t hits;
     uint32_t reserved;
+    uint64_t regs[33];
 } CLONEBP_RECORD;
+
+typedef struct _CLONEBP_SLOT_REQUEST {
+    uint32_t pid;
+    uint32_t slot;
+} CLONEBP_SLOT_REQUEST;
 
 typedef struct _CLONEBP_SET_RECORD_REQUEST {
     uint32_t pid;
@@ -389,68 +423,31 @@ typedef struct _WIND_MAP_STATS {
     uint64_t tr_misses;
 } WIND_MAP_STATS;
 
-/* ===================== netlink 通道 ===================== */
+/* ===================== prctl hook 通道 ===================== */
 
-static int nl_fd = -1;
-static uint32_t nl_seq = 1;
+static int nl_fd = 0;
 
 static int nl_open(void)
 {
-    struct sockaddr_nl sa;
+    long r = ioctl((int)WIND_RT_FD_PROBE, 0UL, 0UL);
 
-    nl_fd = socket(AF_NETLINK, SOCK_RAW, WIND_NL_UNIT);
-    if (nl_fd < 0) {
-        fprintf(stderr, "socket(AF_NETLINK,%d) 失败: %s\n", WIND_NL_UNIT, strerror(errno));
+    if (r != (long)WIND_HOOK_PROBE_MAGIC) {
+        fprintf(stderr, "prctl hook 探测失败 (r=%ld)，驱动未加载或通道未就绪\n", r);
+        nl_fd = -1;
         return -1;
     }
-    memset(&sa, 0, sizeof(sa));
-    sa.nl_family = AF_NETLINK;
-    sa.nl_pid    = getpid();
-    if (bind(nl_fd, (struct sockaddr *)&sa, sizeof(sa)) < 0) {
-        fprintf(stderr, "bind netlink 失败: %s\n", strerror(errno));
-        return -1;
-    }
+    nl_fd = 0;
     return 0;
 }
 
-/* 发送一条 OP, 返回内核回填的 result (dispatch 返回值) */
 static long nl_call(uint32_t op, uint64_t arg)
 {
-    struct {
-        struct nlmsghdr nlh;
-        WIND_NL_MSG      m;
-    } req;
-    char rbuf[512];
-    struct sockaddr_nl dst;
-    ssize_t n;
+    struct wind_ioctl_hdr h;
 
-    memset(&req, 0, sizeof(req));
-    req.nlh.nlmsg_len  = NLMSG_LENGTH(sizeof(WIND_NL_MSG));
-    req.nlh.nlmsg_type = 0;
-    req.nlh.nlmsg_flags= 0;
-    req.nlh.nlmsg_seq  = nl_seq++;
-    req.nlh.nlmsg_pid  = getpid();
-    req.m.magic = WIND_NL_MAGIC;
-    req.m.op    = op;
-    req.m.arg   = arg;
-    req.m.result= -1;
-
-    memset(&dst, 0, sizeof(dst));
-    dst.nl_family = AF_NETLINK;
-
-    if (sendto(nl_fd, &req, req.nlh.nlmsg_len, 0,
-               (struct sockaddr *)&dst, sizeof(dst)) < 0) {
-        fprintf(stderr, "  sendto op=0x%08x 失败: %s\n", op, strerror(errno));
-        return -errno;
-    }
-
-    n = recv(nl_fd, rbuf, sizeof(rbuf), 0);
-    if (n < (ssize_t)NLMSG_LENGTH(sizeof(WIND_NL_MSG))) {
-        fprintf(stderr, "  recv op=0x%08x 失败/超短: n=%zd (%s)\n", op, n, strerror(errno));
-        return -errno;
-    }
-
-    return ((WIND_NL_MSG *)NLMSG_DATA((struct nlmsghdr *)rbuf))->result;
+    memset(&h, 0, sizeof(h));
+    h.pid = (uint32_t)getpid();
+    h.a = arg;
+    return ioctl((int)(WIND_RT_FD_BASE + (op & 0xFFu)), (unsigned long)&h, 0UL);
 }
 
 /* ===================== 参数解析 helper ===================== */
@@ -961,19 +958,34 @@ static int selftest(const char *pidstr)
     r = nl_call(OP_KGSL_HOOK, 0);         print_ret("kgsl-hook", r);
     r = nl_call(OP_KGSL_HIDE, (uint64_t)(long)pid); print_ret("kgsl-hide", r);
 
-    r = nl_call(OP_GYRO_INSTALL, (uint64_t)(long)pid); print_ret("gyro-install", r);
     {
-        GYRO_REQUEST gr;
-        gr.rx = parse_fbits("0.0");
-        gr.ry = parse_fbits("0.0");
-        gr.rz = parse_fbits("0.0");
-        r = nl_call(OP_GYRO_SET, (uint64_t)&gr);
+        KS_GYRO_SETUP_REQ gs;
+        memset(&gs, 0, sizeof(gs));
+        gs.version = KS_GYRO_ABI_VERSION;
+        gs.convert_offset = 0x18;      /* AIDL SensorEvent 数据偏移 */
+        gs.sensor_api = KS_GYRO_API_AIDL;
+        r = nl_call(OP_KSGYRO_SETUP, (uint64_t)&gs);
+        print_ret("gyro-setup", r);
+        printf("  result=%d\n", (int32_t)gs.result);
+        if (gs.result == 0) {
+            KS_GYRO_MOTION_REQ gm;
+            KS_GYRO_STATE st;
+            memset(&gm, 0, sizeof(gm));
+            gm.x = parse_fbits("0.0");
+            gm.y = parse_fbits("0.0");
+            gm.enabled = 1;
+            r = nl_call(OP_KSGYRO_MOTION, (uint64_t)&gm);
+            print_ret("gyro-motion", r);
+            r = nl_call(OP_KSGYRO_GET, (uint64_t)&st);
+            print_ret("gyro-get", r);
+            if (r >= 0)
+                printf("  registered=%u motion=%u api=%u cap=%llu\n",
+                       st.registered, st.motion_enabled, st.sensor_api,
+                       (unsigned long long)st.captured_events);
+            r = nl_call(OP_KSGYRO_DISABLE, 0);
+            print_ret("gyro-disable", r);
+        }
     }
-    print_ret("gyro-set", r);
-    r = nl_call(OP_GYRO_ENABLE, 1);       print_ret("gyro-enable 1", r);
-    r = nl_call(OP_GYRO_STOP, 0);         print_ret("gyro-stop", r);
-    r = nl_call(OP_GYRO_RESUME, 0);       print_ret("gyro-resume", r);
-    r = nl_call(OP_GYRO_REMOVE, 0);       print_ret("gyro-remove", r);
 
     /* WRP 子弹追踪 (占位地址, 验证通道与返回值) */
     r = cmd_wrpbp_set("0", "0x7000000000", "8", "3", "7", "0", "0");
@@ -1050,11 +1062,10 @@ static void usage(const char *argv0)
 "  unhide-all                     撤销所有隐藏\n"
 "  kgsl-hook                      安装 kgsl 隐藏 hook\n"
 "  kgsl-hide <pid>                登记 kgsl 隐藏 pid\n"
-"  gyro-install <pid>             安装陀螺仪 hook\n"
-"  gyro-remove                    卸载陀螺仪 hook\n"
-"  gyro-set <rx> <ry> <rz>        设三轴角速度 (float 或 0x 位模式)\n"
-"  gyro-enable <0|1>              开关陀螺仪篡改\n"
-"  gyro-stop / gyro-resume        暂停/恢复\n"
+"  gyro-setup <offset> [aidl|hidl] 装 uprobe 钩子 (offset = SensorEvent 数据偏移)\n"
+"  gyro-motion <x> <y> [enable]   注入角速度 (float 或 0x 位模式)\n"
+"  gyro-get                       读钩子状态\n"
+"  gyro-disable                   摘掉钩子\n"
 "  wrpbp-set <pid> <addr> <len> <type> <comp> <fregbase> <fregmask>\n"
 "  wrpbp-remove / wrpbp-config / wrpbp-records <idx> / wrpbp-clear-records\n"
 "  wrpbp-set-vec <idx> <enable> <x> <y> <z> <mask>\n"
@@ -1117,16 +1128,35 @@ int main(int argc, char **argv)
     else if (!strcmp(cmd, "unhide-all")) r = nl_call(OP_UNHIDE_ALL, 0);
     else if (!strcmp(cmd, "kgsl-hook")) r = nl_call(OP_KGSL_HOOK, 0);
     else if (!strcmp(cmd, "kgsl-hide")) r = nl_call(OP_KGSL_HIDE, (uint64_t)(long)atoi(argv[2]));
-    else if (!strcmp(cmd, "gyro-install")) r = nl_call(OP_GYRO_INSTALL, (uint64_t)(long)atoi(argv[2]));
-    else if (!strcmp(cmd, "gyro-remove")) r = nl_call(OP_GYRO_REMOVE, 0);
-    else if (!strcmp(cmd, "gyro-set")) {
-        GYRO_REQUEST gr;
-        gr.rx = parse_fbits(argv[2]); gr.ry = parse_fbits(argv[3]); gr.rz = parse_fbits(argv[4]);
-        r = nl_call(OP_GYRO_SET, (uint64_t)&gr);
+    else if (!strcmp(cmd, "gyro-setup")) {
+        KS_GYRO_SETUP_REQ gs;
+        memset(&gs, 0, sizeof(gs));
+        gs.version = KS_GYRO_ABI_VERSION;
+        gs.convert_offset = (uint32_t)strtoul(argv[2], NULL, 0);
+        gs.sensor_api = (argc > 3 && !strcmp(argv[3], "hidl"))
+                        ? KS_GYRO_API_HIDL : KS_GYRO_API_AIDL;
+        r = nl_call(OP_KSGYRO_SETUP, (uint64_t)&gs);
+        printf("result=%d\n", (int32_t)gs.result);
     }
-    else if (!strcmp(cmd, "gyro-enable")) r = nl_call(OP_GYRO_ENABLE, (uint64_t)atoi(argv[2]));
-    else if (!strcmp(cmd, "gyro-stop")) r = nl_call(OP_GYRO_STOP, 0);
-    else if (!strcmp(cmd, "gyro-resume")) r = nl_call(OP_GYRO_RESUME, 0);
+    else if (!strcmp(cmd, "gyro-motion")) {
+        KS_GYRO_MOTION_REQ gm;
+        memset(&gm, 0, sizeof(gm));
+        gm.x = parse_fbits(argv[2]); gm.y = parse_fbits(argv[3]);
+        gm.enabled = (argc > 4) ? (uint32_t)atoi(argv[4]) : 1;
+        r = nl_call(OP_KSGYRO_MOTION, (uint64_t)&gm);
+        printf("result=%d\n", (int32_t)gm.result);
+    }
+    else if (!strcmp(cmd, "gyro-get")) {
+        KS_GYRO_STATE st;
+        memset(&st, 0, sizeof(st));
+        r = nl_call(OP_KSGYRO_GET, (uint64_t)&st);
+        if (r >= 0)
+            printf("registered=%u motion=%u api=%u offset=0x%x raw=(0x%x,0x%x) cap=%llu result=%d\n",
+                   st.registered, st.motion_enabled, st.sensor_api,
+                   st.convert_offset, st.raw_x_bits, st.raw_y_bits,
+                   (unsigned long long)st.captured_events, (int32_t)st.result);
+    }
+    else if (!strcmp(cmd, "gyro-disable")) r = nl_call(OP_KSGYRO_DISABLE, 0);
     else if (!strcmp(cmd, "wrpbp-set")) r = cmd_wrpbp_set(argv[2],argv[3],argv[4],argv[5],argv[6],argv[7],argv[8]);
     else if (!strcmp(cmd, "wrpbp-remove")) r = nl_call(OP_WRPBP_REMOVE, 0);
     else if (!strcmp(cmd, "wrpbp-config")) r = cmd_wrpbp_config();

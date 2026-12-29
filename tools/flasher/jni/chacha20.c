@@ -1,4 +1,3 @@
-/* ChaCha20 (RFC 7539) — 只做 XOR 流, 自带实现不依赖 openssl */
 #include <string.h>
 #include "chacha20.h"
 
@@ -61,7 +60,7 @@ void chacha20_xor(uint8_t *data, size_t len,
 		  const uint8_t key[32], const uint8_t nonce[12])
 {
 	uint8_t ks[64];
-	uint32_t counter = 1;   /* 0 号块留给未来做 MAC */
+	uint32_t counter = 1;
 	size_t off = 0;
 
 	while (off < len) {

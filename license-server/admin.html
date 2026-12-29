@@ -1,0 +1,215 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>wind 授权后台</title>
+<style>
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+body{margin:0;padding:12px 12px 40px;font:15px/1.5 -apple-system,system-ui,"PingFang SC",sans-serif;
+  background:#0f1216;color:#dfe6ee}
+h1{font-size:18px;margin:0 0 10px;display:flex;justify-content:space-between;align-items:center}
+h2{font-size:14px;margin:18px 0 8px;color:#8fb7e8;font-weight:600}
+.card{background:#161b22;border:1px solid #232c37;border-radius:12px;padding:12px;margin-bottom:12px}
+.row{display:flex;gap:8px;flex-wrap:wrap}
+.row>*{flex:1 1 140px;min-width:0}
+label{display:block;font-size:12px;color:#8b98a8;margin:8px 0 3px}
+input,select,button,textarea{width:100%;padding:10px;border-radius:10px;border:1px solid #2b3644;
+  background:#0d1117;color:#e6edf3;font-size:15px;font-family:inherit}
+button{background:#1f6feb;border-color:#1f6feb;font-weight:600;margin-top:10px}
+button.g{background:#21262d;border-color:#30363d;font-weight:500}
+button.d{background:#8b2c2c;border-color:#8b2c2c}
+button.sm{width:auto;margin:4px 6px 0 0;padding:6px 10px;font-size:12px;border-radius:8px}
+.metric{display:flex;gap:8px;flex-wrap:wrap}
+.metric>div{flex:1 1 70px;background:#0d1117;border:1px solid #232c37;border-radius:10px;padding:8px;text-align:center}
+.metric b{display:block;font-size:18px}
+.metric span{font-size:11px;color:#8b98a8}
+.item{background:#0d1117;border:1px solid #232c37;border-radius:10px;padding:10px;margin-bottom:8px}
+.item .top{display:flex;justify-content:space-between;gap:8px;align-items:baseline}
+.tok{font-family:ui-monospace,Menlo,monospace;font-size:11px;word-break:break-all;color:#9fd4ff;
+  background:#11161d;border:1px dashed #2b3644;border-radius:8px;padding:7px;margin:7px 0;display:block}
+.badge{padding:2px 8px;border-radius:999px;font-size:11px;white-space:nowrap}
+.ok{background:#1b3a24;color:#5ddc8a}.warn{background:#3d3115;color:#e3b341}
+.bad{background:#3d1a1a;color:#f47c7c}.mute{background:#232a33;color:#93a1b1}
+.tiny{font-size:11px;color:#7d8a99}
+.msg{padding:9px 12px;border-radius:10px;margin-bottom:10px;font-size:13px;display:none}
+.msg.e{display:block;background:#3d1a1a;color:#ffb4b4}
+.msg.i{display:block;background:#16324a;color:#a8d5ff}
+.mask{position:fixed;inset:0;background:#000a;display:none;align-items:center;justify-content:center;padding:16px}
+.mask.on{display:flex}
+.sheet{background:#161b22;border:1px solid #2b3644;border-radius:14px;padding:16px;max-width:520px;width:100%}
+</style>
+</head>
+<body>
+<h1>wind 授权后台 <button class="g sm" onclick="logout()">断开</button></h1>
+<div id="msg" class="msg"></div>
+
+<div class="card" id="login">
+  <label>后台地址</label><input id="base" placeholder="http://101.200.134.165">
+  <label>API Token</label><input id="token" type="password" placeholder="在服务器执行 python3 app.py --show-api-token">
+  <button onclick="connect()">连接</button>
+  <div class="tiny" style="margin-top:8px">Token 只存在本机 localStorage，不会发给第三方。</div>
+</div>
+
+<div id="app" style="display:none">
+  <div class="card"><div class="metric" id="stats"></div></div>
+
+  <div class="card">
+    <h2>生成授权</h2>
+    <div class="row">
+      <div><label>档位</label><select id="tier">
+        <option value="1">1 个月 · 30 天</option><option value="3">3 个月 · 90 天</option>
+        <option value="6">6 个月 · 180 天</option><option value="12" selected>12 个月 · 365 天</option>
+        <option value="custom">自定义</option></select></div>
+      <div><label>自定义天数</label><input id="cdays" inputmode="numeric" placeholder="选自定义才填"></div>
+      <div><label>数量</label><input id="count" value="1" inputmode="numeric"></div>
+    </div>
+    <div class="row">
+      <div><label>生效时间</label><select id="smode"><option value="now">立即</option>
+        <option value="at">指定</option></select></div>
+      <div><label>指定时刻</label><input id="sat" type="datetime-local"></div>
+    </div>
+    <div class="row">
+      <div><label>客户 / 备注名</label><input id="customer" placeholder="张三-小米14"></div>
+      <div><label>设备码（可选）</label><input id="hwid" placeholder="SN / 机器码"></div>
+    </div>
+    <label>内部备注</label><input id="note" placeholder="渠道、付款方式">
+    <button onclick="gen()">生成</button>
+  </div>
+
+  <div class="card">
+    <h2>密钥列表</h2>
+    <div class="row">
+      <div><input id="q" placeholder="搜索 客户/备注/设备码/ID/串" oninput="load()"></div>
+      <div><select id="st" onchange="load()"><option value="all">全部</option>
+        <option value="active">生效中</option><option value="expired">已到期</option>
+        <option value="revoked">已吊销</option></select></div>
+    </div>
+    <div id="list" style="margin-top:10px"></div>
+    <button class="g" onclick="exportCsv()">导出 CSV</button>
+  </div>
+</div>
+
+<div class="mask" id="mask" onclick="if(event.target===this)closeSheet()">
+  <div class="sheet">
+    <h2 style="margin-top:0">新授权</h2>
+    <div id="out"></div>
+    <button onclick="closeSheet()">关闭</button>
+  </div>
+</div>
+
+<script>
+var S={base:"",token:"",keys:[]};
+var $=function(id){return document.getElementById(id)};
+function msg(t,cls){var m=$("msg");m.className="msg "+cls;m.textContent=t;
+  if(t)setTimeout(function(){m.className="msg"},5000)}
+function api(path,body){
+  var url=S.base+path;
+  var opt={headers:{"Authorization":"Bearer "+S.token}};
+  if(body!==undefined){opt.method="POST";opt.headers["Content-Type"]="application/json";
+    opt.body=JSON.stringify(body)}
+  return fetch(url,opt).then(function(r){
+    if(r.status===401)throw new Error("Token 不对或已重置");
+    return r.json()}).then(function(j){
+    if(!j.ok)throw new Error(j.error||"请求失败");
+    return j});
+}
+var DEF = (location.protocol==="file:") ? "http://101.200.134.165" : location.origin;
+function connect(){
+  var b=$("base").value.trim().replace(/\/$/,"");
+  if(!b)b=DEF;
+  S.base=b;S.token=$("token").value.trim();
+  if(!S.token)return msg("请填 API Token","e");
+  api("/api/stats").then(function(){
+    localStorage.setItem("windlic_base",S.base);
+    localStorage.setItem("windlic_token",S.token);
+    $("login").style.display="none";$("app").style.display="";
+    load();stats()}).catch(function(e){msg(e.message,"e")});
+}
+function logout(){localStorage.removeItem("windlic_token");location.reload()}
+function stats(){
+  api("/api/stats").then(function(j){
+    $("stats").innerHTML=
+      "<div><b>"+j.total+"</b><span>总卡</span></div>"+
+      "<div><b>"+j.active+"</b><span>生效中</span></div>"+
+      "<div><b>"+j.expiring7+"</b><span>7天内到期</span></div>"+
+      "<div><b>"+j.expired+"</b><span>已到期</span></div>"+
+      "<div><b>"+j.revoked+"</b><span>已吊销</span></div>"});
+}
+function load(){
+  var q=encodeURIComponent($("q").value.trim()),st=$("st").value;
+  api("/api/keys?q="+q+"&st="+st).then(function(j){
+    S.keys=j.keys;
+    if(!j.keys.length){$("list").innerHTML='<div class="tiny">没有记录</div>';return}
+    $("list").innerHTML=j.keys.map(function(k){
+      var cls=k.state==="revoked"?"bad":(k.state==="expired"?"mute":
+              (k.remaining_days<=7?"warn":"ok"));
+      var txt=k.state==="revoked"?"已吊销":(k.state==="expired"?"已到期":k.remaining_days+" 天");
+      return '<div class="item"><div class="top"><b>'+(k.customer||"未命名")+
+        '</b><span class="badge '+cls+'">'+txt+'</span></div>'+
+        '<div class="tiny">#'+k.key_id+' · '+(k.tier?k.tier+" 个月":"自定义")+' · '+
+        k.days+' 天 · 到期 '+k.expire_local+(k.hwid?" · 设备 "+k.hwid:"")+
+        (k.extend_cnt?" · 续费 "+k.extend_cnt+" 次":"")+'</div>'+
+        '<span class="tok">'+k.token+'</span>'+
+        '<button class="g sm" onclick="cp(\''+k.token+'\')">复制</button>'+
+        '<button class="g sm" onclick="ext('+k.key_id+')">续费</button>'+
+        (k.state==="revoked"
+          ?'<button class="g sm" onclick="op('+k.key_id+',\'restore\')">恢复</button>'
+          :'<button class="d sm" onclick="op('+k.key_id+',\'revoke\')">吊销</button>')+
+        '<button class="d sm" onclick="op('+k.key_id+',\'delete\')">删除</button>'+
+        '</div>'}).join("");
+  }).catch(function(e){msg(e.message,"e")});
+}
+function gen(){
+  var t=$("tier").value,d={};
+  if(t==="custom")d.days=parseInt($("cdays").value||"0",10); else d.tier=parseInt(t,10);
+  d.count=parseInt($("count").value||"1",10);
+  d.customer=$("customer").value.trim();d.hwid=$("hwid").value.trim();
+  d.note=$("note").value.trim();
+  if($("smode").value==="at"&&$("sat").value){
+    d.start_ts=Math.floor(new Date($("sat").value).getTime()/1000)}
+  api("/api/new",d).then(function(j){
+    $("out").innerHTML=j.keys.map(function(k){
+      return '<div class="tiny">#'+k.key_id+' · '+k.days+' 天 · 到期 '+k.expire_local+'</div>'+
+        '<span class="tok">'+k.token+'</span>'}).join("");
+    $("mask").classList.add("on");
+    load();stats()}).catch(function(e){msg(e.message,"e")});
+}
+function closeSheet(){$("mask").classList.remove("on")}
+function cp(t){navigator.clipboard?navigator.clipboard.writeText(t).then(function(){msg("已复制","i")})
+  :(function(){var i=document.createElement("textarea");i.value=t;document.body.appendChild(i);
+    i.select();document.execCommand("copy");i.remove();msg("已复制","i")})()}
+function ext(id){
+  var a=prompt("续费天数档位：1/3/6/12 个月，或直接输入天数","3");
+  if(!a)return;
+  var d={key_id:id},n=parseInt(a,10);
+  if(n===1||n===3||n===6||n===12){d.tier=n;d.days=0}else{d.days=n}
+  d.mode=confirm("确定=叠加到原到期日；取消=从今天重算")?"append":"now";
+  api("/api/extend",d).then(function(j){msg("已续费，新到期 "+j.expire_local,"i");load();stats()})
+    .catch(function(e){msg(e.message,"e")});
+}
+function op(id,what){
+  var names={revoke:"吊销",restore:"恢复",delete:"删除"};
+  if(!confirm("确认"+names[what]+" #"+id+"？"))return;
+  api("/api/"+what,{key_id:id}).then(function(){msg("已"+names[what],"i");load();stats()})
+    .catch(function(e){msg(e.message,"e")});
+}
+function exportCsv(){
+  var rows=[["key_id","token","tier","days","expire_local","customer","hwid","note","state"]];
+  S.keys.forEach(function(k){rows.push([k.key_id,k.token,k.tier,k.days,k.expire_local,
+    k.customer,k.hwid,k.note,k.state])});
+  var csv="\ufeff"+rows.map(function(r){return r.map(function(x){
+    return '"'+String(x==null?"":x).replace(/"/g,'""')+'"'}).join(",")}).join("\n");
+  var a=document.createElement("a");
+  a.href=URL.createObjectURL(new Blob([csv],{type:"text/csv"}));
+  a.download="windlic.csv";a.click();
+}
+(function(){
+  var b=localStorage.getItem("windlic_base"),t=localStorage.getItem("windlic_token");
+  $("base").value=b||DEF; if(t)$("token").value=t;
+  if(t&&b){S.base=b;S.token=t;api("/api/stats").then(function(){
+    $("login").style.display="none";$("app").style.display="";load();stats()}).catch(function(){})}
+})();
+</script>
+</body>
+</html>

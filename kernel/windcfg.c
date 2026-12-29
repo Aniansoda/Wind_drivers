@@ -16,7 +16,6 @@ static bool cfg_hide_pid = true;
 static bool cfg_hide_gpu = true;
 static bool cfg_oppo_backdoor = true;
 static bool cfg_force_load = true;
-static bool cfg_gyro = true;
 static char *cfg_ko_path = "/data/local/tmp/wind.ko";
 static char *cfg_oppo_procs = "oplus_mem,oplus_nvme,oplus_health,oplus_vooc,"
 			      "hmbird_pid,hmbird_tgid,hbp_pid,onepower";
@@ -25,7 +24,6 @@ module_param_named(hide_pid, cfg_hide_pid, bool, 0444);
 module_param_named(hide_gpu, cfg_hide_gpu, bool, 0444);
 module_param_named(oppo_backdoor, cfg_oppo_backdoor, bool, 0444);
 module_param_named(force_load, cfg_force_load, bool, 0444);
-module_param_named(gyro, cfg_gyro, bool, 0444);
 module_param_named(ko_path, cfg_ko_path, charp, 0444);
 module_param_named(oppo_procs, cfg_oppo_procs, charp, 0444);
 static bool  g_gpu_hooked;
@@ -33,10 +31,6 @@ static pid_t g_bound_tgid;
 bool windcfg_hide_driver_on(void)
 {
 	return cfg_hide_driver;
-}
-bool windcfg_gyro_on(void)
-{
-	return cfg_gyro;
 }
 static const char *const g_wind_keep_pids[] = {
 	"system_server", "zygote", "zygote64", "surfaceflinger", "installd",
@@ -144,9 +138,9 @@ static void windcfg_hide_oppo_procs(void)
 int windcfg_init(void)
 {
 	pr_info("[wind-cfg] hide_driver=%d hide_pid=%d hide_gpu=%d "
-		"oppo_backdoor=%d force_load=%d gyro=%d\n",
+		"oppo_backdoor=%d force_load=%d\n",
 		(int)cfg_hide_driver, (int)cfg_hide_pid, (int)cfg_hide_gpu,
-		(int)cfg_oppo_backdoor, (int)cfg_force_load, (int)cfg_gyro);
+		(int)cfg_oppo_backdoor, (int)cfg_force_load);
 	if (cfg_hide_driver && cfg_ko_path && cfg_ko_path[0]) {
 		int ret = hide_file(cfg_ko_path);
 		pr_info("[wind-cfg] hide_file(%s)=%d\n", cfg_ko_path, ret);

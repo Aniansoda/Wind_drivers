@@ -10,7 +10,6 @@ extern bool g_wind_unloading;
 #include <linux/slab.h>
 #include <linux/mm.h>
 #include <linux/sched.h>
-/* 4.9 没有 linux/sched/mm.h（4.11 才拆出去），统一用版本宏兜住 */
 #include <linux/version.h>
 #if (LINUX_VERSION_CODE >= KERNEL_VERSION(4, 11, 0))
 #include <linux/sched/mm.h>
@@ -21,6 +20,7 @@ extern bool g_wind_unloading;
 #include <linux/uaccess.h>
 #include <linux/kprobes.h>
 #include <linux/kallsyms.h>
+#include "resolve.h"
 #include <linux/pid.h>
 #include <linux/version.h>
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 8, 0)
@@ -352,7 +352,7 @@ static int ph_probe_install_asm(void)
 	unsigned long addr, after;
 	u32 orig, bjmp, bentry;
 	int r;
-	addr = wind_kallsyms_lookup_name("el0t_64_sync_handler");
+	addr = wind_resolve_sym("el0t_64_sync_handler");
 	if (!addr) {
 		pr_err("[pagehook] probe1: 查不到 el0t_64_sync_handler\n");
 		return -ENOENT;
@@ -428,7 +428,7 @@ static int ph_probe_set(const char *val, const struct kernel_param *kp)
 }
 static int ph_probe_get(char *buf, const struct kernel_param *kp)
 {
-	return sysfs_emit(buf, "%d\n", ph_probe_state);
+	return scnprintf(buf, PAGE_SIZE, "%d\n", ph_probe_state);
 }
 static const struct kernel_param_ops ph_probe_ops = {
 	.set = ph_probe_set,

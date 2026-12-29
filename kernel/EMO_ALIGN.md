@@ -61,6 +61,12 @@ rearm(pid, slot) = 上面 add 里的页表操作，用于命中后重新上膛
 
 本机没有 wind.ko 的内核构建树（需要对应内核源码 + 配置），所以做了两步验证：
 
+> 现在 CI 会在带 `WIND_FULL_EMU=1` 的条目里真正编译 `ext/`（含 `emo_vm` / `emo_blob`），
+> 编译期 ISA 由 `kernel/Makefile` 抬到 `-march=armv8.5-a` 并用 `-Xclang -target-feature`
+> 逐项打开 `+fullfp16/+fp16fml/+dotprod/+i8mm/+bf16/+crc/+lse/+sha3`；
+> `fullfp16` 不能写进 `-march=`（那是 LLVM 内部 feature 名，clang 一律拒绝）。
+> 所以本节的手工验证只剩 clonebp 语义那部分，编译问题由 CI 兜底。
+
 * 把改动的两个函数抽到桩环境模板里编译：`gcc -std=gnu11 -Wall -Wextra` 通过，
   只有桩自身的 unused 告警；
 * 花括号 97/97 平衡（改动前后一致），圆括号差异来自原有注释文本，非本次引入。

@@ -19,6 +19,8 @@ struct wind_phys_map {
 struct driver_session
 {
 	struct task_struct *task;
+	struct mm_struct *mm_pin;
+	pid_t tgid;                 /* 绑定目标的 tgid，仅用于状态报告 */
 	int read_mode;
 	bool bound;
 	spinlock_t lock;
@@ -92,4 +94,18 @@ int mmap_process_memory(struct driver_session *sess, struct vm_area_struct *vma,
 struct driver_session *session_create(void);
 void session_bind(struct driver_session *sess, pid_t pid);
 void session_destroy(struct driver_session *sess);
+/* 取一份带引用的 mm（调用方必须 wind_mmput 归还），目标已退出时返回 NULL */
+struct mm_struct *session_get_mm(struct driver_session *sess);
+/*
+ * 目标进程被 -9 / 崩溃后，task->mm 会变成 NULL，而旧代码只把 task->mm 当
+ * “会话是否有效”的判据，且没有任何复位路径 —— 于是所有操作恒返回 -ENOTCONN，
+ * 只有 OP_BIND 能救，但目标是死的时 BIND 返回 -ESRCH，形成死锁。
+ *
+ * session_revalidate() 在每个分发入口做一次惰性校验：
+ *   - 目标已退出/已 exit_mm → 就地拆会话（释放 mm 引用、put_task_struct），返回 false；
+ *   - 目标还活着但 mm 变了 → 换成新的 mm 引用；
+ * 这样客户端只要重新 BIND 就能自愈，且不会把死进程的整个地址空间钉住。
+ */
+bool session_revalidate(struct driver_session *sess);
+void session_reset(struct driver_session *sess);
 #endif

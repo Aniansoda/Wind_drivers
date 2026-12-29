@@ -1,0 +1,95 @@
+name: flasher
+
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: "内核产物所在 run id（留空取最近一次成功 run）"
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  build-flasher:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Fetch latest .ko artifacts
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RUN_ID: ${{ inputs.run_id }}
+        run: |
+          set -eu
+          mkdir -p dist lic
+          API="https://api.github.com/repos/${{ github.repository }}"
+          RID="${RUN_ID}"
+          if [ -z "$RID" ]; then
+            # 只从内核构建工作流里挑，license / flasher 的 run 里没有 .ko
+            RID=$(curl -fsSL -H "Authorization: Bearer $GH_TOKEN" "$API/actions/runs?per_page=50" \
+              | python3 -c 'import sys,json;d=json.load(sys.stdin);r=[x for x in d["workflow_runs"] if x["name"]=="build-wind-ko" and x["status"]=="completed" and x["conclusion"]=="success"];print(r[0]["id"] if r else "")')
+          fi
+          if [ -z "$RID" ]; then echo "::error::找不到可用 run"; exit 1; fi
+          echo "使用 run $RID"
+          curl -fsSL -H "Authorization: Bearer $GH_TOKEN" "$API/actions/runs/$RID/artifacts" -o /tmp/arts.json
+          python3 -c 'import json;d=json.load(open("/tmp/arts.json"));[print(a["id"],a["name"]) for a in d.get("artifacts",[]) if a["name"].startswith("wind-") or a["name"]=="lic-token"]' > /tmp/ids.txt
+          while read -r id name; do
+            echo "== $name"
+            curl -fsSL -H "Authorization: Bearer $GH_TOKEN" "$API/actions/artifacts/$id/zip" -o /tmp/a.zip
+            rm -rf /tmp/a && mkdir -p /tmp/a && (cd /tmp/a && unzip -qo /tmp/a.zip)
+            find /tmp/a -name '*.ko' -exec cp -v {} dist/ \;
+            find /tmp/a -name 'token.txt' -exec cp -v {} lic/token.txt \;
+          done < /tmp/ids.txt
+          ls -lh dist/
+          # shell 不过 glob：没匹配到时参数是字面量，这里显式判断
+          set -- dist/*.ko
+          if [ ! -e "$1" ]; then
+            echo "::error::run $RID 里没有 wind-*.ko 产物（是不是选了 license/flasher 的 run？）"
+            exit 1
+          fi
+          echo "共 $(ls -1 dist/*.ko | wc -l) 个 .ko"
+
+      - name: Inject license key
+        env:
+          WIND_LIC_SECRET: ${{ secrets.WIND_LIC_SECRET }}
+        run: |
+          set -eu
+          if [ -s lic/token.txt ]; then
+            if [ -z "$WIND_LIC_SECRET" ]; then
+              echo "::error::缺少 WIND_LIC_SECRET，注入出的密钥与签发端不一致，设备会判为授权无效"
+              exit 1
+            fi
+            python3 tools/lic_inject.py --token "$(cat lic/token.txt)" --secret-hex "$WIND_LIC_SECRET"
+            echo "[OK] 已注入授权串（$(wc -c < lic/token.txt) 字节）"
+            echo "[OK] 校验密钥来源：$([ -n "$WIND_LIC_SECRET" ] && echo secrets.WIND_LIC_SECRET || echo 空)"
+          else
+            echo "::error::没有拿到 lic-token（artifact 只在 build-wind-ko 的 run 里），刷入器会编成未授权版本"
+            exit 1
+          fi
+
+      - name: Generate payload.c
+        run: |
+          set -eu
+          python3 tools/mkpayload.py dist/*.ko -o tools/flasher/jni/payload.c
+          ls -lh tools/flasher/jni/payload.c
+
+      - name: Build flasher
+        run: |
+          set -eu
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq gcc-aarch64-linux-gnu
+          aarch64-linux-gnu-gcc -O2 -static -std=gnu11 -Wall -Itools/flasher/jni \
+            tools/flasher/jni/main.c tools/flasher/jni/loader.c tools/flasher/jni/inflate.c \
+            tools/flasher/jni/chacha20.c tools/flasher/jni/lic_core.c \
+            tools/flasher/jni/payload.c \
+            -o dist/wind-flasher \
+            -Wl,--undefined=wind_payloads -Wl,--undefined=wind_payload_cnt
+          ls -lh dist/wind-flasher
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wind-flasher
+          path: dist/wind-flasher

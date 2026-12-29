@@ -23,18 +23,24 @@ Android / Linux ARM64 内核态内存读写与调试框架。
 
 ## 支持范围
 
-| 内核 | 状态 |
-|---|---|
-| 5.10.198 | 已适配，零 CRC 路线 |
-| 5.15.149 | 已适配，零 CRC 路线 |
-| 6.1 | 已适配，零 CRC 路线 |
-| 6.6.66 | 真机回归过，零 CRC 路线 |
-| 6.12.58 | 真机 config 对齐，零 CRC 路线 |
-| 6.18.21 | 已适配，零 CRC 路线 |
+| 内核线 | CI 条目 | 状态 | CFI |
+|---|---|---|---|
+| 5.4 | `android12-5.4.147` · `android12-5.4.190-qgki` | 已适配，零 CRC 路线 | ✅ 带 CFI |
+| 5.10 | `android12-5.10.252` · `vivo-5.10.246` | 已适配，零 CRC 路线 | ✅ 带 CFI |
+| 5.15 | `android13-5.15.167` · `vivo-5.15.178` | 已适配，零 CRC 路线 | ✅ 带 CFI |
+| 6.1 | `android14-6.1` · `vivo-6.1.145` | 已适配，零 CRC 路线 | ✅ 带 CFI |
+| 6.6 | `android15-6.6.66` · `vivo-6.6.89` | 真机回归过，零 CRC 路线 | ✅ 带 CFI |
+| 6.12 | `android16-6.12.23` · `vivo-6.12.58` | 真机 config 对齐，零 CRC 路线 | ✅ 带 CFI |
+| 6.18 | `android17-6.18.21` | 已适配，零 CRC 路线 | ✅ 带 CFI |
 
 - 架构：aarch64 / arm64
 - 形态：可加载内核模块，`insmod` 加载、`rmmod` 卸载
 - 产物：单文件 `wind.ko`，无依赖模块
+- **产物一律带 CFI**：CI 对每个条目硬开 `CONFIG_LTO_CLANG` + `CONFIG_CFI_CLANG`
+  （开不出来直接失败），上传前再逐个 `.ko` 检查 `__cfi_`/`__kcfi_` 符号与
+  `.kcfi_traps` 段，缺一即构建失败。
+- 4.19 内核不在支持范围：4.19 没有 `CONFIG_CFI_CLANG`，做不出带 CFI 的产物。
+- 授权校验只在刷入器（`tools/flasher`）里做；`wind.ko` 不校验授权串与有效期，加载即用。
 
 ---
 
@@ -114,7 +120,7 @@ insmod wind.ko transport=0           # 只解析符号，用于排查
 | 内存 | `OP_READ_MEM(0x03)` `OP_WRITE_MEM(0x04)` `OP_READ_BATCH(0x05)` `OP_WRITE_BATCH(0x06)` `OP_SET_MODE(0x07)` `OP_MODULE_BASE(0x08)` `OP_STATS(0x33)` |
 | 隐藏 | `OP_HIDE_FILE(0x09)` `OP_HIDE_PROCESS(0x0A)` `OP_UNHIDE_ALL(0x0B)` |
 | KGSL | `OP_KGSL_HIDE(0x0E)` `OP_KGSL_HOOK(0x0F)` |
-| 陀螺仪 | `OP_GYRO_INSTALL(0x10)` `OP_GYRO_REMOVE(0x11)` `OP_GYRO_SET(0x12)` `OP_GYRO_ENABLE(0x13)` `OP_GYRO_STOP(0x2C)` `OP_GYRO_RESUME(0x2D)` |
+| 陀螺仪（uprobe） | `OP_KSGYRO_SETUP(0x73)` `OP_KSGYRO_MOTION(0x74)` `OP_KSGYRO_GET(0x75)` `OP_KSGYRO_DISABLE(0x76)` |
 | 克隆页断点 | `OP_CLONEBP_SET(0x40)` `OP_CLONEBP_REMOVE(0x41)` `OP_CLONEBP_GET_CONFIG(0x42)` `OP_CLONEBP_GET_RECORDS(0x43)` `OP_CLONEBP_SET_RECORD(0x44)` `OP_CLONEBP_CLEAR_RECORDS(0x45)` `OP_CLONEBP_REFRESH(0x46)` `OP_CLONEBP_TIMING(0x47)` |
 | ACE 伪装 | `OP_ACE_SET(0x50)` `OP_ACE_QUERY(0x51)` |
 | 页 hook | `OP_PAGE_HOOK(0x57)` `OP_HOOK_VIEW(0x58)` `OP_PAGEHOOK_STAT(0x59)` |
@@ -138,8 +144,11 @@ insmod wind.ko transport=0           # 只解析符号，用于排查
 - `HIDE_PROCESS`：按 PID 隐藏进程目录项。
 - 三符号注册（`__arm64_sys_getdents64` / `ksys_getdents64` / `__se_sys_getdents64`），谁触发谁工作。
 
-### 陀螺仪（执行断点 → WRP 稳态）
-- 先执行断点定位事件缓冲地址，再转 WRP 写观察点做 X/Y 改写。
+### 陀螺仪（libsensorservice uprobe）
+- 在 `libsensorservice.so` 的 `onSensorEvent` 返回到用户态的位置挂 uprobe，
+  直接把 SensorEvent 里的 X/Y 角速度改掉，不碰断点/寄存器。
+- `SETUP` 传 `convert_offset`（SensorEvent 数据偏移）和 `sensor_api`（0=AIDL 1=HIDL）；
+  `MOTION` 传要叠加的 X/Y（float 位模式）；`GET` 读命中状态；`DISABLE` 摘钩子。
 
 ### 克隆页断点 / 页 hook
 - CLONEBP：复制物理页做影子页，取指命中即 BRK 拦截改写寄存器。
@@ -213,18 +222,32 @@ d.xfer_paras(OP_STATS, (uintptr_t)&st);   // 自动走 zygote/netd/uring，未�
 
 ### GitHub Actions（推荐）
 `Actions → build-wind-ko → Run workflow → 选内核 → 下载 artifact`。
-矩阵六行，全部走零 CRC 路线。
+矩阵十三行，全部走零 CRC 路线，且全部强制带 CFI。
 
 ### 本地交叉编译
 ```bash
 export ARCH=arm64
 export CROSS_COMPILE=aarch64-linux-gnu-
 export LLVM=1 LLVM_IAS=1
-make -j"$(nproc)" M=kernel modules
+make -j"$(nproc)" M=kernel modules                   # 精简版：不带完整模拟器
+make -j"$(nproc)" M=kernel modules WIND_FULL_EMU=1   # 完整版：带 ARM64 解码器/模拟器
 ```
 
 工具链要求 clang 14+，或 aarch64-linux-gnu-gcc。内核用 `-mgeneral-regs-only` 编译，
-裸汇编里的 FP/SIMD 必须写成 `.inst`。
+裸汇编里的 FP/SIMD 必须写成 `.inst`，或者编 `WIND_FULL_EMU=1` 由构建脚本处理。
+
+`WIND_FULL_EMU=1` 时 `kernel/Makefile` 会：
+
+- 把架构基线抬到 `-march=armv8.5-a`；
+- 用 `-Xclang -target-feature` 逐项打开 `+fullfp16` / `+fp16fml` / `+dotprod` /
+  `+i8mm` / `+bf16` / `+crc` / `+lse` / `+sha3`（模拟器硬件模板用到的全部扩展）；
+- 剥掉 `-mgeneral-regs-only`，并用 `-Xclang -target-feature -general-regs-only`
+  防止它被 LTO 带进 bitcode。
+
+注意：`-march=` 后面只能跟 clang 的 **AArch64 扩展名**（`crc` / `lse` / `fp16` /
+`fp16fml` / `dotprod` …）。`fullfp16` 是 LLVM 内部的 feature 名字，写进 `-march=`
+会被 clang 12/14/17/19/21 一律拒绝（`unsupported argument ... to option '-march='`），
+所以扩展统一走 `-Xclang -target-feature`。
 
 ---
 
@@ -237,7 +260,7 @@ Wind_drivers/
 │   ├── memory.c            内存读写、页表翻译、页映射
 │   ├── process.c           模块基址
 │   ├── hide.c              文件/进程隐藏（getdents64 三符号）
-│   ├── gyro.c / gyro_sock.c 陀螺仪
+│   ├── ks_gyro.c           陀螺仪（libsensorservice uprobe）
 │   ├── kgsl.c              GPU kgsl hook
 │   ├── ace.c               ACE 反检测伪装
 │   ├── clonebp.c           克隆页断点
@@ -252,9 +275,22 @@ Wind_drivers/
 │   └── Makefile
 ├── user/                   用户态对接头文件
 ├── tools/                  编译与真机辅助脚本
-│   └── flasher/            刷入器（NDK 编译，自解压 6 内核）
+│   └── flasher/            刷入器（NDK 编译，自解压全部内核产物）
 └── .github/workflows/      CI 交叉编译
 ```
+
+---
+
+## 授权
+
+| 环节 | 是否校验授权 |
+|---|---|
+| `wind.ko` 加载 / 运行 | 否。不读授权串，不校验签名与有效期，加载即用 |
+| 通道 MAC 密钥 | 否。不再由授权串派生，改用固定握手标签 `WIND-CHAN-V1` |
+| 刷入器 `wind_flash` | 是。授权串无效/到期直接退出，不执行任何刷入 |
+
+授权串与密钥只编进刷入器（`tools/flasher/jni/lic_preset.h`，不入库），
+`tools/lic_inject.py` 不再生成 `kernel/wind_lic_key.h`。
 
 ---
 
@@ -279,6 +315,7 @@ Wind_drivers/
 - 隐藏依赖内核符号可见性，`CONFIG_KALLSYMS_ALL` 未开时 `getdents64` 系列查不到。
 - `uring` 寄生依赖 `CONFIG_IO_URING`，Android GKI 常关，挂不上自动回退 netlink。
 - 零 CRC 只跳过符号 CRC，不跳过 vermagic 尾巴、CFI、结构体布局校验，不跨内核系列生效。
+  CFI 只能靠「同一内核树 + 同 CFI/LTO 配置」编出来，所以每个内核线都要单独出产物。
 - 模块自隐藏后 `/sys/module/wind/parameters/diag` 也随之消失，诊断改用
   netlink 的 `OP_STATS` / `OP_MODULE_STATE`；`OP_MODULE_SHOW` 重建 sysfs 时
   `parameters/` 目录不一定回来。

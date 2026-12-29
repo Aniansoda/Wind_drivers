@@ -1,0 +1,27 @@
+kernel,psid,tarball,size_MB,models
+5.10.246,156,android_16.0_kernel_SM6450.tar.gz,183.7,"iQOO Z9x 5G,vivo V30e,vivo V40 Lite"
+5.10.246,159,android_16.0_kernel_MT6983T.tar.gz,184.4,iQOO Neo7
+5.10.246,162,android_16.0_kernel_SM8475.tar.gz,182.3,"iQOO 10,iQOO 10 Pro,iQOO Neo7 Pro,iQOO Neo7 竞速版,iQOO Neo8,vivo X Flip,vivo X Fold+"
+5.10.246,166,android_16.0_kernel_MT6769Z.tar.gz,182.3,"vivo Y03,vivo Y18,vivo Y18e,vivo Y28"
+5.15.178,144,android_16.0_kernel_SM8550.tar.gz,196.0,"iQOO 11,iQOO 11 Pro,iQOO 11S,iQOO Neo9,iQOO Neo9 Pro,vivo X Fold2,vivo X Fold3,vivo X90 Pro+"
+5.15.178,152,android_16.0_kernel_MT6985T.tar.gz,196.0,"vivo V40 Pro,vivo T3 Ultra,vivo S18 Pro,vivo S19 Pro,iQOO Neo8 Pro"
+5.15.178,161,android_16.0_kernel_MT6886.tar.gz,194.6,"iQOO Z9 5G,vivo S18e,vivo T3 5G"
+5.15.197,155,android_16.0_kernel_MT6985.tar.gz,196.1,"vivo X90,vivo X90 Pro,vivo X90s"
+5.15.197,169,android_16.0_kernel_SM6225-AF.tar.gz,194.6,"JOVI Y31,vivo T5,vivo Y31d"
+5.15.197,174,android_15.0_kernel_UMS9230.tar.gz,194.6,"JOVI Y19s,JOVI Y21,vivo Y04,vivo Y04e,vivo Y04s,vivo Y19e,vivo Y19s,vivo Y19s Pro,vivo Y21d,vivo Y21e"
+6.1.145,139,android_16.0_kernel_MT6878.tar.gz,217.8,"JOVI V70 5G,V60 Lite 5G,V70 FE,Y500,Y51 Pro 5G,iQOO Z10R 5G,iQOO Z10x,iQOO Z10x 5G,vivo T4R 5G,vivo T4x 5G,vivo V40e,vivo V50e,vivo V60 Lite 5G,vivo V60e,vivo Y31 Pro 5G,vivo Y400 Pro 5G"
+6.1.145,157,android_16.0_kernel_SM6375.tar.gz,217.8,"Y200 Pro 5G,vivo V29e,vivo Y300 Plus 5G"
+6.1.145,165,android_16.0_kernel_SM7635Pro.tar.gz,216.4,"iQOO Z11 5G,vivo T5 Pro 5G,vivo Y600 Turbo"
+6.6.89,111,android_16.0_kernel_SM7750.tar.gz,227.8,"vivo S30,vivo T4 Pro,vivo V60,vivo V70"
+6.6.89,146,android_16.0_kernel_SM8735.tar.gz,227.7,"iQOO Neo 10,iQOO Z10 Turbo Pro"
+6.6.127,154,android_16.0_kernel_MT6899.tar.gz,224.8,"iQOO Z10 Turbo,vivo Y300 GT"
+6.6.127,158,android_16.0_kernel_MT6899T.tar.gz,239.6,iQOO Z11
+6.6.127,168,android_16.0_kernel_UMS9360.tar.gz,224.7,"vivo Y500,vivo Y500,vivo V70 Lite"
+6.6.127,172,android_16.0_kernel_SM4450.tar.gz,224.8,"iQOO Z11i,vivo V30 Lite 5G,vivo V30 SE,vivo V40 Lite 5G,vivo V40 Lite/V40 Lite 5G,vivo V40 SE,vivo V40 SE 5G,vivo V40 SE 80W,vivo Y100 5G、vivo V30 Lite 5G,vivo Y200/V40 Lite/V40 Lite 5G,vivo Y200e 5G,vivo Y300 5G,vivo Y31 5G,vivo Y31e 5G,vivo Y31s 5G,vivo Y38 5G,vivo Y39 5G,vivo Y400 5G,vivo Y500+,vivo Y500i,vivo Y500i AI版,vivo Y58 5G,vivo Y60,vivo Y60 AI版,vivo Y60 Pro,vivo Y60m,vivo Y6t"
+6.6.127,173,android_16.0_kernel_MT6991T.tar.gz,227.8,"iQOO Z10 Turbo+,vivo X200T,vivo X200s"
+6.12.58,160,android_16.0_kernel_MT6896.tar.gz,243.1,"iQOO Neo7 SE,vivo V30 Pro"
+6.12.58,163,android_16.0_kernel_MT6858T.tar.gz,243.1,"vivo Y600 Pro,vivo Y600 Pro AI版"
+6.12.58,164,android_16.0_kernel_SM8850.tar.gz,243.1,"JOVI X300 Ultra,iQOO 15,iQOO 15 Ultra,vivo X300 Ultra,vivo X300 Ultra 卫星通信版"
+6.12.58,167,android_16.0_kernel_MT6881.tar.gz,243.1,vivo S60 元气版
+6.12.58,170,android_16.0_kernel_MT6993.tar.gz,243.1,"vivo X Fold6,iQOO 15T,vivo X300,vivo X300 Pro,vivo X300 Pro 卫星通信版,vivo X300s,vivo X300s AI版"
+6.12.58,171,android_16.0_kernel_SM8845.tar.gz,243.1,"JOVI X300 FE,iQOO 15R,iQOO Z11 Turbo,vivo S50 Pro mini,vivo X300 E,vivo X300 FE"

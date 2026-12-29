@@ -53,3 +53,7 @@ dkms.conf
 
 # debug information files
 *.dwo
+
+# 授权注入产物（含签发密钥，禁止入库）
+kernel/wind_lic_key.h
+tools/flasher/jni/lic_preset.h

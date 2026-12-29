@@ -8,9 +8,26 @@
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <sys/types.h>
+#include <time.h>
+#include <sys/syscall.h>
 
 #include "loader.h"
 #include "payload.h"
+#include "lic_core.h"
+
+#if defined(__has_include)
+# if __has_include("lic_preset.h")
+#  include "lic_preset.h"
+# endif
+#endif
+#ifndef WIND_LIC_TOKEN
+#define WIND_LIC_TOKEN ""
+#endif
+#ifndef WIND_LIC_SECRET
+static const unsigned char wind_lic_secret[32] = { 0 };
+#else
+static const unsigned char wind_lic_secret[32] = WIND_LIC_SECRET;
+#endif
 
 #define CFG_PATH       "/data/local/tmp/wind.cfg"
 #define KO_DEFAULT     "/data/local/tmp/wind.ko"
@@ -83,6 +100,9 @@ struct cfg {
 	int  force_load;
 	int  gyro;
 	int  paras;
+	int  transport;	/* 1=hook 通道(ioctl) 2=共享页(WD) */
+	int  touch;	/* 1=开启触摸注入 */
+	int  touch_mode;	/* 0=接管真实触摸 1=新建虚拟触控 */
 };
 
 static int brand_is_oppo(void)
@@ -108,6 +128,9 @@ static int brand_is_oppo(void)
 static void cfg_defaults(struct cfg *c)
 {
 	memset(c, 0, sizeof(*c));
+	c->transport    = 1;
+	c->touch        = 1;
+	c->touch_mode   = 0;
 	c->hide_driver   = 1;
 	c->hide_pid      = 1;
 	c->hide_gpu      = 1;
@@ -156,37 +179,6 @@ static int ask_yn(const char *title, int def)
 	if (read_line(line, sizeof(line)) != 0 || !line[0])
 		return def;
 	return line[0] == '1';
-}
-
-static const char *kParasArg[]  = { "off", "zygote", "netd", "uring" };
-static const char *kParasName[] = {
-	"Netlink",
-	"Zygote寄生",
-	"Netd寄生",
-	"io_uring寄生",
-};
-#define PARAS_CNT ((int)(sizeof(kParasArg) / sizeof(kParasArg[0])))
-
-static void choose_comm(struct cfg *c)
-{
-	char line[32];
-	int i, v;
-	int cur = (c->paras >= 0 && c->paras < PARAS_CNT) ? c->paras : 0;
-
-	printf(TAG " " K_YEL "通讯：" K_RST);
-	for (i = 0; i < PARAS_CNT; i++) {
-		printf("%s(%d)%s", kParasName[i], i, (i + 1 < PARAS_CNT) ? " " : "");
-	}
-	printf("\n");
-	printf(TAG " " K_YEL "请选择你需要的通讯方式" K_RST
-	       " " K_DIM "[0-%d] 默认:%d：" K_RST, PARAS_CNT - 1, cur);
-	fflush(stdout);
-
-	if (read_line(line, sizeof(line)) < 0 || !line[0])
-		return;
-	v = atoi(line);
-	if (v >= 0 && v < PARAS_CNT)
-		c->paras = v;
 }
 
 static void load_cfg(struct cfg *c)
@@ -295,6 +287,34 @@ static void dump_dmesg(void)
 	run(argv);
 }
 
+static int lic_gate(void)
+{
+	struct lic_info li;
+	unsigned long long now = (unsigned long long)time(NULL);
+	int r;
+
+	if (!WIND_LIC_TOKEN[0]) {
+		k_err("[KEY] -> 未注入授权，无法刷入，请联系作者");
+		return 1;
+	}
+	r = lic_verify(WIND_LIC_TOKEN, now, wind_lic_secret,
+		       (unsigned int)sizeof(wind_lic_secret), &li);
+	if (r == LIC_ERR_EXPIRED) {
+		k_err("[KEY] -> 授权已到期请告知作者续费");
+		return 1;
+	}
+	if (r == LIC_ERR_EARLY) {
+		k_err("[KEY] -> 授权尚未生效，请联系作者");
+		return 1;
+	}
+	if (r != LIC_ERR_NONE) {
+		k_err("[KEY] -> 授权无效，请重新获取");
+		return 1;
+	}
+	k_ok("[KEY] -> 授权有效，剩余 %d 天 (#%u)", lic_remaining_days(&li, now), li.key_id);
+	return 0;
+}
+
 int main(int argc, char **argv)
 {
 	const char *ko = (argc > 1) ? argv[1] : KO_DEFAULT;
@@ -302,6 +322,9 @@ int main(int argc, char **argv)
 	char line[64];
 
 	banner();
+
+	if (lic_gate() != 0)
+		return 1;
 
 	if (getuid() != 0) {
 		char self[512];
@@ -340,10 +363,9 @@ int main(int argc, char **argv)
 
 		cfg_defaults(&old);
 		load_cfg(&old);
-		printf(K_GRY "上次配置: 驱动隐藏 %s · pid隐藏 %s · GPU隐藏 %s · 陀螺仪 %s · 通讯 %s" K_RST "\n",
+		printf(K_GRY "上次配置: 驱动隐藏 %s · pid隐藏 %s · GPU隐藏 %s · 陀螺仪 %s" K_RST "\n",
 		      old.hide_driver ? "开" : "关", old.hide_pid ? "开" : "关",
-		      old.hide_gpu ? "开" : "关", old.gyro ? "开" : "关",
-		      kParasArg[(old.paras >= 0 && old.paras < PARAS_CNT) ? old.paras : 0]);
+		      old.hide_gpu ? "开" : "关", old.gyro ? "开" : "关");
 		if (!old.gyro)
 			k_warn("上次陀螺仪控制是关闭的; 关掉它自瞄就没有改写通道了");
 		printf(TAG " " K_YEL "使用上次配置" K_RST " " K_DIM "[1-是/2-否]：" K_RST);
@@ -359,14 +381,22 @@ int main(int argc, char **argv)
 	}
 
 	section(">>>驱动加载<<<");
-	printf(TAG " " K_YEL "是否加载 Wind 驱动" K_RST " " K_DIM "[1-是/2-否]：" K_RST);
+	printf(TAG " " K_YEL "是否为 VIVO/iQOO 机型" K_RST " " K_DIM "[1-是/2-否]：" K_RST);
 	fflush(stdout);
-	if (read_line(line, sizeof(line)) == 0 && line[0] == '2') {
-		k_dim("已取消");
-		return 0;
+	{
+		int is_vivo = 0;
+
+		if (read_line(line, sizeof(line)) == 0 && line[0] != '2')
+			is_vivo = 1;
+		wind_payload_set_family(is_vivo ? "vivo" : "");
+		if (is_vivo)
+			k_dim("将刷入 VIVO/iQOO 专用驱动");
+		else
+			k_dim("将刷入通用驱动");
 	}
 
-	choose_comm(&c);
+	c.transport = 1;
+
     c.force_load    = ask01("强制加载", 1);
 	section(">>>反检测配置<<<");
 	c.hide_driver   = ask01("驱动隐藏", 1);
@@ -380,6 +410,27 @@ int main(int argc, char **argv)
 
 	section(">>>游戏检测功能<<<");
 	c.gyro     = ask01("陀螺仪控制", 1);
+
+	section(">>>触摸注入<<<");
+	c.touch = ask01("开启触摸注入", 1);
+	if (c.touch) {
+		printf("%s(0) %s(1)\n",
+		       "接管真实触摸设备", "新建虚拟触控设备");
+		printf(TAG " " K_YEL "触摸方式" K_RST " " K_DIM "[0-1] 默认:0：" K_RST);
+		fflush(stdout);
+		if (read_line(line, sizeof(line)) == 0 && line[0]) {
+			int v = atoi(line);
+
+			c.touch_mode = (v == 1) ? 1 : 0;
+		} else {
+			c.touch_mode = 0;
+		}
+		if (c.touch_mode == 0)
+			k_dim("接管：hook 真实触摸设备读取，替换事件");
+		else
+			k_dim("新建：自建虚拟触控设备上报");
+	}
+
 	c.hide_pid = ask01("进程隐藏", 1);
 	c.hide_gpu = ask01("GPU隐藏", 1);
 
@@ -417,11 +468,12 @@ do_load:
 			}
 		}
 	}
-	
+
 	{
 		char a_hd[32], a_hp[32], a_hg[32], a_ob[32], a_fl[32], a_gy[32];
-		char a_ps[32], a_kp[320];
-		char *ins[11];
+		char a_ps[32], a_kp[320], a_tr[32], a_tc[32], a_tm[32];
+		char a_il[32], a_ci[32];
+		char *ins[18];
 		int rc;
 
 		snprintf(a_hd, sizeof(a_hd), "hide_driver=%d",   c.hide_driver);
@@ -430,9 +482,20 @@ do_load:
 		snprintf(a_ob, sizeof(a_ob), "oppo_backdoor=%d", c.oppo_backdoor);
 		snprintf(a_fl, sizeof(a_fl), "force_load=%d",    c.force_load);
 		snprintf(a_gy, sizeof(a_gy), "gyro=%d",          c.gyro);
-		snprintf(a_ps, sizeof(a_ps), "paras=%s",
-			 kParasArg[(c.paras >= 0 && c.paras < PARAS_CNT) ? c.paras : 0]);
+		/* 通讯统一走 hook 通道，不再有 prctl / io_uring 分支 */
+		snprintf(a_ps, sizeof(a_ps), "paras=%s", "off");
+		snprintf(a_tr, sizeof(a_tr), "transport=%d",     c.transport ? c.transport : 1);
+		snprintf(a_tc, sizeof(a_tc), "touch=%d",          c.touch ? 1 : 0);
+		snprintf(a_tm, sizeof(a_tm), "touch_mode=%d",     c.touch ? (c.touch_mode ? 1 : 0) : 0);
 		snprintf(a_kp, sizeof(a_kp), "ko_path=%s",       ko);
+		/*
+		 * 必须显式传这两项：
+		 *   init_level   默认 0 → 只做 sym+lic，通道/子系统全不启动；
+		 *   chan_install 默认 0 → 一个 hook 都不装。
+		 * 两条合起来就是“insmod 成功但用户态永远连不上”。
+		 */
+		snprintf(a_il, sizeof(a_il), "init_level=3");
+		snprintf(a_ci, sizeof(a_ci), "chan_install=1");
 
 		ins[0]  = "insmod";
 		ins[1]  = (char *)ko;
@@ -443,10 +506,33 @@ do_load:
 		ins[6]  = a_fl;
 		ins[7]  = a_gy;
 		ins[8]  = a_ps;
-		ins[9]  = a_kp;
-		ins[10] = NULL;
+		ins[9]  = a_tr;
+		ins[10] = a_tc;
+		ins[11] = a_tm;
+		ins[12] = a_kp;
+		ins[13] = a_il;
+		ins[14] = a_ci;
+		ins[15] = NULL;
 
-		rc = run(ins);
+		/* 先试 memfd 直接装载：参数一并传给 finit_module，不落盘 */
+		rc = -1;
+		if (wind_payload_cnt > 0) {
+			char mp[768];
+			int mr;
+
+			snprintf(mp, sizeof(mp), "%s %s %s %s %s %s %s %s %s %s %s %s",
+				 a_hd, a_hp, a_hg, a_ob, a_fl, a_gy, a_ps, a_tr, a_tc,
+				 a_tm, a_il, a_ci);
+			mr = wind_payload_load_mem(mp);
+			if (mr == WPE_OK) {
+				k_info("已通过 memfd 直接装载（未落盘）");
+				rc = 0;
+			} else {
+				k_dim("memfd 加载不可用 rc=%d, 回退 insmod", mr);
+			}
+		}
+		if (rc != 0)
+			rc = run(ins);
 		if (rc != 0) {
 			k_err("刷入失败 rc=%d, 下面看内核原因", rc);
 			dump_dmesg();
@@ -454,6 +540,26 @@ do_load:
 		}
 	}
 
+	{
+		FILE *fp = fopen("/sys/module/wind/parameters/chan_stage", "r");
+		if (fp) {
+			char st[64] = {0};
+
+			if (fgets(st, sizeof(st), fp))
+				k_info("chan_stage=%s", st);
+			fclose(fp);
+		}
+	}
+	{
+		int chfd = -1;
+		long cr = syscall(142, 0x7a3b9c4du, 0x2f8e1d6bu, 0, &chfd);
+		if (chfd >= 0)
+			k_info("通道已启用 fd=%d (syscall=%ld)", chfd, cr);
+		else {
+			k_dim("通道启用失败 syscall=%ld fd=%d", cr, chfd);
+			dump_dmesg();
+		}
+	}
 	{
 		int i;
 		const char *msg = (c.paras != 0)

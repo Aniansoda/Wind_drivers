@@ -1,23 +1,35 @@
-#ifndef _GYRO_H_
-#define _GYRO_H_
-#include <linux/kernel.h>
+#ifndef KS_GYRO_H
+#define KS_GYRO_H
+
 #include <linux/types.h>
-#define GYRO_LIBSENSOR_PATH   "/system/lib64/libsensor.so"
-#define GYRO_LIBSENSOR_NAME   "libsensor.so"
-#define GYRO_SENDOBJECTS_SYM  "_ZN7android7BitTube11sendObjectsERKNS_2spIS0_EEPKvmm"
-extern bool g_wind_gyro_enable;
-int  gyro_install(pid_t pid);
-void gyro_remove(void);
-void gyro_set_velocity(u32 rx, u32 ry, u32 rz);
-void gyro_set_enabled(bool enabled);
-int  gyro_sock_install(pid_t system_server_tgid);
-void gyro_sock_remove(void);
-void gyro_sock_set(u32 x_bits, u32 y_bits);
-void gyro_sock_set_enabled(bool enabled);
-bool gyro_sock_active(void);
-bool gyro_holds_breakpoints(void);
-void gyro_sock_dump(void);
-void gyro_sock_stats(long long *msgs, long long *rewrites);
-int  gyro_stop(void);
-int  gyro_resume(void);
+#include <linux/uaccess.h>
+#include <linux/version.h>
+
+#ifndef KS_GYRO_UPROBE_HANDLER_DATA
+# if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 13, 0)
+#  define KS_GYRO_UPROBE_HANDLER_DATA 1
+# else
+#  define KS_GYRO_UPROBE_HANDLER_DATA 0
+# endif
+#endif
+
+#ifndef KS_GYRO_UPROBE_NEW_API
+# if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 12, 0)
+#  define KS_GYRO_UPROBE_NEW_API 1
+# else
+#  define KS_GYRO_UPROBE_NEW_API 0
+# endif
+#endif
+
+int  ks_gyro_init(void);
+void ks_gyro_exit(void);
+
+void ks_gyro_release(void);
+
+long ks_gyro_setup(void __user *arg);
+long ks_gyro_motion(void __user *arg);
+long ks_gyro_get(void __user *arg);
+long ks_gyro_disable(void);
+long ks_gyro_cleanup(void);
+
 #endif

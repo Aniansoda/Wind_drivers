@@ -1,0 +1,45 @@
+name: license
+
+on:
+  workflow_dispatch:
+    inputs:
+      tier:
+        description: "授权时长（月）"
+        required: false
+        default: "12"
+
+permissions:
+  contents: read
+
+jobs:
+  issue:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 签发授权
+        env:
+          WIND_LIC_API: ${{ secrets.WIND_LIC_API }}
+          WIND_LIC_API_TOKEN: ${{ secrets.WIND_LIC_API_TOKEN }}
+          WIND_LIC_SECRET: ${{ secrets.WIND_LIC_SECRET }}
+        run: |
+          set -eu
+          mkdir -p out
+          if [ -n "$WIND_LIC_API_TOKEN" ] && [ -n "$WIND_LIC_SECRET" ]; then
+            python3 tools/lic_inject.py --api "$WIND_LIC_API" \
+              --tier "${{ inputs.tier }}" \
+              --customer "ci-${{ github.run_id }}" \
+              --emit out/token.txt
+          else
+            echo "::error::未配置 WIND_LIC_API_TOKEN / WIND_LIC_SECRET"
+            exit 1
+          fi
+          test -s out/token.txt || { echo "::error::签发失败，token 为空"; exit 1; }
+          echo "== 本次授权串 =="
+          cat out/token.txt
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: lic-token
+          path: out/token.txt
+          if-no-files-found: error

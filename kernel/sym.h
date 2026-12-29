@@ -49,12 +49,6 @@ struct sock;
 struct sk_buff;
 struct net;
 struct netlink_kernel_cfg;
-struct sock *wind_netlink_kernel_create(struct net *net, int unit,
-					struct netlink_kernel_cfg *cfg);
-void wind_netlink_kernel_release(struct sock *sk);
-int wind_netlink_unicast(struct sock *ssk, struct sk_buff *skb, u32 portid, int nonblock);
-struct sk_buff *wind_alloc_skb(unsigned int size, gfp_t gfp);
-bool wind_netlink_available(void);
 struct perf_event *wind_register_user_hw_breakpoint(struct perf_event_attr *attr,
 						    wind_perf_overflow_handler_t triggered,
 						    void *context, struct task_struct *tsk);

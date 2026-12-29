@@ -1,6 +1,8 @@
 #ifndef _KH_COMPAT_H_
 #define _KH_COMPAT_H_
 #include <generated/uapi/linux/version.h>
+#include <linux/kernel.h>
+#include <linux/printk.h>
 #include <linux/mm.h>
 #include <linux/rwsem.h>
 #include <linux/io.h>
@@ -42,7 +44,6 @@ static inline struct mm_struct *kh_get_task_mm(struct task_struct *task)
 #define kh_copy_from_kernel_nofault(dst, src, size) \
 	probe_kernel_read(dst, src, size)
 #endif
-#define KH_HAVE_P4D 1
 #if (LINUX_VERSION_CODE >= KERNEL_VERSION(5, 10, 0))
 #define kh_ptep_get(ptep) ptep_get(ptep)
 #else
@@ -60,15 +61,13 @@ static inline struct mm_struct *kh_get_task_mm(struct task_struct *task)
 	get_user_pages_remote(current, mm, start, nr, flags, pages, NULL, NULL)
 #endif
 
-/* 4.19 及更早没有 regs_set_return_value()（4.20 才有），直接写 regs[0] */
 #if (LINUX_VERSION_CODE >= KERNEL_VERSION(4, 20, 0))
 #define kh_regs_set_return_value(regs, v)	regs_set_return_value((regs), (v))
 #else
 #define kh_regs_set_return_value(regs, v)	((regs)->regs[0] = (unsigned long)(v))
 #endif
 
-/* arm64 thread_struct：5.x 起是 thread.uw.fpsimd_state，4.x 是 thread.fpsimd_state */
-#if (LINUX_VERSION_CODE >= KERNEL_VERSION(5, 0, 0))
+#if (LINUX_VERSION_CODE >= KERNEL_VERSION(4, 17, 0))
 #define kh_fpsimd_state(thread)	((thread).uw.fpsimd_state)
 #else
 #define kh_fpsimd_state(thread)	((thread).fpsimd_state)

@@ -6,7 +6,6 @@ extern bool g_wind_unloading;
 #include <linux/version.h>
 #include <linux/mman.h>
 #include <linux/sched.h>
-/* 4.9 没有 linux/sched/mm.h（4.11 才拆出去），统一用版本宏兜住 */
 #include <linux/version.h>
 #if (LINUX_VERSION_CODE >= KERNEL_VERSION(4, 11, 0))
 #include <linux/sched/mm.h>
@@ -22,6 +21,7 @@ extern bool g_wind_unloading;
 #include <linux/highmem.h>
 #include "compat.h"
 #include "sym.h"
+#include "memory.h"
 #include "sharemem.h"
 #include "comm.h"
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 8, 0)
@@ -63,15 +63,46 @@ static unsigned long sm_va_pfn(struct mm_struct *mm, unsigned long va)
 #define SM_MAX_REGIONS   SHAREMEM_MAX_REGIONS
 struct sm_region {
 	struct mm_struct *target_mm;
+	struct mm_struct *caller_mm;
 	u64    target_va;
 	u64    caller_va;
 	u64    size;
 	struct page **pages;
 	unsigned int nr_pages;
+	pid_t  owner_tgid;      /* 申请这块共享页的客户端，进程死了要整块回收 */
 	int    inited;
 };
 static DEFINE_MUTEX(g_sm_lock);
 static struct sm_region g_sm_regions[SM_MAX_REGIONS];
+
+/*
+ * 回收一块 region：先把两侧的 PFNMAP VMA 撤掉，再归还物理页。
+ * 只 __free_page 不撤 VMA 的话，用户态那块映射还指着已经还给 buddy 的页
+ * —— 谁再访问就是 UAF / 读写到别人的内存。
+ * wind_unmap_in() 内部自己 mmget_not_zero/mmput，目标已死时安全返回 -ESRCH。
+ */
+static void sm_region_release(struct sm_region *r)
+{
+	unsigned int k;
+
+	if (!r || !r->inited)
+		return;
+	if (r->target_mm && r->target_va && r->size)
+		(void)wind_unmap_in(r->target_mm,
+				    (unsigned long)r->target_va,
+				    (unsigned long)r->size);
+	if (r->caller_mm && r->caller_va && r->size)
+		(void)wind_unmap_in(r->caller_mm,
+				    (unsigned long)r->caller_va,
+				    (unsigned long)r->size);
+	for (k = 0; k < r->nr_pages; ++k) {
+		if (r->pages && r->pages[k])
+			__free_page(r->pages[k]);
+	}
+	if (r->pages)
+		kvfree(r->pages);
+	memset(r, 0, sizeof(*r));
+}
 struct sm_mmap_work {
 	struct mm_struct *mm;
 	unsigned long len;
@@ -184,16 +215,23 @@ int sharemem_alloc(struct mm_struct *target_mm, struct mm_struct *caller_mm,
 		goto free_pages;
 	}
 	ret = sm_remap_in(target_mm, tva, pages, nr);
-	if (ret)
+	if (ret) {
+		/* 目标侧 VMA 已经建出来了：失败必须撤掉，否则留着指向已释放页的映射 */
+		(void)wind_unmap_in(target_mm, tva, len);
 		goto free_pages;
+	}
 	cva = sm_mmap_in(caller_mm, len, prot ? prot : (PROT_READ | PROT_WRITE));
 	if (!cva) {
+		(void)wind_unmap_in(target_mm, tva, len);
 		ret = -ENOMEM;
 		goto free_pages;
 	}
 	ret = sm_remap_in(caller_mm, cva, pages, nr);
-	if (ret)
+	if (ret) {
+		(void)wind_unmap_in(target_mm, tva, len);
+		(void)wind_unmap_in(caller_mm, cva, len);
 		goto free_pages;
+	}
 	mutex_lock(&g_sm_lock);
 	for (i = 0; i < SM_MAX_REGIONS; ++i) {
 		if (!g_sm_regions[i].inited) {
@@ -203,15 +241,19 @@ int sharemem_alloc(struct mm_struct *target_mm, struct mm_struct *caller_mm,
 	}
 	if (!r) {
 		mutex_unlock(&g_sm_lock);
+		(void)wind_unmap_in(target_mm, tva, len);
+		(void)wind_unmap_in(caller_mm, cva, len);
 		ret = -ENOSPC;
 		goto free_pages;
 	}
 	r->target_mm = target_mm;
+	r->caller_mm = caller_mm;
 	r->target_va = tva;
 	r->caller_va = cva;
 	r->size = len;
 	r->pages = pages;
 	r->nr_pages = nr;
+	r->owner_tgid = task_tgid_vnr(current);
 	r->inited = 1;
 	mutex_unlock(&g_sm_lock);
 	if (target_va_out)
@@ -242,81 +284,107 @@ free_pages:
 }
 int sharemem_free(struct mm_struct *target_mm, u64 target_va)
 {
-	struct sm_region *r = NULL;
-	unsigned long tva = 0;
-	unsigned int nr = 0, i;
-	struct page **pages = NULL;
+	struct sm_region tmp;
 	int found = 0;
+	unsigned int i, nr;
+
+	memset(&tmp, 0, sizeof(tmp));
 	mutex_lock(&g_sm_lock);
 	for (i = 0; i < SM_MAX_REGIONS; ++i) {
 		if (g_sm_regions[i].inited &&
 		    g_sm_regions[i].target_va == (target_va & PAGE_MASK) &&
-		    (!target_mm || g_sm_regions[i].target_mm == target_mm)) {
-			r = &g_sm_regions[i];
+		    (!target_mm || g_sm_regions[i].target_mm == target_mm ||
+		     g_sm_regions[i].caller_mm == target_mm)) {
+			tmp = g_sm_regions[i];
+			memset(&g_sm_regions[i], 0, sizeof(g_sm_regions[i]));
 			found = 1;
 			break;
 		}
 	}
+	mutex_unlock(&g_sm_lock);
 	if (!found) {
-		mutex_unlock(&g_sm_lock);
 		return -ENOENT;
 	}
-	tva = r->target_va;
-	pages = r->pages;
-	nr = r->nr_pages;
-	memset(r, 0, sizeof(*r));
-	mutex_unlock(&g_sm_lock);
-	for (i = 0; i < nr; ++i) {
-		if (pages && pages[i])
-			__free_page(pages[i]);
-	}
-	if (pages)
-		kvfree(pages);
+	nr = tmp.nr_pages;
+	/* 撤 VMA + 归还物理页（可能睡眠，必须在锁外做） */
+	sm_region_release(&tmp);
 	pr_info("[sharemem] free va=%llx pages=%u\n",
-		(unsigned long long)tva, nr);
+		(unsigned long long)(target_va & PAGE_MASK), nr);
 	return 0;
 }
 void sharemem_release_mm(struct mm_struct *mm)
 {
 	int i;
+	struct sm_region dead[SM_MAX_REGIONS];
+	int nd = 0;
+
 	if (!mm)
 		return;
 	mutex_lock(&g_sm_lock);
 	for (i = 0; i < SM_MAX_REGIONS; ++i) {
 		struct sm_region *r = &g_sm_regions[i];
-		unsigned int k;
 		if (!r->inited)
 			continue;
-		if (r->target_mm != mm && r->caller_va == 0)
+		if (r->target_mm != mm && r->caller_mm != mm)
 			continue;
-		for (k = 0; k < r->nr_pages; ++k) {
-			if (r->pages && r->pages[k])
-				__free_page(r->pages[k]);
+		if (nd < SM_MAX_REGIONS) {
+			dead[nd++] = *r;
+			memset(r, 0, sizeof(*r));
 		}
-		if (r->pages)
-			kvfree(r->pages);
-		memset(r, 0, sizeof(*r));
 	}
 	mutex_unlock(&g_sm_lock);
+	for (i = 0; i < nd; ++i)
+		sm_region_release(&dead[i]);
 }
-void sharemem_module_exit(void)
+
+/*
+ * 客户端进程被杀（-9）时回收它申请的全部共享页。
+ * 不做这件事：8 个槽位只进不出，第 9 次 OP_MEM_ALLOC 恒 -ENOSPC；
+ * 而且每块最多 64MB 的物理页 + 两侧 VMA 会一直留在内存里。
+ */
+int sharemem_release_owner(pid_t tgid)
 {
-	int i;
+	struct sm_region dead[SM_MAX_REGIONS];
+	int nd = 0, i, n = 0;
+
+	if (tgid <= 0)
+		return 0;
 	mutex_lock(&g_sm_lock);
 	for (i = 0; i < SM_MAX_REGIONS; ++i) {
 		struct sm_region *r = &g_sm_regions[i];
-		unsigned int k;
-		if (!r->inited)
+		if (!r->inited || r->owner_tgid != tgid)
 			continue;
-		for (k = 0; k < r->nr_pages; ++k) {
-			if (r->pages && r->pages[k])
-				__free_page(r->pages[k]);
+		if (nd < SM_MAX_REGIONS) {
+			dead[nd++] = *r;
+			memset(r, 0, sizeof(*r));
+			n++;
 		}
-		if (r->pages)
-			kvfree(r->pages);
-		memset(r, 0, sizeof(*r));
 	}
 	mutex_unlock(&g_sm_lock);
+	for (i = 0; i < nd; ++i)
+		sm_region_release(&dead[i]);
+	return n;
+}
+
+void sharemem_module_exit(void)
+{
+	int i;
+	struct sm_region dead[SM_MAX_REGIONS];
+	int nd = 0;
+
+	mutex_lock(&g_sm_lock);
+	for (i = 0; i < SM_MAX_REGIONS; ++i) {
+		struct sm_region *r = &g_sm_regions[i];
+		if (!r->inited)
+			continue;
+		if (nd < SM_MAX_REGIONS) {
+			dead[nd++] = *r;
+			memset(r, 0, sizeof(*r));
+		}
+	}
+	mutex_unlock(&g_sm_lock);
+	for (i = 0; i < nd; ++i)
+		sm_region_release(&dead[i]);
 }
 int sharemem_module_init(void)
 {

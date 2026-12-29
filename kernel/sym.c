@@ -53,19 +53,6 @@ typedef int (*misc_register_fn)(struct miscdevice *);
 typedef void (*misc_deregister_fn)(struct miscdevice *);
 static misc_register_fn g_misc_register = NULL;
 static misc_deregister_fn g_misc_deregister = NULL;
-typedef struct sock *(*netlink_kernel_create_fn)(struct net *, int,
-						 struct netlink_kernel_cfg *);
-typedef struct sock *(*netlink_kernel_create_mod_fn)(struct net *, int,
-						     struct module *,
-						     struct netlink_kernel_cfg *);
-typedef void (*netlink_kernel_release_fn)(struct sock *);
-typedef int (*netlink_unicast_fn)(struct sock *, struct sk_buff *, u32, int);
-typedef struct sk_buff *(*alloc_skb_fn)(unsigned int, gfp_t, int, int);
-static netlink_kernel_create_fn g_netlink_kernel_create = NULL;
-static netlink_kernel_create_mod_fn g_netlink_kernel_create_mod = NULL;
-static netlink_kernel_release_fn g_netlink_kernel_release = NULL;
-static netlink_unicast_fn g_netlink_unicast = NULL;
-static alloc_skb_fn g_alloc_skb = NULL;
 typedef struct perf_event *(*register_user_hw_breakpoint_fn)(struct perf_event_attr *,
 							     perf_overflow_handler_t,
 							     void *, struct task_struct *);
@@ -126,14 +113,25 @@ void wind_kprobe_unregister_symbol(struct kprobe *kp)
 	unregister_kprobe(kp);
 	kfree(kp);
 }
-typedef unsigned long (*kallsyms_lookup_name_fn)(const char *name);
-static kallsyms_lookup_name_fn g_kallsyms_lookup_name = NULL;
+/*
+ * 符号解析说明：
+ * 曾经用 kprobe 解析出 kallsyms_lookup_name 再调用，实测该调用在目标
+ * 机型上会直接崩溃；现在改为 kprobe 按符号名解析地址（wind_resolve_sym），
+ * 不再调用任何解析出来的函数指针。
+ */
 unsigned long wind_kallsyms_lookup_name(const char *name)
 {
-	if (!g_kallsyms_lookup_name || !name)
-		return 0;
-	return g_kallsyms_lookup_name(name);
+	/*
+	 * 不调用 g_kallsyms_lookup_name 指向的函数指针：
+	 * 实测该指针调用会在加载期直接崩溃（chan_step 二分验证过）。
+	 * 需要按名字找符号的地方统一走 wind_resolve_sym()：
+	 * 它用 register_kprobe(symbol_name) 取得地址，同样是自动查找。
+	 */
+	(void)name;
+	return 0;
 }
+
+
 static inline bool wind_pte_valid_cont(pte_t pte)
 {
 	return (pte_val(pte) & PTE_VALID) && (pte_val(pte) & PTE_CONT);
@@ -280,37 +278,6 @@ void wind_misc_deregister(struct miscdevice *misc)
 	if (g_misc_deregister)
 		g_misc_deregister(misc);
 }
-struct sock *wind_netlink_kernel_create(struct net *net, int unit,
-					struct netlink_kernel_cfg *cfg)
-{
-	if (g_netlink_kernel_create)
-		return g_netlink_kernel_create(net, unit, cfg);
-	if (g_netlink_kernel_create_mod)
-		return g_netlink_kernel_create_mod(net, unit, THIS_MODULE, cfg);
-	return NULL;
-}
-void wind_netlink_kernel_release(struct sock *sk)
-{
-	if (g_netlink_kernel_release && sk)
-		g_netlink_kernel_release(sk);
-}
-int wind_netlink_unicast(struct sock *ssk, struct sk_buff *skb, u32 portid, int nonblock)
-{
-	if (!g_netlink_unicast)
-		return -EOPNOTSUPP;
-	return g_netlink_unicast(ssk, skb, portid, nonblock);
-}
-struct sk_buff *wind_alloc_skb(unsigned int size, gfp_t gfp)
-{
-	if (!g_alloc_skb)
-		return NULL;
-	return g_alloc_skb(size, gfp, 0, -1);
-}
-bool wind_netlink_available(void)
-{
-	return (g_netlink_kernel_create || g_netlink_kernel_create_mod) &&
-	       g_netlink_kernel_release && g_netlink_unicast && g_alloc_skb;
-}
 struct perf_event *wind_register_user_hw_breakpoint(struct perf_event_attr *attr,
 						    wind_perf_overflow_handler_t triggered,
 						    void *context, struct task_struct *tsk)
@@ -389,30 +356,14 @@ int wind_sym_init(void)
 	g_copy_to_user_nofault = (copy_to_user_nofault_fn)wind_kprobe_resolve("copy_to_user_nofault");
 	g_misc_register = (misc_register_fn)wind_kprobe_resolve("misc_register");
 	g_misc_deregister = (misc_deregister_fn)wind_kprobe_resolve("misc_deregister");
-	g_netlink_kernel_create = (netlink_kernel_create_fn)wind_kprobe_resolve("netlink_kernel_create");
-	if (!g_netlink_kernel_create)
-		g_netlink_kernel_create_mod = (netlink_kernel_create_mod_fn)
-			wind_kprobe_resolve("__netlink_kernel_create");
-	g_netlink_kernel_release = (netlink_kernel_release_fn)wind_kprobe_resolve("netlink_kernel_release");
-	if (!g_netlink_kernel_release)
-		g_netlink_kernel_release = (netlink_kernel_release_fn)
-			wind_kprobe_resolve("__netlink_kernel_release");
-	g_netlink_unicast = (netlink_unicast_fn)wind_kprobe_resolve("netlink_unicast");
-	g_alloc_skb = (alloc_skb_fn)wind_kprobe_resolve("__alloc_skb");
 	g_kthread_use_mm = (kthread_use_mm_fn)wind_kprobe_resolve("kthread_use_mm");
 	g_kthread_unuse_mm = (kthread_unuse_mm_fn)wind_kprobe_resolve("kthread_unuse_mm");
-	g_kallsyms_lookup_name = (kallsyms_lookup_name_fn)wind_kprobe_resolve("kallsyms_lookup_name");
-	pr_info("wind: sym misc=%px/%px nl=%px/%px/%px/%px skb=%px\n",
-		(void *)g_misc_register, (void *)g_misc_deregister,
-		(void *)g_netlink_kernel_create, (void *)g_netlink_kernel_create_mod,
-		(void *)g_netlink_kernel_release, (void *)g_netlink_unicast,
-		(void *)g_alloc_skb);
+	pr_info("wind: sym misc=%px/%px\n",
+		(void *)g_misc_register, (void *)g_misc_deregister);
 	pr_info("wind: sym use_mm=%px/%px\n",
 		(void *)g_kthread_use_mm, (void *)g_kthread_unuse_mm);
 	if (!g_kthread_use_mm || !g_kthread_unuse_mm)
 		pr_warn("wind: kthread_use_mm 未解析到, 影子页跳板不可用\n");
-	if (!g_kallsyms_lookup_name)
-		pr_warn("wind: kallsyms_lookup_name 未解析到, ftrace hook do_mem_abort 不可用\n");
 	pr_info("wind: sym vmap=%px/%px/%px/%px filp=%px kread=%px fpath=%px hwbp=%px/%px/%px nofault=%px/%px misc=%px/%px\n",
 		(void *)g_free_vm_area, (void *)g_vunmap, (void *)g_get_vm_area_caller, (void *)g_ioremap_page_range,
 		(void *)g_filp_open, (void *)g_kernel_read, (void *)g_file_path,
@@ -450,11 +401,6 @@ void wind_sym_exit(void)
 	g_copy_to_user_nofault = NULL;
 	g_misc_register = NULL;
 	g_misc_deregister = NULL;
-	g_netlink_kernel_create = NULL;
-	g_netlink_kernel_create_mod = NULL;
-	g_netlink_kernel_release = NULL;
-	g_netlink_unicast = NULL;
-	g_alloc_skb = NULL;
 	g_kthread_use_mm = NULL;
 	g_kthread_unuse_mm = NULL;
 }

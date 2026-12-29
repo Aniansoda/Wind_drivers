@@ -1,17 +1,9 @@
-/*
- * uxn.c —— UXN(EL0 execute-never) 页级拦截接口
- *
- * 只做三件事：把某页 PTE 打上 UXN|MARK（取指就会 instruction abort）、
- * 还原原始 PTE、查询当前状态。PTE 读写与 TLB 刷新复用 memory.c 的
- * wind_pte_read_cached / wind_pte_write_cached（后者自带 tlbi vaae1is/vale1is）。
- */
 #define pr_fmt(fmt) KBUILD_MODNAME ": uxn: " fmt
 
 #include <linux/errno.h>
 #include <linux/mm.h>
 #include <linux/pid.h>
 #include <linux/sched.h>
-/* 4.9 没有 linux/sched/mm.h（4.11 才拆出去），统一用版本宏兜住 */
 #include <linux/version.h>
 #if (LINUX_VERSION_CODE >= KERNEL_VERSION(4, 11, 0))
 #include <linux/sched/mm.h>
@@ -26,10 +18,10 @@
 #include "uxn.h"
 
 struct uxn_page {
-	unsigned long va;		/* 页基址，0 = 空闲     */
-	u64 orig_pte;			/* 原始 PTE（无 UXN）    */
-	__s32 pid;			/* 属于哪个进程，卸载时用来还原 */
-	u8  active;			/* 1 = 已置 UXN|MARK     */
+	unsigned long va;
+	u64 orig_pte;
+	__s32 pid;
+	u8  active;
 	u8  pad[3];
 };
 
@@ -44,6 +36,23 @@ static struct uxn_page *uxn_find(unsigned long va_page)
 	for (i = 0; i < UXN_MAX_PAGES; i++)
 		if (g_uxn_pages[i].va == va_page && va_page)
 			return &g_uxn_pages[i];
+	return NULL;
+}
+
+/*
+ * 按 (va, pid) 找槽：槽位原来是“全局 VA”索引，两个进程命中同一个 VA
+ * 会共用同一槽，互相把对方的 PTE 改掉。ARM/DISARM/QUERY 都必须按 pid 区分。
+ */
+static struct uxn_page *uxn_find_pid(unsigned long va_page, __s32 pid)
+{
+	int i;
+
+	for (i = 0; i < UXN_MAX_PAGES; i++) {
+		struct uxn_page *pg = &g_uxn_pages[i];
+
+		if (pg->va == va_page && va_page && pg->pid == pid)
+			return pg;
+	}
 	return NULL;
 }
 
@@ -95,7 +104,6 @@ void uxn_module_exit(void)
 {
 	int i;
 
-	/* 卸载前尽力还原：记着 pid，能拿到 mm 就把原始 PTE 写回去 */
 	for (i = 0; i < UXN_MAX_PAGES; i++) {
 		struct uxn_page pg;
 		struct mm_struct *mm;
@@ -104,6 +112,9 @@ void uxn_module_exit(void)
 		pg = g_uxn_pages[i];
 		spin_unlock_bh(&g_uxn_lock);
 		if (!pg.va || !pg.active || !pg.orig_pte)
+			continue;
+		/* 槽里的 pid 现在一定是正数；留着这条兜底，避免 0 再落到 current->mm */
+		if (pg.pid <= 0)
 			continue;
 
 		mm = uxn_mm_of(pg.pid);
@@ -117,6 +128,44 @@ void uxn_module_exit(void)
 	memset(g_uxn_pages, 0, sizeof(g_uxn_pages));
 	spin_unlock_bh(&g_uxn_lock);
 	g_uxn_inited = false;
+}
+
+/*
+ * 目标进程退出后回收它名下的 UXN 槽位：
+ *   - 目标还活着就先把 PTE 还原（把 UXN_BIT/MARK 清回 orig_pte）；
+ *   - 目标已经没了就只清槽（mm 已随进程销毁，PTE 无需再动）。
+ * 不回收的话：16 个槽只进不出，第 17 次 OP_UXN 恒 -ENOSPC；而且槽里存的是
+ * 数字 pid，pid 复用后会把别人的页 PTE 改掉。
+ */
+int uxn_release_pid(pid_t pid)
+{
+	int i, n = 0;
+
+	if (pid <= 0)
+		return 0;
+	for (i = 0; i < UXN_MAX_PAGES; i++) {
+		struct uxn_page pg;
+		struct mm_struct *mm;
+
+		spin_lock_bh(&g_uxn_lock);
+		pg = g_uxn_pages[i];
+		if (pg.va && pg.active && (pid_t)pg.pid == pid)
+			memset(&g_uxn_pages[i], 0, sizeof(g_uxn_pages[i]));
+		else
+			pg.va = 0;
+		spin_unlock_bh(&g_uxn_lock);
+		if (!pg.va)
+			continue;
+		n++;
+		if (!pg.orig_pte)
+			continue;
+		mm = uxn_mm_of((__s32)pid);
+		if (!mm)
+			continue;
+		wind_pte_write_cached(mm, pg.va, UXN_BIT | UXN_MARK, pg.orig_pte);
+		mmput(mm);
+	}
+	return n;
 }
 
 int uxn_page_armed(unsigned long va)
@@ -134,6 +183,7 @@ long uxn_control(void __user *arg)
 	struct uxn_request req;
 	struct uxn_page *pg;
 	struct mm_struct *mm;
+	pid_t opid;
 	unsigned long va_page;
 	u64 pte = 0;
 	int err = 0, ret = 0;
@@ -149,7 +199,16 @@ long uxn_control(void __user *arg)
 
 	va_page = (unsigned long)req.addr & ~0xfffUL;
 
-	mm = uxn_mm_of(req.pid);
+	/*
+	 * req.pid <= 0 表示“调用者自己”。这里立刻归一成具体 tgid 再往下用：
+	 * 否则槽里存的是 0，等目标/客户端退出、或在 rmmod 的上下文里回收时，
+	 * uxn_mm_of(0) 会取到 current->mm —— 也就是把 PTE 还原到无关进程头上。
+	 */
+	opid = req.pid > 0 ? (pid_t)req.pid : task_tgid_vnr(current);
+	if (opid <= 0)
+		return -ESRCH;
+
+	mm = uxn_mm_of((__s32)opid);
 	if (!mm)
 		return -ESRCH;
 	if (!wind_is_user_va(mm, (unsigned long)req.addr)) {
@@ -160,7 +219,7 @@ long uxn_control(void __user *arg)
 	switch (req.action) {
 	case UXN_ACTION_ARM:
 		spin_lock_bh(&g_uxn_lock);
-		pg = uxn_find(va_page);
+		pg = uxn_find_pid(va_page, (__s32)opid);
 		if (!pg) {
 			pg = uxn_free();
 			if (pg) {
@@ -183,7 +242,7 @@ long uxn_control(void __user *arg)
 		spin_lock_bh(&g_uxn_lock);
 		if (!(pte & UXN_MARK))
 			pg->orig_pte = pte & ~UXN_BIT;
-		pg->pid = req.pid;
+		pg->pid = (__s32)opid;
 		pg->active = 1;
 		spin_unlock_bh(&g_uxn_lock);
 
@@ -200,7 +259,7 @@ long uxn_control(void __user *arg)
 
 	case UXN_ACTION_DISARM:
 		spin_lock_bh(&g_uxn_lock);
-		pg = uxn_find(va_page);
+		pg = uxn_find_pid(va_page, (__s32)opid);
 		spin_unlock_bh(&g_uxn_lock);
 		if (!pg) {
 			ret = -ENOENT;
@@ -220,7 +279,7 @@ long uxn_control(void __user *arg)
 
 	case UXN_ACTION_QUERY:
 		spin_lock_bh(&g_uxn_lock);
-		pg = uxn_find(va_page);
+		pg = uxn_find_pid(va_page, (__s32)opid);
 		if (pg) {
 			req.state = pg->active ? 1 : 0;
 			req.orig_pte = pg->orig_pte;

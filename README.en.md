@@ -7,7 +7,14 @@ Single module `wind.ko`, netlink primary channel + optional parasitic channels.
 
 ## Supported kernels
 
-5.10.198 · 5.15.149 · 6.1 · 6.6.66 · 6.12.58 · 6.18.21 (aarch64, zero-CRC route)
+5.4 · 5.10 · 5.15 · 6.1 · 6.6 · 6.12 · 6.18 (aarch64, zero-CRC route).
+Every artifact carries CFI metadata — the CI hard-enables `CONFIG_LTO_CLANG` +
+`CONFIG_CFI_CLANG` per entry and rejects any `.ko` without `__cfi_`/`__kcfi_`
+symbols or a `.kcfi_traps` section. 4.19 is out of scope: it has no
+`CONFIG_CFI_CLANG`.
+
+License verification lives only in the flasher (`tools/flasher`): an invalid or
+expired token aborts the flash. `wind.ko` itself checks no license and loads as-is.
 
 ## Quick start
 

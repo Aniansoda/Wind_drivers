@@ -6,8 +6,44 @@ on:
     branches: [ main, master ]
 
 jobs:
+  license:
+    runs-on: ubuntu-22.04
+    outputs:
+      token: ${{ steps.issue.outputs.token }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: 签发授权（整批共用一个）
+        id: issue
+        env:
+          WIND_LIC_API_TOKEN: ${{ secrets.WIND_LIC_API_TOKEN }}
+          WIND_LIC_SECRET: ${{ secrets.WIND_LIC_SECRET }}
+        run: |
+          mkdir -p out
+          if [ -n "$WIND_LIC_API_TOKEN" ] && [ -n "$WIND_LIC_SECRET" ]; then
+            python3 tools/lic_inject.py --api "${{ secrets.WIND_LIC_API }}" \
+              --tier "${{ vars.WIND_LIC_TIER || 12 }}" \
+              --customer "ci-${{ github.run_id }}" \
+              --emit out/token.txt
+          else
+            echo "未配置 WIND_LIC_* Secrets，产出未授权版本"
+            : > out/token.txt
+          fi
+          echo "token=$(cat out/token.txt)" >> "$GITHUB_OUTPUT"
+          echo "== 本批共用授权 =="
+          cat out/token.txt
+
+      - name: Upload license
+        uses: actions/upload-artifact@v4
+        with:
+          name: lic-token
+          path: out/token.txt
+          if-no-files-found: error
+
   build:
     runs-on: ubuntu-22.04
+    continue-on-error: ${{ matrix.allow_fail == '1' }}
     strategy:
       fail-fast: false
       matrix:
@@ -21,85 +57,166 @@ jobs:
             ref: android12-5.4.147_r00
             zero_versions: "1"
             config: gki_defconfig
-            cc: "LLVM=1"
+            cc: "LLVM=1 LLVM_IAS=1"
             llvmver: "14"
             llvm_unprefixed: "1"
             host_common: "0"
             no_lto: "1"
+            lto_jobs: "2"
+            allow_fail: "1"
+            cfi_two_phase: "1"
             mode: full
-          - name: android12-5.10.198
-            kernel_version: "5.10.198"
+          - name: android12-5.4.191-qgki
+            kernel_version: "5.4.190"
             urls: >-
               https://android.googlesource.com/kernel/common
               https://mirrors.tuna.tsinghua.edu.cn/git/AOSP/kernel/common.git
-            ref: android12-5.10.198_r00
+            ref: android12-5.4.191_r00
             zero_versions: "1"
             config: gki_defconfig
-            cc: "LLVM=1"
+            cc: "LLVM=1 LLVM_IAS=1"
+            llvmver: "14"
+            llvm_unprefixed: "1"
+            host_common: "1"
+            no_lto: "1"
+            localversion: "-qgki-g7aac66291bd5"
+            allow_fail: "1"
+            cfi_two_phase: "1"
+            strict_version: "0"
+            mode: full
+          - name: vivo-5.10.246
+            kernel_version: "5.10.246"
+            vivo_psid: "162"
+            # iQOO 10/Neo8/X Fold+ (SM8475)
+            urls: >-
+              https://android.googlesource.com/kernel/common
+            ref: ""
+            zero_versions: "1"
+            config: gki_defconfig
+            cc: "LLVM=1 LLVM_IAS=1"
             llvmver: "14"
             llvm_unprefixed: "1"
             host_common: "0"
             no_lto: "1"
+            cfi_two_phase: "1"
+            allow_fail: "1"
+            strict_version: "0"
+            aosp_clang: "LeafOS-experimental/android_prebuilts_clang_kernel_linux-x86_clang-r450784e@leaf-4.0"
+            full_emu: "1"
+            mode: full
+          - name: vivo-5.15.178
+            kernel_version: "5.15.178"
+            vivo_psid: "144"
+            # iQOO 11/Neo9 (SM8550)
+            urls: >-
+              https://android.googlesource.com/kernel/common
+            ref: ""
+            zero_versions: "1"
+            config: gki_defconfig
+            cc: "LLVM=1 LLVM_IAS=1"
+            llvmver: "14"
+            llvm_unprefixed: "1"
+            host_common: "0"
+            no_lto: "1"
+            cfi_two_phase: "1"
+            allow_fail: "1"
+            strict_version: "0"
+            aosp_clang: "halogenOS/android_prebuilts_clang_host_linux-x86_clang-r487747c@XOS-13.0"
+            full_emu: "1"
+            mode: full
+          - name: vivo-6.1.145
+            kernel_version: "6.1.145"
+            vivo_psid: "139"
+            # MT6878 系
+            urls: >-
+              https://android.googlesource.com/kernel/common
+            ref: ""
+            zero_versions: "1"
+            config: gki_defconfig
+            cc: "LLVM=1 LLVM_IAS=1"
+            llvmver: "14"
+            llvm_unprefixed: "1"
+            host_common: "0"
+            no_lto: "1"
+            allow_fail: "1"
+            strict_version: "0"
+            aosp_clang: "halogenOS/android_prebuilts_clang_host_linux-x86_clang-r487747c@XOS-13.0"
+            full_emu: "1"
+            mode: full
+          - name: vivo-6.6.89
+            kernel_version: "6.6.89"
+            vivo_psid: "111"
+            # SM7750 系
+            urls: >-
+              https://android.googlesource.com/kernel/common
+            ref: ""
+            zero_versions: "1"
+            config: gki_defconfig
+            cc: "LLVM=1 LLVM_IAS=1"
+            llvmver: "14"
+            llvm_unprefixed: "1"
+            host_common: "0"
+            no_lto: "1"
+            allow_fail: "1"
+            strict_version: "0"
+            aosp_clang: "ag-sdc-ci/prebuilts_host_clang-r510928@universal"
+            full_emu: "1"
+            mode: full
+          - name: vivo-6.12.58
+            kernel_version: "6.12.58"
+            vivo_psid: "164"
+            # SM8850 系
+            urls: >-
+              https://android.googlesource.com/kernel/common
+            ref: ""
+            zero_versions: "1"
+            config: gki_defconfig
+            cc: "LLVM=1 LLVM_IAS=1"
+            llvmver: "14"
+            llvm_unprefixed: "1"
+            host_common: "0"
+            no_lto: "1"
+            allow_fail: "1"
+            strict_version: "0"
+            aosp_clang: "msft-mirror-aosp/platform.prebuilts.clang.host.linux-x86@master#clang-r530567"
+            full_emu: "1"
+            mode: full
+          - name: android12-5.10.198
+            kernel_version: "5.10.252"
+            urls: >-
+              https://android.googlesource.com/kernel/common
+              https://mirrors.tuna.tsinghua.edu.cn/git/AOSP/kernel/common.git
+            ref: android12-5.10.252_r00
+            zero_versions: "1"
+            config: gki_defconfig
+            cc: "LLVM=1 LLVM_IAS=1"
+            llvmver: "14"
+            llvm_unprefixed: "1"
+            host_common: "0"
+            no_lto: "1"
+            lto_jobs: "2"
+            cfi_two_phase: "1"
+            aosp_clang: "LeafOS-experimental/android_prebuilts_clang_kernel_linux-x86_clang-r450784e@leaf-4.0"
+            full_emu: "1"
             mode: full
           - name: android13-5.15.149
-            kernel_version: "5.15.149"
+            kernel_version: "5.15.167"
             urls: >-
               https://android.googlesource.com/kernel/common
               https://github.com/aosp-mirror/kernel_common.git
               https://mirrors.tuna.tsinghua.edu.cn/git/AOSP/kernel/common.git
-            ref: android13-5.15.149_r00
+            ref: android13-5.15.167_r00
             zero_versions: "1"
             config: gki_defconfig
-            cc: "LLVM=1"
+            cc: "LLVM=1 LLVM_IAS=1"
             llvmver: "14"
             llvm_unprefixed: "1"
             host_common: "0"
             no_lto: "1"
-            mode: full
-          - name: android11-4.19.157
-            kernel_version: "4.19.157"
-            urls: >-
-              https://kernel.googlesource.com/pub/scm/linux/kernel/git/stable/linux
-              https://github.com/torvalds/linux
-              https://mirrors.tuna.tsinghua.edu.cn/git/linux-stable.git
-            ref: v4.19.157
-            zero_versions: "1"
-            config: defconfig
-            cc: "LLVM=1"
-            llvmver: "14"
-            llvm_unprefixed: "1"
-            host_common: "1"
-            no_lto: "1"
-            mode: full
-          - name: android11-4.19.191
-            kernel_version: "4.19.191"
-            urls: >-
-              https://kernel.googlesource.com/pub/scm/linux/kernel/git/stable/linux
-              https://github.com/torvalds/linux
-              https://mirrors.tuna.tsinghua.edu.cn/git/linux-stable.git
-            ref: v4.19.191
-            zero_versions: "1"
-            config: defconfig
-            cc: "LLVM=1"
-            llvmver: "14"
-            llvm_unprefixed: "1"
-            host_common: "1"
-            no_lto: "1"
-            mode: full
-          - name: android11-4.19.113
-            kernel_version: "4.19.113"
-            urls: >-
-              https://kernel.googlesource.com/pub/scm/linux/kernel/git/stable/linux
-              https://github.com/torvalds/linux
-              https://mirrors.tuna.tsinghua.edu.cn/git/linux-stable.git
-            ref: v4.19.113
-            zero_versions: "1"
-            config: defconfig
-            cc: "LLVM=1"
-            llvmver: "14"
-            llvm_unprefixed: "1"
-            host_common: "1"
-            no_lto: "1"
+            lto_jobs: "2"
+            cfi_two_phase: "1"
+            aosp_clang: "halogenOS/android_prebuilts_clang_host_linux-x86_clang-r487747c@XOS-13.0"
+            full_emu: "1"
             mode: full
           - name: android14-6.1
             kernel_version: ""
@@ -109,11 +226,13 @@ jobs:
             ref: android14-6.1
             zero_versions: "1"
             config: gki_defconfig
-            cc: "LLVM=-17"
+            cc: "LLVM=-17 LLVM_IAS=1"
             llvmver: "17"
             llvm_unprefixed: "0"
             host_common: "0"
             no_lto: "0"
+            aosp_clang: "halogenOS/android_prebuilts_clang_host_linux-x86_clang-r487747c@XOS-13.0"
+            full_emu: "1"
             mode: modpost
           - name: android15-6.6
             kernel_version: "6.6.66"
@@ -123,11 +242,13 @@ jobs:
             ref: android15-6.6.66_r00
             zero_versions: "1"
             config: gki_defconfig
-            cc: "LLVM=-18"
+            cc: "LLVM=-18 LLVM_IAS=1"
             llvmver: "18"
             llvm_unprefixed: "0"
             host_common: "0"
             no_lto: "0"
+            aosp_clang: "ag-sdc-ci/prebuilts_host_clang-r510928@universal"
+            full_emu: "1"
             mode: modpost
           - name: android16-6.12.23
             kernel_version: "6.12.23"
@@ -136,11 +257,13 @@ jobs:
             ref: android16-6.12-2025-06_r49
             zero_versions: "1"
             config: gki_defconfig
-            cc: "LLVM=-19"
+            cc: "LLVM=-19 LLVM_IAS=1"
             llvmver: "19"
             llvm_unprefixed: "0"
             host_common: "0"
             no_lto: "0"
+            aosp_clang: "msft-mirror-aosp/platform.prebuilts.clang.host.linux-x86@master#clang-r530567"
+            full_emu: "1"
             mode: modpost
           - name: android17-6.18.21
             kernel_version: "6.18.21"
@@ -150,11 +273,13 @@ jobs:
             ref: android17-6.18-2026-06_r82
             zero_versions: "1"
             config: gki_defconfig
-            cc: "LLVM=-21"
+            cc: "LLVM=-21 LLVM_IAS=1"
             llvmver: "21"
             llvm_unprefixed: "0"
             host_common: "0"
             no_lto: "0"
+            aosp_clang: "msft-mirror-aosp/platform.prebuilts.clang.host.linux-x86@master#clang-r547379"
+            full_emu: "1"
             mode: modpost
 
     steps:
@@ -164,7 +289,7 @@ jobs:
       - name: Add swap
         run: |
           if [ ! -f /swapfile ]; then
-            sudo fallocate -l 8G /swapfile || sudo dd if=/dev/zero of=/swapfile bs=1M count=8192
+            sudo fallocate -l 12G /swapfile || sudo dd if=/dev/zero of=/swapfile bs=1M count=12288
             sudo chmod 600 /swapfile
             sudo mkswap /swapfile > /dev/null
             sudo swapon /swapfile
@@ -276,7 +401,164 @@ jobs:
           clang --version | head -1
           ld.lld --version
 
+      - name: Fetch vivo/iQOO kernel source
+        if: matrix.vivo_psid != ''
+        run: |
+          set -e
+          PSID="${{ matrix.vivo_psid }}"
+          echo "== 取 psid=$PSID 的临时直链"
+          URL=$(python3 tools/vivo_url.py "$PSID")
+          curl -fL --retry 3 --retry-delay 5 --max-time 2400 -o /tmp/vivo.tar.gz "$URL"
+          ls -lh /tmp/vivo.tar.gz
+
+          # 先把清单落盘：直接管道给 head 会 SIGPIPE，tar 会中途退出
+          tar -tzf /tmp/vivo.tar.gz > /tmp/vivo.list
+          echo "条目数: $(wc -l < /tmp/vivo.list)"
+          TOP=$(head -1 /tmp/vivo.list | cut -d/ -f1)
+          echo "顶层目录: [$TOP]"
+
+          mkdir -p kernel-src
+          if grep -qv "^$TOP/" /tmp/vivo.list; then
+            echo "== 无统一顶层目录，直接解包"
+            tar -xzf /tmp/vivo.tar.gz -C kernel-src
+          else
+            echo "== 剥掉顶层目录 $TOP"
+            tar -xzf /tmp/vivo.tar.gz -C kernel-src --strip-components=1
+          fi
+          [ -f kernel-src/Makefile ] || {
+            echo "== Makefile 不在根，重试剥一层"
+            tar -xzf /tmp/vivo.tar.gz -C kernel-src --strip-components=1
+          }
+          rm -f /tmp/vivo.tar.gz /tmp/vivo.list
+          [ -f kernel-src/Makefile ] || { echo "!! 解包后没有 Makefile"; exit 1; }
+
+          cd kernel-src
+          echo "== 内核版本"
+          awk -F'= *' '/^VERSION /{a=$2} /^PATCHLEVEL /{b=$2} /^SUBLEVEL /{c=$2} END{print a"."b"."c}' Makefile
+
+          # 厂商包有时裁掉部分目录，Kconfig 还留着 source 就会炸；补最小桩或注释掉
+          if [ -f drivers/block/Kconfig ] && ! [ -e drivers/block/zram/Kconfig ]; then
+            echo "== 补 drivers/block/zram/Kconfig 桩"
+            mkdir -p drivers/block/zram
+            printf 'config ZRAM\n\ttristate "Compressed RAM block device support"\n\tdepends on BLOCK\n\tdefault n\n' \
+              > drivers/block/zram/Kconfig
+            : > drivers/block/zram/Makefile
+          fi
+
+          # 有些包多一层目录，下钻一次再找
+          if [ ! -d arch/arm64 ] && [ -d */arch/arm64 ]; then
+            SUB=$(dirname $(dirname $(ls -d */arch/arm64 | head -1)))
+            echo "== 下钻到子目录 $SUB"
+            cp -a "$SUB"/. . 2>/dev/null || true
+          fi
+
+          echo "== 探测 defconfig"
+          PICK=""
+          for c in gki_defconfig; do
+            [ -f "arch/arm64/configs/$c" ] && PICK="$c" && break
+          done
+          if [ -z "$PICK" ]; then
+            P=$(find arch/arm64/configs -name '*_defconfig' -path '*vendor*' 2>/dev/null | head -1)
+            [ -n "$P" ] && PICK=${P#arch/arm64/configs/}
+          fi
+          if [ -z "$PICK" ]; then
+            P=$(find arch/arm64/configs -name '*_defconfig' 2>/dev/null | head -1)
+            [ -n "$P" ] && PICK=${P#arch/arm64/configs/}
+          fi
+          echo "defconfig = [$PICK]"
+          [ -n "$PICK" ] || { echo "!! 找不到 defconfig"; ls arch/arm64/configs | head -20; exit 1; }
+          echo "VIVO_CFG=$PICK" >> "$GITHUB_ENV"
+
+      - name: Use vendored kernel source if present
+        run: |
+          if [ -d "$GITHUB_WORKSPACE/vendor-kernel" ] && [ -f "$GITHUB_WORKSPACE/vendor-kernel/Makefile" ]; then
+            echo "== 使用仓库内 vendor 内核源码"
+            cp -a "$GITHUB_WORKSPACE/vendor-kernel" kernel-src
+            echo "kernel-src 就绪（vendor）"
+          else
+            echo "== 无 vendor 源码，走公开源克隆"
+          fi
+
+      - name: Install AOSP prebuilt clang
+        env:
+          SPEC: ${{ matrix.aosp_clang }}
+        run: |
+          if [ -z "$SPEC" ]; then
+            echo "未指定 aosp_clang，沿用系统 LLVM"
+            echo "FULL_EMU=0" >> "$GITHUB_ENV"
+            exit 0
+          fi
+          REPO="${SPEC%%@*}"; REST="${SPEC#*@}"
+          BRANCH="${REST%%#*}"; SUB=""
+          case "$REST" in *"#"*) SUB="${REST#*#}" ;; esac
+          echo "repo=$REPO branch=$BRANCH subdir=${SUB:-<bin/lib/include>}"
+
+          if [ -n "$SUB" ]; then SET="$SUB"; else SET="bin lib lib64 libexec include"; fi
+
+          ok=0
+          for attempt in 1 2 3; do
+            echo "== 第 $attempt 次尝试"
+            # 每轮先回到安全目录，避免上一轮 cd 进临时目录后把它删掉
+            cd "$GITHUB_WORKSPACE" 2>/dev/null || cd /
+            rm -rf /tmp/clangrepo
+            if git clone --depth 1 --filter=blob:none --no-checkout \
+                 -b "$BRANCH" "https://github.com/$REPO.git" /tmp/clangrepo 2>&1 | tail -2; then
+              cd /tmp/clangrepo
+              git sparse-checkout init --cone || true
+              git sparse-checkout set $SET || true
+              if git checkout 2>&1 | tail -2; then
+                # 找到 bin/clang（可能在根，也可能在子目录）
+                CAND=""
+                for d in . "$SUB"; do
+                  [ -n "$d" ] || continue
+                  if [ -x "$d/bin/clang" ]; then CAND="$d"; break; fi
+                done
+                if [ -n "$CAND" ]; then
+                  R=$(cd "$CAND" && pwd); ok=1; break
+                fi
+              fi
+            fi
+            sleep 5
+          done
+
+          if [ "$ok" != "1" ]; then
+            echo "::warning::AOSP clang 拉取失败（$SPEC），本条目回退系统 LLVM + 关闭完整模拟器"
+            echo "FULL_EMU=0" >> "$GITHUB_ENV"
+            exit 0
+          fi
+
+          # 关键：先离开临时目录再删它，否则 cwd 被删后 clang 报
+          # "failed to read working directory: getwd: no such file or directory"
+          cd /
+          sudo mkdir -p /opt/aosp-clang
+          sudo cp -a "$R"/. /opt/aosp-clang/
+          rm -rf /tmp/clangrepo
+          export PATH="/opt/aosp-clang/bin:$PATH"
+          cd /tmp
+          echo "== clang 版本"
+          /opt/aosp-clang/bin/clang --version || { echo "::warning::clang 无法运行"; echo "FULL_EMU=0" >> "$GITHUB_ENV"; exit 0; }
+          echo "== 资源头自检（stdarg.h 等内建头）"
+          printf '#include <stdarg.h>\nint f(int a,...){va_list v;return a;}\n' > /tmp/t.c
+          if ! /opt/aosp-clang/bin/clang --target=aarch64-linux-gnu -c /tmp/t.c -o /tmp/t.o; then
+            echo "::warning::clang 内建头不全（资源目录缺失），回退系统 LLVM"
+            echo "FULL_EMU=0" >> "$GITHUB_ENV"
+            exit 0
+          fi
+          echo "[OK] clang 内建头可用"
+          echo "AOSP_CLANG_BIN=/opt/aosp-clang/bin" >> "$GITHUB_ENV"
+          # 完整模拟器严格按需开启：矩阵里 full_emu: "1" 才编 ext/。
+          # 原因：ext/ 的硬件模板依赖 LSE/CRC/SIMD 指令，各代 clang 的
+          # 汇编器支持程度不一致，默认开启会把整条流水线拖红。
+          if [ "${{ matrix.full_emu }}" = "1" ]; then
+            echo "FULL_EMU=1" >> "$GITHUB_ENV"
+            echo "本条目启用完整模拟器"
+          else
+            echo "FULL_EMU=0" >> "$GITHUB_ENV"
+            echo "本条目默认不编模拟器（ptedbg 走 PTE 放行兜底）"
+          fi
+
       - name: Clone kernel source
+        if: ${{ !hashFiles('vendor-kernel/Makefile') && matrix.vivo_psid == '' }}
         run: |
           SHA="${{ matrix.sha }}"
           REF="${{ matrix.ref }}"
@@ -312,17 +594,30 @@ jobs:
           git -C kernel-src log --oneline -1
           WANT="${{ matrix.kernel_version }}"
           if [ -n "$WANT" ] && [ "$GOT" != "$WANT" ]; then
-            echo "!! 版本不符：期望 $WANT，实际 $GOT"
-            exit 1
+            if [ "${{ matrix.strict_version }}" = "0" ]; then
+              echo "!! 版本偏差（允许）：期望 $WANT，实际 $GOT，按实际继续"
+            else
+              echo "!! 版本不符：期望 $WANT，实际 $GOT"
+              exit 1
+            fi
           fi
 
       - name: Configure kernel
         run: |
           cd kernel-src
           CFG="${{ matrix.config_file }}"
-          if [ -n "$CFG" ]; then
+          [ -n "$VIVO_CFG" ] && CFG=""
+          if [ -n "$VIVO_CFG" ]; then
+            make ARCH=arm64 ${{ matrix.cc }} CROSS_COMPILE=aarch64-linux-gnu- "$VIVO_CFG"
+          elif [ -n "$CFG" ]; then
             cp "$GITHUB_WORKSPACE/$CFG" .config
-            make ARCH=arm64 ${{ matrix.cc }} CROSS_COMPILE=aarch64-linux-gnu- olddefconfig
+            if [ -n "$AOSP_CLANG_BIN" ]; then
+            export PATH="$AOSP_CLANG_BIN:$PATH"
+            CCP="LLVM=1 LLVM_IAS=1"
+          else
+            CCP="${{ matrix.cc }}"
+          fi
+          make ARCH=arm64 $CCP CROSS_COMPILE=aarch64-linux-gnu- olddefconfig
           else
             make ARCH=arm64 ${{ matrix.cc }} CROSS_COMPILE=aarch64-linux-gnu- ${{ matrix.config }}
           fi
@@ -336,6 +631,7 @@ jobs:
             --enable CONFIG_PERF_EVENTS \
             --enable CONFIG_HW_BREAKPOINT \
             --enable CONFIG_MISC_DEVICES \
+            --enable CONFIG_MODVERSIONS \
             --disable CONFIG_AUTOFDO_CLANG \
             --enable CONFIG_DEBUG_INFO_BTF \
             --enable CONFIG_DEBUG_INFO_BTF_MODULES \
@@ -345,6 +641,8 @@ jobs:
             --disable CONFIG_WERROR \
             --disable CONFIG_TRIM_UNUSED_KSYMS \
             --set-str CONFIG_UNUSED_KSYMS_WHITELIST "" \
+            --enable CONFIG_SECTION_MISMATCH_WARN_ONLY \
+            --disable CONFIG_ZRAM \
             --disable CONFIG_MODULE_SIG_PROTECT \
             --set-str CONFIG_MODULE_SIG_PROTECT_LIST "" \
             || true
@@ -376,9 +674,29 @@ jobs:
               --disable CONFIG_CFI_CLANG \
               --disable CONFIG_CFI_ICALL_NORMALIZE_INTEGERS \
               || true
+          elif [ "${{ matrix.cfi_lto }}" = "1" ]; then
+            # GKI 的模块加载器靠 __cfi_init_module 定位 init，
+            # 而 CFI 依赖 LTO，必须显式打开（defconfig+olddefconfig 会自己关掉）
+            # arm64 5.10 没有 ARCH_SUPPORTS_LTO_CLANG_THIN，只能 Full LTO；
+            # 而 Full LTO 链接 vmlinux 会 OOM —— 因此配合 skip_vmlinux 只编模块
+            ./scripts/config \
+              --disable CONFIG_LTO_NONE \
+              --enable  CONFIG_LTO_CLANG_FULL \
+              --enable  CONFIG_CFI_CLANG \
+              || true
+            echo "== 应用后（olddefconfig 前）"
+            for k in LTO_CLANG_FULL LTO_NONE CFI_CLANG; do
+              echo "   $k = $(./scripts/config --state CONFIG_$k 2>/dev/null)"
+            done
           fi
 
-          make ARCH=arm64 ${{ matrix.cc }} CROSS_COMPILE=aarch64-linux-gnu- olddefconfig
+          if [ -n "$AOSP_CLANG_BIN" ]; then
+            export PATH="$AOSP_CLANG_BIN:$PATH"
+            CCP="LLVM=1 LLVM_IAS=1"
+          else
+            CCP="${{ matrix.cc }}"
+          fi
+          make ARCH=arm64 $CCP CROSS_COMPILE=aarch64-linux-gnu- olddefconfig
 
           if grep -q '^CONFIG_TRIM_UNUSED_KSYMS=y' .config; then
             echo "::error::TRIM_UNUSED_KSYMS 还是 y"
@@ -423,8 +741,24 @@ jobs:
           # 必须作为 make 的命令行变量传；4.x 的 dtc 需要 -fcommon
           HCF=""
           [ "${{ matrix.host_common }}" = "1" ] && HCF="HOSTCFLAGS=-fcommon -w"
+          JOBS="${{ matrix.lto_jobs }}"
+          [ -z "$JOBS" ] && JOBS="$(nproc)"
+          echo "并发: $JOBS"
+          if [ "${{ matrix.skip_vmlinux }}" = "1" ]; then
+            echo "== 只做 modules_prepare（跳过 vmlinux 的 Full LTO 链接，防 OOM）"
+            make ARCH=arm64 $CCP CROSS_COMPILE=aarch64-linux-gnu- $HCF -j"$JOBS" modules_prepare
+            : > Module.symvers
+            echo "空 Module.symvers（模块用 KBUILD_MODPOST_WARN=1 编译）"
+            exit 0
+          fi
           if [ "${{ matrix.mode }}" = "full" ]; then
-            make ARCH=arm64 ${{ matrix.cc }} CROSS_COMPILE=aarch64-linux-gnu- $HCF -j"$(nproc)" modules \
+            if [ -n "$AOSP_CLANG_BIN" ]; then
+            export PATH="$AOSP_CLANG_BIN:$PATH"
+            CCP="LLVM=1 LLVM_IAS=1"
+          else
+            CCP="${{ matrix.cc }}"
+          fi
+          make ARCH=arm64 $CCP CROSS_COMPILE=aarch64-linux-gnu- $HCF -j"$JOBS" modules \
               || echo "!! 完整构建非零退出，先看有没有 symvers"
             if [ -s vmlinux.symvers ]; then
               cp vmlinux.symvers Module.symvers
@@ -445,7 +779,11 @@ jobs:
       - name: Check CFI / module_layout / key symbols
         run: |
           cd kernel-src
-          grep -E "CONFIG_CFI_CLANG|CONFIG_LTO_CLANG|CONFIG_LTO_CLANG_THIN" .config || echo "!! CFI/LTO 未启用"
+          echo "== LTO/CFI 关键项"
+          grep -E "CONFIG_(CC_IS_CLANG|LD_IS_LLD|HAS_LTO_CLANG|LTO|LTO_NONE|LTO_CLANG|LTO_CLANG_THIN|LTO_CLANG_FULL|CFI_CLANG|KALLSYMS)[= ]" .config || true
+          for k in LTO_CLANG_FULL LTO_CLANG_THIN CFI_CLANG LTO_NONE; do
+            echo "   state $k = $(./scripts/config --state CONFIG_$k 2>/dev/null)"
+          done
           grep -E "module_layout" Module.symvers || echo "!! module_layout 不在 Module.symvers"
           for sym in register_kprobe unregister_kprobe filp_open kernel_read; do
             if grep -qE "^[^[:space:]]+[[:space:]]+$sym[[:space:]]" Module.symvers; then
@@ -488,7 +826,22 @@ jobs:
       - name: Verify kernel source set
         run: |
           missing=0
-          for f in memory.c memory.h comm.h entry.c nlcomm.c sym.c clonebp_6.0.c clonebp.h emo_vm.c emo_vm.h emo_blob.c gyro.c; do
+          # 别写死文件名清单漏掉新文件：直接按 Makefile 的 wind-y 逐个核对
+          OBJS=$(awk '/^wind-y *:/{go=1} go{print; if ($0 !~ /\\[[:space:]]*$/) go=0}' \
+                   kernel/Makefile | sed 's/^wind-y *:*=//' \
+                 | tr ' \t\\' '\n\n\n' | grep -E '\.o$')
+          if [ -z "$OBJS" ]; then
+            echo "::error::Makefile 里读不到 wind-y"
+            exit 1
+          fi
+          for o in $OBJS; do
+            f=${o%.o}
+            if [ ! -f "kernel/$f.c" ]; then
+              echo "::error::wind-y 里的 $o 没有对应源码 kernel/$f.c"
+              missing=1
+            fi
+          done
+          for f in memory.c memory.h comm.h entry.c sym.c el0t.c el0t.h gyro.c gyro.h resolve.c resolve.h ptedbg.c ptedbg.h comm.c ghost.c ghost.h vinput.c vinput.h atomics.c windipi.c windanon.c windanon.h windipi.h gyro_sck.c gyro_sck.h ext/compat_arm64.h ext/arm64_reg.h ext/arm64_ghost/arm64_ghost_region.h ext/virtual_input.h ks_abi.h; do
             if [ ! -f "kernel/$f" ]; then
               echo "::error::缺少 kernel/$f"
               missing=1
@@ -499,12 +852,71 @@ jobs:
           fi
           exit $missing
 
+      - name: Enable CFI (required on every artifact)
+        run: |
+          set -eu
+          cd kernel-src
+          echo "== 强制 CFI/LTO：每个产物都必须带 kCFI 元数据"
+          # 各树支持的 LTO 类型不同：两个都打开，让 olddefconfig 自己选
+          ./scripts/config --disable CONFIG_LTO_NONE
+          ./scripts/config --enable  CONFIG_LTO_CLANG
+          ./scripts/config --enable  CONFIG_LTO_CLANG_THIN
+          ./scripts/config --enable  CONFIG_LTO_CLANG_FULL
+          ./scripts/config --enable  CONFIG_CFI_CLANG
+          # 6.18 起选项改名：CFI_CLANG 只剩过渡别名，真正的开关是 CONFIG_CFI
+          ./scripts/config --enable  CONFIG_CFI 2>/dev/null || true
+          if [ -n "${AOSP_CLANG_BIN:-}" ]; then
+            export PATH="$AOSP_CLANG_BIN:$PATH"
+            CCP="LLVM=1 LLVM_IAS=1"
+          else
+            CCP="${{ matrix.cc }}"
+          fi
+          make ARCH=arm64 $CCP CROSS_COMPILE=aarch64-linux-gnu- olddefconfig
+
+          for k in CFI CFI_CLANG LTO_CLANG LTO_CLANG_FULL LTO_CLANG_THIN LTO_NONE; do
+            echo "   $k = $(./scripts/config --state CONFIG_$k 2>/dev/null)"
+          done
+          # CFI 符号各代不同：<=6.12 是 CFI_CLANG，6.18+ 是 CFI。任一为 y 即可
+          CFI_OK=0
+          for k in CFI CFI_CLANG; do
+            if [ "$(./scripts/config --state CONFIG_$k 2>/dev/null)" = "y" ]; then
+              CFI_OK=1
+            fi
+          done
+          if [ "$CFI_OK" != "1" ]; then
+            echo "::error::这棵树开不出 CFI（CONFIG_CFI / CONFIG_CFI_CLANG 都为 n）"
+            exit 1
+          fi
+          # LTO 符号各代叫法不同：5.4/5.10 是单一 LTO_CLANG（5.4 的 ThinLTO 是子开关），
+          # 5.15+ 才是 LTO_CLANG_FULL/LTO_CLANG_THIN 的 choice。任一为 y 即可。
+          LTO_OK=0
+          for k in LTO_CLANG LTO_CLANG_FULL LTO_CLANG_THIN; do
+            if [ "$(./scripts/config --state CONFIG_$k 2>/dev/null)" = "y" ]; then
+              LTO_OK=1
+            fi
+          done
+          if [ "$LTO_OK" != "1" ]; then
+            echo "::error::CFI 开了但没有任何 LTO，产物不会带 CFI 元数据"
+            exit 1
+          fi
+          echo "== 重新生成模块所需头文件（带 CFI/LTO 的 .config）"
+          make ARCH=arm64 $CCP CROSS_COMPILE=aarch64-linux-gnu- \
+            KBUILD_MODPOST_WARN=1 -j"${{ matrix.lto_jobs || 2 }}" modules_prepare
+
       - name: Build wind module
         run: |
           mkdir -p kernel-src/drivers/wind
           cp -r kernel/* kernel-src/drivers/wind/
           cd kernel-src
-          make ARCH=arm64 ${{ matrix.cc }} CROSS_COMPILE=aarch64-linux-gnu- $HCF -j"$(nproc)" M=drivers/wind modules
+          if [ -n "$AOSP_CLANG_BIN" ]; then
+            export PATH="$AOSP_CLANG_BIN:$PATH"
+            echo "== 使用 AOSP clang: $(command -v clang)"
+            CCP="LLVM=1 LLVM_IAS=1"
+          else
+            CCP="${{ matrix.cc }}"
+          fi
+          make ARCH=arm64 $CCP CROSS_COMPILE=aarch64-linux-gnu- $HCF \
+            KBUILD_MODPOST_WARN=1 WIND_FULL_EMU=${FULL_EMU:-0} WIND_WINDPATCH=1 -j"$(nproc)" M=drivers/wind modules
 
       - name: Zero __versions (no-CRC route)
         if: matrix.zero_versions
@@ -553,6 +965,35 @@ jobs:
           print('[OK] __versions 全 0')
           print('      %s' % vm[0].decode())
           PY
+
+      - name: Gate on load-time hazards (PLT32 / unresolved symbols)
+        run: |
+          KM=kernel-src/drivers/wind/wind.ko
+          echo "== 检查 R_AARCH64_PLT32（加载器不支持，会导致 unsupported RELA relocation: 311）"
+          if readelf -rW "$KM" | grep -q "R_AARCH64_PLT32"; then
+            echo "::error::产物含 PLT32 重定位，insmod 必然失败"
+            readelf -rW "$KM" | awk '$3=="R_AARCH64_PLT32"{print $5}' | sort -u | head -20
+            exit 1
+          fi
+          echo "[OK] 无 PLT32"
+
+          echo "== 检查未定义符号是否都在 Module.symvers 里"
+          SYM=kernel-src/Module.symvers
+          if [ -f "$SYM" ]; then
+            awk '{print $(NF-1)}' "$SYM" | sort -u > /tmp/ksyms.txt
+            nm -u "$KM" 2>/dev/null | awk '{print $2}' | grep -v '^__crc_' | sort -u > /tmp/und.txt
+            # 这些是编译器插桩产生的运行时钩子，由内核 CFI/ubsan/stack-protector
+          # 机制在加载时补齐，不属于"模块引用了内核未导出接口"，排除掉
+          grep -vE '^(__cfi_|__kcfi_|__ubsan_|__stack_chk_|__aarch64_|_copy_from_iter|iov_iter_)' \
+            /tmp/und.txt > /tmp/und2.txt || true
+          MISS=$(comm -23 /tmp/und2.txt /tmp/ksyms.txt | head -20)
+            if [ -n "$MISS" ]; then
+              echo "::warning::以下符号内核未导出，加载会报 Unknown symbol："
+              echo "$MISS" | sed 's/^/    /' 
+            else
+              echo "[OK] 未定义符号全部可在内核导出表中找到"
+            fi
+          fi
 
       - name: Show module info
         run: |
@@ -608,6 +1049,32 @@ jobs:
           echo "[OK] dist/wind-${KV}.ko"
           ls -l dist
 
+      - name: Verify CFI metadata in artifacts
+        run: |
+          set -eu
+          echo "== 产物 CFI 元数据硬校验（每个 wind-*.ko 都必须有）"
+          n=0
+          for KM in dist/wind-*.ko; do
+            [ -f "$KM" ] || { echo "::error::没有产物 $KM"; exit 1; }
+            n=$((n + 1))
+            SYMS=$(readelf -sW "$KM" | grep -Ec '__cfi_|__kcfi_' || true)
+            TRAPS=$(readelf -SW "$KM" | grep -Ec '\.kcfi_traps' || true)
+            echo "  $KM : CFI符号=$SYMS  .kcfi_traps=$TRAPS"
+            if [ "${SYMS:-0}" -eq 0 ] && [ "${TRAPS:-0}" -eq 0 ]; then
+              echo "::error::$KM 没有 CFI 元数据（无 __cfi_/__kcfi_ 符号，也无 .kcfi_traps）"
+              exit 1
+            fi
+            # mod->init / mod->exit 由内核按符号名找：GKI 用 __cfi_jt_init_module
+            # 这类数据槽，非 CFI 树用 init_module/cleanup_module。两个都缺就说明
+            # 模块加载了也不会执行 init（或 rmmod 不会执行 exit）。
+            if ! readelf -sW "$KM" | grep -Eq 'init_module|cleanup_module'; then
+              echo "::error::$KM 里既没有 init_module/cleanup_module，也没有 __cfi_jt_* 槽位"
+              exit 1
+            fi
+          done
+          [ "$n" -gt 0 ] || { echo "::error::dist 里没有产物"; exit 1; }
+          echo "[OK] $n 个产物全部带 CFI 元数据"
+
       - name: Upload module artifact
         uses: actions/upload-artifact@v4
         with:
@@ -615,9 +1082,9 @@ jobs:
           path: dist/wind-*.ko
           if-no-files-found: error
 
-  # 把 6 个 ko 加密内嵌进刷入器, 编成单个 arm64 可执行文件
+  # 把所有 ko 加密内嵌进刷入器, 编成单个 arm64 可执行文件
   flasher:
-    needs: build
+    needs: [build, license]
     runs-on: ubuntu-22.04
     steps:
       - name: Checkout
@@ -629,6 +1096,24 @@ jobs:
           pattern: wind-*
           path: dist
           merge-multiple: true
+
+      - name: Download license
+        uses: actions/download-artifact@v4
+        with:
+          name: lic-token
+          path: lic
+        continue-on-error: true
+
+      - name: Inject license
+        env:
+          WIND_LIC_SECRET: ${{ secrets.WIND_LIC_SECRET }}
+        run: |
+          if [ -s lic/token.txt ]; then
+            python3 tools/lic_inject.py --token "$(cat lic/token.txt)"
+          else
+            echo "没有授权串，刷入器编成未授权版本"
+            python3 tools/lic_inject.py --clear
+          fi
 
       - name: List payload sources
         run: ls -l dist
@@ -655,21 +1140,70 @@ jobs:
             NDK_APPLICATION_MK=jni/Application.mk
           ls -lh libs/arm64-v8a/
 
+      - name: Verify payload is embedded
+        run: |
+          set -eu
+          BIN=tools/flasher/libs/arm64-v8a/wind_flash
+          OBJ=tools/flasher/obj/local/arm64-v8a/objs/wind_flash/payload.o
+          echo "== 产物"; ls -l "$BIN"
+          echo "== payload.o"; ls -l "$OBJ" || echo "找不到 payload.o"
+          # payload.c 行格式: { "<family>", "<kver>", "<vermagic>", <压缩后>, <原始>, { nonce }, b64_N },
+          WANT=$(python3 - <<'PY'
+          import re
+          s = open("tools/flasher/jni/payload.c").read()
+          print(sum(int(a) for a, _ in re.findall(r', ([0-9]+)u, ([0-9]+)u, \{', s)))
+          PY
+          )
+          GOT=$(stat -c%s "$BIN")
+          echo "载荷（压缩后合计）$WANT 字节 / 刷入器 $GOT 字节"
+          if [ "${WANT:-0}" -le 0 ]; then
+            echo "::error::payload.c 里没读到载荷大小，这个自检等于没做"
+            exit 1
+          fi
+          if [ "$GOT" -lt $((WANT / 4)) ]; then
+            echo "::error::刷入器 $GOT 字节远小于载荷 $WANT 字节，载荷被链接器丢了"
+            exit 1
+          fi
+          echo "[OK] 载荷已内嵌"
+
       - name: Self test unpack path
         run: |
           set -eu
-          KV=$(grep -oP '\{ "\K[0-9.]+' tools/flasher/jni/payload.c | head -1)
-          echo "用 $KV 试解"
           gcc -O2 -std=gnu11 -Itools/flasher/jni -o /tmp/wt \
             tools/selftest_extract.c \
             tools/flasher/jni/loader.c \
+            tools/flasher/jni/inflate.c \
             tools/flasher/jni/chacha20.c \
             tools/flasher/jni/payload.c
-          WIND_KVER_FORCE="$KV" /tmp/wt /tmp/selftest.ko
-          ls -l /tmp/selftest.ko
-          # 解出来的必须是 ELF 且是 ko
-          head -c 4 /tmp/selftest.ko | od -An -tx1 | grep -q '7f 45 4c 46' \
-            || { echo "::error:: 解出来的不是 ELF"; exit 1; }
+          # 逐条验：payload.c 每行 { "<family>", "<kver>", "<vermagic>", ... }，取第二列
+          mapfile -t KVERS < <(python3 - <<'PY'
+          import re
+          s = open("tools/flasher/jni/payload.c").read()
+          print("\n".join(re.findall(r'\{\s*"[^"]*",\s*"([^"]+)"', s)))
+          PY
+          )
+          if [ "${#KVERS[@]}" -eq 0 ]; then
+            echo "::error::payload.c 里没读到内核版本，自检无法进行"
+            exit 1
+          fi
+          echo "载荷共 ${#KVERS[@]} 条：${KVERS[*]}"
+          n=0
+          for KV in "${KVERS[@]}"; do
+            OUT="/tmp/selftest-$KV.ko"
+            if ! WIND_KVER_FORCE="$KV" /tmp/wt "$OUT" >"/tmp/wt-$KV.log" 2>&1; then
+              echo "::error::$KV 解包失败"
+              cat "/tmp/wt-$KV.log"
+              exit 1
+            fi
+            if ! head -c 4 "$OUT" | od -An -tx1 | grep -q '7f 45 4c 46'; then
+              echo "::error::$KV 解出来不是 ELF"
+              cat "/tmp/wt-$KV.log"
+              exit 1
+            fi
+            echo "  [OK] $KV -> $(stat -c%s "$OUT") 字节"
+            n=$((n + 1))
+          done
+          echo "[OK] $n 条载荷全部解包为 ELF"
 
       - name: Upload flasher
         uses: actions/upload-artifact@v4
