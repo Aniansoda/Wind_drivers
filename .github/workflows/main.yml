@@ -1084,7 +1084,7 @@ jobs:
 
   # 把所有 ko 加密内嵌进刷入器, 编成单个 arm64 可执行文件
   flasher:
-    needs: [build, license]
+    needs: build
     runs-on: ubuntu-22.04
     steps:
       - name: Checkout
@@ -1096,24 +1096,6 @@ jobs:
           pattern: wind-*
           path: dist
           merge-multiple: true
-
-      - name: Download license
-        uses: actions/download-artifact@v4
-        with:
-          name: lic-token
-          path: lic
-        continue-on-error: true
-
-      - name: Inject license
-        env:
-          WIND_LIC_SECRET: ${{ secrets.WIND_LIC_SECRET }}
-        run: |
-          if [ -s lic/token.txt ]; then
-            python3 tools/lic_inject.py --token "$(cat lic/token.txt)"
-          else
-            echo "没有授权串，刷入器编成未授权版本"
-            python3 tools/lic_inject.py --clear
-          fi
 
       - name: List payload sources
         run: ls -l dist
