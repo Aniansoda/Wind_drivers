@@ -420,10 +420,10 @@ do_load:
 	}
 
 	{
-		char a_hd[32], a_hp[32], a_hg[32], a_ob[32], a_fl[32], a_gy[32];
+		char a_hd[32], a_hp[32], a_hg[32], a_ob[32], a_fl[32];
 		char a_kp[320], a_tr[32], a_tc[32], a_tm[32];
-		char a_il[32], a_ci[32];
-		char *ins[16];
+		char a_il[32];
+		char *ins[12];
 		int rc;
 
 		snprintf(a_hd, sizeof(a_hd), "hide_driver=%d",   c.hide_driver);
@@ -431,7 +431,6 @@ do_load:
 		snprintf(a_hg, sizeof(a_hg), "hide_gpu=%d",      c.hide_gpu);
 		snprintf(a_ob, sizeof(a_ob), "oppo_backdoor=%d", c.oppo_backdoor);
 		snprintf(a_fl, sizeof(a_fl), "force_load=%d",    c.force_load);
-		snprintf(a_gy, sizeof(a_gy), "gyro=%d",          c.gyro);
 		 
 		snprintf(a_tr, sizeof(a_tr), "transport=%d",     c.transport ? c.transport : 1);
 		snprintf(a_tc, sizeof(a_tc), "touch=%d",          c.touch ? 1 : 0);
@@ -441,7 +440,6 @@ do_load:
 
  
 		snprintf(a_il, sizeof(a_il), "init_level=3");
-		snprintf(a_ci, sizeof(a_ci), "chan_install=1");
 
 		ins[0]  = "insmod";
 		ins[1]  = (char *)ko;
@@ -450,14 +448,12 @@ do_load:
 		ins[4]  = a_hg;
 		ins[5]  = a_ob;
 		ins[6]  = a_fl;
-		ins[7]  = a_gy;
-		ins[8]  = a_tr;
-		ins[9]  = a_tc;
-		ins[10] = a_tm;
-		ins[11] = a_kp;
-		ins[12] = a_il;
-		ins[13] = a_ci;
-		ins[14] = NULL;
+		ins[7]  = a_tr;
+		ins[8]  = a_tc;
+		ins[9]  = a_tm;
+		ins[10] = a_kp;
+		ins[11] = a_il;
+		ins[12] = NULL;
 
 		 
 		rc = -1;
@@ -465,9 +461,8 @@ do_load:
 			char mp[768];
 			int mr;
 
-			snprintf(mp, sizeof(mp), "%s %s %s %s %s %s %s %s %s %s %s",
-				 a_hd, a_hp, a_hg, a_ob, a_fl, a_gy, a_tr, a_tc,
-				 a_tm, a_il, a_ci);
+			snprintf(mp, sizeof(mp), "%s %s %s %s %s %s %s %s %s",
+				 a_hd, a_hp, a_hg, a_ob, a_fl, a_tr, a_tc, a_tm, a_il);
 			mr = wind_payload_load_mem(mp);
 			if (mr == WPE_OK) {
 				k_info("已通过 memfd 直接装载（未落盘）");
