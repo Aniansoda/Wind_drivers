@@ -407,7 +407,7 @@ long ipibp_control(void __user *uarg)
 	}
 }
 
-static int ipibp_probe_on = 1;
+static int ipibp_probe_on = 0;
 module_param_named(ipibp_probe, ipibp_probe_on, int, 0444);
 
 int ipibp_init(void)
