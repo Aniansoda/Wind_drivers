@@ -291,6 +291,13 @@ int wind_pt_init(void)
 	return 0;
 }
 
+int wind_pt_ensure(void)
+{
+	if (g_pt_on)
+		return 0;
+	return wind_pt_init();
+}
+
 void wind_pt_exit(void)
 {
 	if (!g_pt_on)

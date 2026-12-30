@@ -110,9 +110,9 @@ MODULE_PARM_DESC(diag, "最近一次 remove 的 PTE 还原诊断");
  
 static int init_level = 3;
 module_param_named(init_level, init_level, int, 0444);
-static unsigned long init_skip;
+static unsigned long init_skip = 4;
 module_param_named(init_skip, init_skip, ulong, 0444);
-MODULE_PARM_DESC(init_skip, "bit0=windcfg bit1=ipibp bit2=pt bit3=ks_api");
+MODULE_PARM_DESC(init_skip, "bit0=windcfg bit1=ipibp bit2=pt(默认懒加载) bit3=ks_api");
 MODULE_PARM_DESC(init_level,
 	"初始化层级: 0=仅符号解析 1=+通道 2=+cfg/sharemem/ipibp/pt 3=+ks_api/模块隐藏(默认)");
 
@@ -365,6 +365,10 @@ static long dispatch_ioctl(unsigned int cmd, unsigned long arg)
 		return ks_api_udp_stop();
 	case OP_PT_ADD: {
 		PT_REQUEST *r = (PT_REQUEST *)arg;
+		int pr = wind_pt_ensure();
+
+		if (pr)
+			return pr;
 
 		if (!r)
 			return -EINVAL;
@@ -557,14 +561,18 @@ static int __init driver_entry(void)
 		}
 	}
 	if (init_level >= 2) {
+		wind_hook_stage("cfg-pre");
 		if (!(init_skip & 1))
 			windcfg_init();
+		wind_hook_stage("cfg-done");
 		sharemem_module_init();
 		if (!(init_skip & 2))
 			ipibp_init();
+		wind_hook_stage("ipibp-done");
 	}
 	if (init_level >= 2 && !(init_skip & 4))
 		wind_pt_init();
+	wind_hook_stage("pt-done");
 	if (transport == 0) {
 		printk(KERN_INFO "wind: transport=0, 只做符号解析, 不建通道\n");
 		return 0;
@@ -572,8 +580,10 @@ static int __init driver_entry(void)
 	printk(KERN_INFO "wind: hook engine=%s state=%d strict=%d\n",
 	       wind_hook_engine(), wind_hook_state(), 0);
 	if (init_level >= 3) {
+		wind_hook_stage("ks-pre");
 		if (!(init_skip & 8))
 			ks_api_init();
+		wind_hook_stage("ks-done");
 		
 
  
@@ -581,7 +591,9 @@ static int __init driver_entry(void)
 			int live = wind_hook_state();
 
 			if (transport != 0 && live) {
+				wind_hook_stage("modhide-pre");
 				wind_modhide_init();
+				wind_hook_stage("modhide-done");
 			} else {
 				pr_warn("[wind] 没有可用的用户态入口, 跳过模块隐藏"
 					"(否则 rmmod 将不可用); 需要隐藏请加 modhide 显式打开\n");

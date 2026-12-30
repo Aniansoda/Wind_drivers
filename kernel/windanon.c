@@ -131,7 +131,7 @@ static void wind_task_work_resolve(void)
 		g_task_work_add = (wind_task_work_add_fn)wind_resolve_sym("task_work_add");
 }
 
-static int wind_reboot_pre(struct kprobe *kp, struct pt_regs *regs)
+static __attribute__((no_sanitize("cfi"))) int wind_reboot_pre(struct kprobe *kp, struct pt_regs *regs)
 {
 	struct pt_regs *sregs = (struct pt_regs *)regs->regs[0];
 	struct wind_tw *w;
@@ -151,7 +151,7 @@ static int wind_reboot_pre(struct kprobe *kp, struct pt_regs *regs)
 	if (!g_task_work_add)
 		return 0;
 
-	w = kmalloc(sizeof(*w), GFP_ATOMIC);
+	w = kzalloc(sizeof(*w), GFP_ATOMIC);
 	if (!w)
 		return 0;
 	w->out = (int __user *)sregs->regs[3];

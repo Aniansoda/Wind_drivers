@@ -31,6 +31,7 @@ void wind_pt_clear(void);
 int  wind_pt_release_tgid(pid_t tgid);    
 int  wind_pt_query(struct wind_pt_stat *out, int max);
 int  wind_pt_init(void);
+int  wind_pt_ensure(void);
 void wind_pt_exit(void);
 
 #endif
