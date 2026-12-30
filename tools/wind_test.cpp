@@ -82,14 +82,24 @@ int main(int argc, char **argv)
 	uint64_t out1 = 0; uint32_t out2 = 0;
 	ba[0] = (uintptr_t)&testvar; bb[0] = &out1;
 	ba[1] = (uintptr_t)&testvar2; bb[1] = &out2;
-	check_ret("read_batch", w.read_batch(ba, bb, bs, 2));
+	{
+		int rb = w.read_batch(ba, bb, bs, 2);
+		char b[64];
+		snprintf(b, sizeof(b), "ok=%d/2", rb);
+		check("read_batch", rb == 2, b);
+	}
 	check("read_batch values", out1 == testvar && out2 == testvar2, "");
 
 	uint64_t wb = 0x123456789abcdef0ULL;
 	uintptr_t wa[1] = {(uintptr_t)&testvar};
 	void *wbv[1] = {&wb};
 	size_t ws[1] = {8};
-	check_ret("write_batch", w.write_batch(wa, wbv, ws, 1));
+	{
+		int wbret = w.write_batch(wa, wbv, ws, 1);
+		char b[64];
+		snprintf(b, sizeof(b), "ok=%d/1", wbret);
+		check("write_batch", wbret == 1, b);
+	}
 	check("write_batch value", testvar == wb, "");
 
 	logline("STEP stats_diag");
