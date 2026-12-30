@@ -135,7 +135,26 @@ int main(int argc, char **argv)
 	uint32_t uc = 0; uint64_t ucap = 0, uov = 0;
 	if (w.udp_init((int32_t)getpid(), 16, 1500) == 0) {
 		check("udp_init", true, "");
+		int us = socket(AF_INET, SOCK_DGRAM, 0);
+		if (us >= 0) {
+			struct sockaddr_in sa;
+			socklen_t sl = sizeof(sa);
+			memset(&sa, 0, sizeof(sa));
+			sa.sin_family = AF_INET;
+			sa.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+			sa.sin_port = 0;
+			if (bind(us, (struct sockaddr *)&sa, sizeof(sa)) == 0 &&
+			    getsockname(us, (struct sockaddr *)&sa, &sl) == 0) {
+				const char msg[] = "wind-udp-capture-test";
+				sendto(us, msg, sizeof(msg) - 1, 0, (struct sockaddr *)&sa, sl);
+				usleep(20000);
+			}
+			close(us);
+		}
 		check_ret("udp_read", w.udp_read(pk, 4, &uc, &ucap, &uov));
+		char ub[64];
+		snprintf(ub, sizeof(ub), "out=%u cap=%llu", uc, (unsigned long long)ucap);
+		check("udp captured", ucap > 0, ub);
 		check_ret("udp_stop", w.udp_stop());
 	} else {
 		check("udp_init", false, "init failed");
