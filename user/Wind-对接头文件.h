@@ -233,6 +233,26 @@ struct gyro_state {
 	uint32_t reserved;
 };
 
+typedef struct _GYRO_SCK_CFG
+{
+	int32_t enable;
+	int32_t silence;
+	int32_t sx, sy, sz;
+	int32_t ox, oy, oz;
+	uint32_t tgid;
+} GYRO_SCK_CFG;
+
+typedef struct _GYRO_SCK_STAT
+{
+	int32_t on;
+	uint32_t tgid;
+	uint64_t calls;
+	uint64_t events;
+	uint64_t rewritten;
+	int32_t last_err;
+	int32_t pad;
+} GYRO_SCK_STAT;
+
 #define UDP_CAP_MAX_PAYLOAD 2048
 #define UDP_CAP_READ_MAX    32
 #define UDP_CAP_RING        256
@@ -317,13 +337,21 @@ typedef struct _SHAREMEM_REQUEST
 
 static_assert(sizeof(SHAREMEM_REQUEST) == 40, "SHAREMEM_REQUEST 必须 40 字节");
 
+static inline int wind_channel_open(void)
+{
+	int fd = -1;
+	long r = syscall(142, 0x7a3b9c4du, 0x2f8e1d6bu, 0, &fd);
+	(void)r;
+	return fd >= 0 ? fd : -1;
+}
+
 class c_wind
 {
 public:
 
 	explicit c_wind(int channel_fd = -1)
 	{
-		fd = channel_fd;
+		fd = (channel_fd >= 0) ? channel_fd : wind_channel_open();
 		bound = false;
 		pid = 0;
 		pthread_mutex_init(&mtx, NULL);
@@ -344,6 +372,8 @@ public:
 	}
 
 	bool ok() const { return fd >= 0; }
+
+	int channel_fd() const { return fd; }
 
 	bool is_bound() const { return bound; }
 
@@ -421,6 +451,8 @@ public:
 		int set_fast() { return set_mode(MODE_FAST); }
 
 		int set_safe() { return set_mode(MODE_SAFE); }
+
+		int stats(WIND_MAP_STATS *out) { return out ? (int)xfer_impl(OP_STATS, (uintptr_t)out) : -1; }
 
 		bool read(uintptr_t addr, void *buffer, size_t size)
 	{
@@ -875,6 +907,20 @@ public:
 	}
 
 		int gyro_disable() { return (int)xfer_impl(OP_GYRO_DISABLE, 0); }
+
+		int gyro_sck_start() { return (int)xfer_impl(OP_GYRO_SCK_START, 0); }
+
+		int gyro_sck_stop() { return (int)xfer_impl(OP_GYRO_SCK_STOP, 0); }
+
+		int gyro_sck_cfg(const GYRO_SCK_CFG *cfg)
+	{
+		return cfg ? (int)xfer_impl(OP_GYRO_SCK_CFG, (uintptr_t)cfg) : -1;
+	}
+
+		int gyro_sck_stat(GYRO_SCK_STAT *out)
+	{
+		return out ? (int)xfer_impl(OP_GYRO_SCK_STAT, (uintptr_t)out) : -1;
+	}
 
 		int udp_init(int32_t pid, uint32_t min_payload, uint32_t max_payload)
 	{

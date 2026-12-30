@@ -364,32 +364,41 @@ static long dispatch_ioctl(unsigned int cmd, unsigned long arg)
 	case OP_UDP_STOP:
 		return ks_api_udp_stop();
 	case OP_PT_ADD: {
-		PT_REQUEST *r = (PT_REQUEST *)arg;
+		PT_REQUEST r;
 		int pr = wind_pt_ensure();
 
 		if (pr)
 			return pr;
-
-		if (!r)
+		if (!arg)
 			return -EINVAL;
-		return wind_pt_add(r->tgid, r->va, r->len, r->kind);
+		if (copy_from_user(&r, (void __user *)arg, sizeof(r)))
+			return -EFAULT;
+		return wind_pt_add(r.tgid, r.va, r.len, r.kind);
 	}
 	case OP_PT_DEL: {
-		PT_REQUEST *r = (PT_REQUEST *)arg;
+		PT_REQUEST r;
 
-		if (!r)
+		if (!arg)
 			return -EINVAL;
-		return wind_pt_del(r->tgid, r->va);
+		if (copy_from_user(&r, (void __user *)arg, sizeof(r)))
+			return -EFAULT;
+		return wind_pt_del(r.tgid, r.va);
 	}
 	case OP_PT_CLEAR:
 		wind_pt_clear();
 		return 0;
 	case OP_PT_QUERY: {
-		PT_STAT *st = (PT_STAT *)arg;
+		PT_STAT st[8];
+		int n;
 
-		if (!st)
+		if (!arg)
 			return -EINVAL;
-		return wind_pt_query((struct wind_pt_stat *)st, 8);
+		n = wind_pt_query((struct wind_pt_stat *)st, 8);
+		if (n < 0)
+			return n;
+		if (copy_to_user((void __user *)arg, st, (size_t)n * sizeof(st[0])))
+			return -EFAULT;
+		return n;
 	}
 	case OP_VINPUT_ACTIVE:
 		return wind_vinput_active();
@@ -452,36 +461,38 @@ static long dispatch_ioctl(unsigned int cmd, unsigned long arg)
 		wind_gyro_sck_stop();
 		return 0;
 	case OP_GYRO_SCK_CFG: {
-		GYRO_SCK_CFG *q = (GYRO_SCK_CFG *)arg;
+		GYRO_SCK_CFG q;
+		struct wind_gyro_cfg c;
 
-		if (!q)
+		if (!arg)
 			return -EINVAL;
-		{
-			struct wind_gyro_cfg c;
-
-			memset(&c, 0, sizeof(c));
-			c.enable = q->enable;
-			c.silence = q->silence;
-			c.sx = q->sx; c.sy = q->sy; c.sz = q->sz;
-			c.ox = q->ox; c.oy = q->oy; c.oz = q->oz;
-			c.tgid = q->tgid;
-			wind_gyro_sck_set_cfg(&c);
-		}
+		if (copy_from_user(&q, (void __user *)arg, sizeof(q)))
+			return -EFAULT;
+		memset(&c, 0, sizeof(c));
+		c.enable = q.enable;
+		c.silence = q.silence;
+		c.sx = q.sx; c.sy = q.sy; c.sz = q.sz;
+		c.ox = q.ox; c.oy = q.oy; c.oz = q.oz;
+		c.tgid = q.tgid;
+		wind_gyro_sck_set_cfg(&c);
 		return 0;
 	}
 	case OP_GYRO_SCK_STAT: {
-		GYRO_SCK_STAT *out = (GYRO_SCK_STAT *)arg;
+		GYRO_SCK_STAT out;
 		struct wind_gyro_stat st;
 
-		if (!out)
+		if (!arg)
 			return -EINVAL;
+		memset(&out, 0, sizeof(out));
 		wind_gyro_sck_get_stat(&st);
-		out->on = st.on;
-		out->tgid = st.tgid;
-		out->calls = st.calls;
-		out->events = st.events;
-		out->rewritten = st.rewritten;
-		out->last_err = st.last_err;
+		out.on = st.on;
+		out.tgid = st.tgid;
+		out.calls = st.calls;
+		out.events = st.events;
+		out.rewritten = st.rewritten;
+		out.last_err = st.last_err;
+		if (copy_to_user((void __user *)arg, &out, sizeof(out)))
+			return -EFAULT;
 		return 0;
 	}
 	case OP_IPIBP:

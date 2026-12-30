@@ -379,13 +379,19 @@ long ipibp_control(void __user *uarg)
 	case IPIBP_ACT_DISABLE:
 		if (req.slot >= IPIBP_MAX_POINTS)
 			return -EINVAL;
+		if (!g_pts[req.slot].on && !g_pts[req.slot].addr) {
+			g_pts[req.slot].on = false;
+			return 0;
+		}
 		g_pts[req.slot].on = false;
 		return ipibp_program(req.slot, false);
 	case IPIBP_ACT_CLEAR:
 		for (i = 0; i < IPIBP_MAX_POINTS; i++) {
+			if (!g_pts[i].on && !g_pts[i].addr)
+				continue;
 			g_pts[i].on = false;
-			g_pts[i].addr = 0;
 			(void)ipibp_program(i, false);
+			g_pts[i].addr = 0;
 		}
 		return 0;
 	case IPIBP_ACT_QUERY:
@@ -442,8 +448,11 @@ void ipibp_exit(void)
 		g_dbg_kp.addr = NULL;
 	}
 	for (i = 0; i < IPIBP_MAX_POINTS; i++) {
+		if (!g_pts[i].on && !g_pts[i].addr)
+			continue;
 		g_pts[i].on = false;
 		(void)ipibp_program(i, false);
+		g_pts[i].addr = 0;
 	}
 	ipibp_unprime_all();
 	pr_info(PFX "已清理（断点寄存器与 MDSCR 全部还原）\n");
