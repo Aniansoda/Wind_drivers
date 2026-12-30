@@ -362,7 +362,7 @@ long ipibp_control(void __user *uarg)
 
 	switch (req.action) {
 	case IPIBP_ACT_SET:
-		if (req.slot >= IPIBP_MAX_POINTS)
+		if (req.slot >= IPIBP_MAX_POINTS || !req.addr)
 			return -EINVAL;
 		g_pts[req.slot].addr = req.addr;
 		g_pts[req.slot].ctl = req.ctl ? req.ctl : IPIBP_BCR_PMC;
@@ -371,7 +371,7 @@ long ipibp_control(void __user *uarg)
 		ipibp_prime_all();
 		return ipibp_program(req.slot, true);
 	case IPIBP_ACT_ENABLE:
-		if (req.slot >= IPIBP_MAX_POINTS)
+		if (req.slot >= IPIBP_MAX_POINTS || !g_pts[req.slot].addr)
 			return -EINVAL;
 		g_pts[req.slot].on = true;
 		ipibp_prime_all();
