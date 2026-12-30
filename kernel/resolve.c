@@ -52,6 +52,12 @@ unsigned long wind_resolve_sym_each(const char *const *names, int n)
 	return 0;
 }
 
+typedef struct module *(*wind_find_module_fn)(const char *);
+static noinline __attribute__((no_sanitize("cfi"))) struct module *wind_call_find_module(wind_find_module_fn fn, const char *name)
+{
+	return fn(name);
+}
+
 int wind_module_base_by_name(const char *name, unsigned long *base,
 			     unsigned long *size)
 {
@@ -62,13 +68,7 @@ int wind_module_base_by_name(const char *name, unsigned long *base,
 	(void)name; (void)base; (void)size;
 	return -EOPNOTSUPP;
 #else
-	typedef struct module *(*find_module_fn)(const char *);
-	static noinline __attribute__((no_sanitize("cfi"))) struct module *resolve_call_find_module(find_module_fn fn, const char *name)
-	{
-		return fn(name);
-	}
-
-	static find_module_fn fn;
+	static wind_find_module_fn fn;
 	struct module *m;
 
 	if (!name)
@@ -78,9 +78,9 @@ int wind_module_base_by_name(const char *name, unsigned long *base,
 
 		if (!v)
 			return -EOPNOTSUPP;
-		fn = (find_module_fn)v;
+		fn = (wind_find_module_fn)v;
 	}
-	m = resolve_call_find_module(fn, name);
+	m = wind_call_find_module(fn, name);
 	if (!m)
 		return -ENOENT;
 	if (base)

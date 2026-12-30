@@ -59,7 +59,7 @@ static noinline __attribute__((no_sanitize("cfi"))) size_t sck_call_copy_from_it
 static noinline __attribute__((no_sanitize("cfi"))) void sck_call_revert(struct iov_iter *it, size_t len)
 {
 	if (g_revert)
-		sck_call_revert(it, len);
+		g_revert(it, len);
 }
 static noinline __attribute__((no_sanitize("cfi"))) void sck_call_kvec(struct iov_iter *it, unsigned int type,
 	const struct kvec *iov, unsigned long nr_segs, size_t len)
