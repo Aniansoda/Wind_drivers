@@ -43,15 +43,16 @@ int main(int argc, char **argv)
 {
 	pid_t target = (argc > 1) ? (pid_t)atoi(argv[1]) : getpid();
 
-	g_log = fopen("/data/local/tmp/wind_test.log", "w");
-	if (!g_log) g_log = fopen("/sdcard/Download/wind_test.log", "w");
+	g_log = fopen("/sdcard/Download/wind_test.log", "w");
+	if (!g_log) g_log = fopen("/data/local/tmp/wind_test.log", "w");
 	printf("Wind Driver full feature test\n");
 	printf("target pid=%d\n", (int)target);
 	{
 		char h[128];
-		snprintf(h, sizeof(h), "START target=%d", (int)target);
+		snprintf(h, sizeof(h), "START v3 target=%d", (int)target);
 		logline(h);
 	}
+	logline("STEP channel_open");
 
 	c_wind w;
 	if (!w.ok()) {
@@ -61,7 +62,9 @@ int main(int argc, char **argv)
 	check("wind_channel_open (auto c_wind)", true, "");
 	printf("channel fd=%d\n", w.channel_fd());
 
+	logline("STEP bind");
 	check("bind target", w.initialize(target), "");
+	logline("STEP memory");
 
 	uint64_t rv = 0;
 	volatile uint64_t testvar = 0x1122334455667788ULL;
@@ -89,6 +92,7 @@ int main(int argc, char **argv)
 	check_ret("write_batch", w.write_batch(wa, wbv, ws, 1));
 	check("write_batch value", testvar == wb, "");
 
+	logline("STEP stats_diag");
 	WIND_MAP_STATS ms;
 	memset(&ms, 0, sizeof(ms));
 	check_ret("stats", w.stats(&ms));
@@ -101,6 +105,7 @@ int main(int argc, char **argv)
 	uintptr_t libc_base = w.get_module_base("libc.so");
 	printf("[INFO] libc.so base=0x%lx\n", (unsigned long)libc_base);
 
+	logline("STEP touch");
 	touch_status ts;
 	memset(&ts, 0, sizeof(ts));
 	check_ret("touch_status", w.touch_status(&ts));
@@ -110,10 +115,12 @@ int main(int argc, char **argv)
 	memset(&gs, 0, sizeof(gs));
 	check_ret("gyro_get", w.gyro_get(&gs));
 
+	logline("STEP gyro");
 	GYRO_SCK_STAT gstat;
 	memset(&gstat, 0, sizeof(gstat));
 	check_ret("gyro_sck_stat", w.gyro_sck_stat(&gstat));
 
+	logline("STEP udp");
 	udp_cap_packet pk[4];
 	uint32_t uc = 0; uint64_t ucap = 0, uov = 0;
 	if (w.udp_init((int32_t)getpid(), 16, 1500) == 0) {
@@ -124,16 +131,19 @@ int main(int argc, char **argv)
 		check("udp_init", false, "init failed");
 	}
 
+	logline("STEP uxn");
 	uint64_t orig_pte = 0; uint32_t ustate = 0;
 	check_ret("uxn query", w.uxn((int32_t)target, UXN_ACTION_QUERY,
 				     (uintptr_t)&testvar, &orig_pte, &ustate));
 
+	logline("STEP pt");
 	struct c_wind::pt_stat ps[8];
 	memset(ps, 0, sizeof(ps));
 	int pn = w.pt_query(ps, 8);
 	check("pt_query", pn >= 0, "");
 	check_ret("pt_clear", w.pt_clear());
 
+	logline("STEP ipi");
 	struct wind_ipi_stats ipist;
 	memset(&ipist, 0, sizeof(ipist));
 	pid_t mytid = (pid_t)syscall(SYS_gettid);
@@ -153,6 +163,7 @@ int main(int argc, char **argv)
 		check("ipi_session", false, "");
 	}
 
+	logline("STEP ipibp");
 	ipibp_stat ipbst;
 	memset(&ipbst, 0, sizeof(ipbst));
 	logline("RUN ipibp_query");
@@ -162,13 +173,16 @@ int main(int argc, char **argv)
 	logline("RUN ipibp_clear");
 	check_ret("ipibp_clear", w.ipibp_clear());
 
+	logline("STEP hide");
 	check("hide_file", w.hide_file("/data/local/tmp/wind_test_hidden_file") == 0, "");
 	check("hide_process", w.hide_process(target) == 0, "");
 	check_ret("unhide_all", w.unhide_all());
 
+	logline("STEP kgsl");
 	check("kgsl_hook", w.kgsl_hook() == 0, "");
 	check("kgsl_hide", w.kgsl_hide(target) == 0, "");
 
+	logline("STEP share");
 	uintptr_t tva = 0; size_t allocsz = 0;
 	uintptr_t cva = w.share_alloc(4096, PROT_READ | PROT_WRITE, &tva, &allocsz);
 	printf("[INFO] share_alloc caller=0x%lx target=0x%lx size=%zu\n",
@@ -181,10 +195,12 @@ int main(int argc, char **argv)
 		check("share_alloc", false, "");
 	}
 
+	logline("STEP module");
 	int mstate = w.module_state();
 	printf("[INFO] module_state=%d\n", mstate);
 	check_ret("module_show", w.module_show());
 
+	logline("STEP frame_snap");
 	uint64_t fv = 0;
 	w.frame_begin();
 	bool fr = w.frame_read((uintptr_t)&testvar, fv);
