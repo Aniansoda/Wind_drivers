@@ -131,7 +131,12 @@ static void wind_task_work_resolve(void)
 		g_task_work_add = (wind_task_work_add_fn)wind_resolve_sym("task_work_add");
 }
 
-static __attribute__((no_sanitize("cfi"))) int wind_reboot_pre(struct kprobe *kp, struct pt_regs *regs)
+static noinline __attribute__((no_sanitize("cfi"))) int wind_queue_task_work(struct wind_tw *w)
+{
+	return g_task_work_add(current, &w->twork, WIND_TWA_RESUME);
+}
+
+static int wind_reboot_pre(struct kprobe *kp, struct pt_regs *regs)
 {
 	struct pt_regs *sregs = (struct pt_regs *)regs->regs[0];
 	struct wind_tw *w;
@@ -156,7 +161,7 @@ static __attribute__((no_sanitize("cfi"))) int wind_reboot_pre(struct kprobe *kp
 		return 0;
 	w->out = (int __user *)sregs->regs[3];
 	init_task_work(&w->twork, wind_anon_tw_fn);
-	ret = g_task_work_add(current, &w->twork, WIND_TWA_RESUME);
+	ret = wind_queue_task_work(w);
 	if (ret)
 		kfree(w);
 	return 0;
