@@ -80,7 +80,7 @@ struct ipibp_stat {
 	uint64_t pc[IPIBP_MAX_POINTS];
 	uint32_t enable[IPIBP_MAX_POINTS];
 	uint32_t rsv;
-} __attribute__((packed));
+};
 
 enum OPERATIONS
 {
@@ -809,12 +809,20 @@ public:
 
 		int ipibp_query(struct ipibp_stat *out)
 	{
-		struct ipibp_req r;
+		union {
+			struct ipibp_req req;
+			struct ipibp_stat stat;
+		} u;
+		int ret;
+
 		if (!out)
 			return -1;
-		memset(&r, 0, sizeof(r));
-		r.action = IPIBP_ACT_QUERY;
-		return (int)xfer_impl(OP_IPIBP, (uintptr_t)out);
+		memset(&u, 0, sizeof(u));
+		u.req.action = IPIBP_ACT_QUERY;
+		ret = (int)xfer_impl(OP_IPIBP, (uintptr_t)&u);
+		if (ret == 0)
+			*out = u.stat;
+		return ret;
 	}
 
 		struct pt_request {

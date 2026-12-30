@@ -11,10 +11,24 @@
 
 static int g_pass;
 static int g_fail;
+static FILE *g_log;
+
+static void logline(const char *s)
+{
+	if (!g_log) return;
+	fputs(s, g_log);
+	fputc('\n', g_log);
+	fflush(g_log);
+	fsync(fileno(g_log));
+}
 
 static void check(const char *name, bool ok, const char *detail = "")
 {
-	printf("%s %-34s %s\n", ok ? "[ OK ]" : "[FAIL]", name, detail);
+	char line[512];
+	snprintf(line, sizeof(line), "%s %-34s %s\n", ok ? "[ OK ]" : "[FAIL]", name, detail);
+	printf("%s", line);
+	fflush(stdout);
+	logline(line);
 	if (ok) g_pass++; else g_fail++;
 }
 
@@ -29,8 +43,15 @@ int main(int argc, char **argv)
 {
 	pid_t target = (argc > 1) ? (pid_t)atoi(argv[1]) : getpid();
 
+	g_log = fopen("/data/local/tmp/wind_test.log", "w");
+	if (!g_log) g_log = fopen("/sdcard/Download/wind_test.log", "w");
 	printf("Wind Driver full feature test\n");
 	printf("target pid=%d\n", (int)target);
+	{
+		char h[128];
+		snprintf(h, sizeof(h), "START target=%d", (int)target);
+		logline(h);
+	}
 
 	c_wind w;
 	if (!w.ok()) {
@@ -134,8 +155,11 @@ int main(int argc, char **argv)
 
 	ipibp_stat ipbst;
 	memset(&ipbst, 0, sizeof(ipbst));
+	logline("RUN ipibp_query");
 	check_ret("ipibp_query", w.ipibp_query(&ipbst));
+	logline("RUN ipibp_disable unused");
 	check_ret("ipibp_disable unused", w.ipibp_disable(0));
+	logline("RUN ipibp_clear");
 	check_ret("ipibp_clear", w.ipibp_clear());
 
 	check("hide_file", w.hide_file("/data/local/tmp/wind_test_hidden_file") == 0, "");
