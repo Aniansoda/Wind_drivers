@@ -114,6 +114,11 @@ static bool g_touch_slots_initialized;
 static struct input_dev *g_touch_input_dev;
 static struct touch_device_caps g_touch_device_caps;
 static ssize_t (*g_touch_orig_read)(struct file *, char __user *, size_t, loff_t *);
+static noinline __attribute__((no_sanitize("cfi"))) ssize_t touch_call_orig_read(struct file *file,
+    char __user *buf, size_t count, loff_t *pos)
+{
+    return g_touch_orig_read(file, buf, count, pos);
+}
 static struct file_operations g_touch_proxy_fops;
 static struct work_struct g_touch_stop_read_work;
 static bool g_touch_stop_work_initialized;
@@ -257,7 +262,7 @@ static ssize_t touch_read_proxy(struct file *file, char __user *buf,
     if (!g_touch_input_dev)
         g_touch_input_dev = client->evdev->handle.dev;
 
-    ret = g_touch_orig_read(file, buf, count, pos);
+    ret = touch_call_orig_read(file, buf, count, pos);
     if (ret <= 0 || (ret % sizeof(struct input_event)) != 0) {
         mutex_unlock(&g_touch_lock);
         return ret;

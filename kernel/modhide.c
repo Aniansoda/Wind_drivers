@@ -22,6 +22,19 @@ static wind_kobject_del_fn g_kobject_del;
 static wind_kobject_add_fn g_kobject_add;
 static DEFINE_MUTEX(g_modhide_lock);
 static bool g_list_hidden;
+static noinline __attribute__((no_sanitize("cfi"))) void modhide_call_kobject_del(struct kobject *kobj)
+{
+	if (g_kobject_del)
+		g_kobject_del(kobj);
+}
+static noinline __attribute__((no_sanitize("cfi"))) int modhide_call_kobject_add(struct kobject *kobj,
+	struct kobject *parent, const char *name)
+{
+	if (!g_kobject_add)
+		return -ENOSYS;
+	return g_kobject_add(kobj, parent, "%s", name);
+}
+
 static bool g_sysfs_hidden;
 static struct kobject *g_saved_parent;
 static struct kset    *g_saved_kset;
@@ -156,7 +169,7 @@ int wind_modhide_init(void)
 		} else {
 			g_saved_parent = THIS_MODULE->mkobj.kobj.parent;
 			g_saved_kset   = THIS_MODULE->mkobj.kobj.kset;
-			g_kobject_del(&THIS_MODULE->mkobj.kobj);
+			modhide_call_kobject_del(&THIS_MODULE->mkobj.kobj);
 			g_sysfs_hidden = true;
 			pr_info("[wind-modhide] /sys/module/%s 已摘除\n",
 				THIS_MODULE->name);
@@ -216,9 +229,9 @@ static int modhide_restore_locked(void)
 		} else {
 			if (g_saved_kset)
 				THIS_MODULE->mkobj.kobj.kset = g_saved_kset;
-			if (g_kobject_add(&THIS_MODULE->mkobj.kobj,
-					  g_saved_parent, "%s",
-					  THIS_MODULE->name)) {
+			if (modhide_call_kobject_add(&THIS_MODULE->mkobj.kobj,
+						     g_saved_parent,
+						     THIS_MODULE->name)) {
 				pr_warn("[wind-modhide] kobject_add 失败, /sys/module 未重建\n");
 				ret = ret ? ret : -EIO;
 			} else {

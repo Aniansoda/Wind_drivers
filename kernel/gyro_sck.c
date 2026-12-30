@@ -48,6 +48,26 @@ static iter_kvec_fn      g_kvec;
 typedef size_t (*iter_count_fn)(const struct iov_iter *);
 static iter_count_fn     g_iter_count;
 
+static noinline __attribute__((no_sanitize("cfi"))) size_t sck_call_iter_count(const struct iov_iter *it)
+{
+	return g_iter_count ? g_iter_count(it) : 0;
+}
+static noinline __attribute__((no_sanitize("cfi"))) size_t sck_call_copy_from_iter(void *dst, size_t len, struct iov_iter *it)
+{
+	return g_copy_from_iter ? g_copy_from_iter(dst, len, it) : 0;
+}
+static noinline __attribute__((no_sanitize("cfi"))) void sck_call_revert(struct iov_iter *it, size_t len)
+{
+	if (g_revert)
+		sck_call_revert(it, len);
+}
+static noinline __attribute__((no_sanitize("cfi"))) void sck_call_kvec(struct iov_iter *it, unsigned int type,
+	const struct kvec *iov, unsigned long nr_segs, size_t len)
+{
+	if (g_kvec)
+		g_kvec(it, type, iov, nr_segs, len);
+}
+
 static struct wind_gyro_cfg  g_cfg;
 static struct wind_gyro_stat g_stat;
 static struct kprobe        g_kp;
@@ -114,7 +134,7 @@ static int sck_pre(struct kprobe *p, struct pt_regs *regs)
 	if (!msg)
 		return 0;
 	it = &msg->msg_iter;
-	len = g_iter_count ? g_iter_count(it) : 0;
+	len = sck_call_iter_count(it);
 	if (!len || len > SCK_MAX_BYTES)
 		return 0;
 	if (len < (size_t)SCK_EVENT_SIZE)
@@ -124,16 +144,15 @@ static int sck_pre(struct kprobe *p, struct pt_regs *regs)
 	if (!buf)
 		return 0;
 
-	done = g_copy_from_iter(buf, len, it);
+	done = sck_call_copy_from_iter(buf, len, it);
 	if (done != len) {
 		 
-		if (g_revert)
-			g_revert(it, done);
+		sck_call_revert(it, done);
 		kfree(buf);
 		g_stat.last_err = -EFAULT;
 		return 0;
 	}
-	g_revert(it, len);	 
+	sck_call_revert(it, len);	 
 
 	for (off = 0; off + SCK_EVENT_SIZE <= len; off += SCK_STRIDE) {
 		struct sensor_event_k *e = (struct sensor_event_k *)((u8 *)buf + off);
@@ -157,9 +176,9 @@ static int sck_pre(struct kprobe *p, struct pt_regs *regs)
 	kv.iov_base = buf;
 	kv.iov_len = len;
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 0, 0)
-	g_kvec(it, ITER_SOURCE, &kv, 1, len);
+	sck_call_kvec(it, ITER_SOURCE, &kv, 1, len);
 #else
-	g_kvec(it, WRITE, &kv, 1, len);
+	sck_call_kvec(it, WRITE, &kv, 1, len);
 #endif
 
 	g_stat.calls++;

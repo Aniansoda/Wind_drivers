@@ -296,7 +296,7 @@ static const char s_sym_uu[]  = "uprobe_unregister";
 
 static struct kprobe g_gyro_kp_klookup;
 
-static int gyro_resolve_symbols(void)
+static __attribute__((noinline, no_sanitize("cfi"))) int gyro_resolve_symbols(void)
 {
 	int ret;
 
@@ -427,7 +427,7 @@ static void gyro_stop_motion_locked(void)
 	spin_unlock_irqrestore(&g_gyro.lock, flags);
 }
 
-static int gyro_register_uprobe_locked(int convert_offset, int sensor_api)
+static __attribute__((noinline, no_sanitize("cfi"))) int gyro_register_uprobe_locked(int convert_offset, int sensor_api)
 {
 	struct path path;
 	struct inode *inode;
@@ -510,7 +510,7 @@ static int gyro_register_uprobe_locked(int convert_offset, int sensor_api)
 	return 0;
 }
 
-static int gyro_unregister_uprobe_locked(void)
+static __attribute__((noinline, no_sanitize("cfi"))) int gyro_unregister_uprobe_locked(void)
 {
 	unsigned long flags;
 #if !GYRO_UPROBE_NEW_API

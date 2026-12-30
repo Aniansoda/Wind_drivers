@@ -63,6 +63,10 @@ int wind_module_base_by_name(const char *name, unsigned long *base,
 	return -EOPNOTSUPP;
 #else
 	typedef struct module *(*find_module_fn)(const char *);
+	static noinline __attribute__((no_sanitize("cfi"))) struct module *resolve_call_find_module(find_module_fn fn, const char *name)
+	{
+		return fn(name);
+	}
 
 	static find_module_fn fn;
 	struct module *m;
@@ -76,7 +80,7 @@ int wind_module_base_by_name(const char *name, unsigned long *base,
 			return -EOPNOTSUPP;
 		fn = (find_module_fn)v;
 	}
-	m = fn(name);
+	m = resolve_call_find_module(fn, name);
 	if (!m)
 		return -ENOENT;
 	if (base)

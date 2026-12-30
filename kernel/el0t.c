@@ -21,7 +21,7 @@ static unsigned long g_el0t_addr;
 static u32 g_el0t_orig_insn;
 noinline int wind_el0t_core(struct pt_regs *uregs);
 extern void wind_el0t_tramp(void);
-noinline int wind_el0t_core(struct pt_regs *uregs)
+noinline __attribute__((no_sanitize("cfi"))) int wind_el0t_core(struct pt_regs *uregs)
 {
 	int i;
 	if (READ_ONCE(g_wind_unloading))

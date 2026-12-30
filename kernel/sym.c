@@ -128,14 +128,14 @@ static inline bool wind_pte_valid_cont(pte_t pte)
 {
 	return (pte_val(pte) & PTE_VALID) && (pte_val(pte) & PTE_CONT);
 }
-pte_t wind_ptep_get(pte_t *ptep)
+__attribute__((noinline, no_sanitize("cfi"))) pte_t wind_ptep_get(pte_t *ptep)
 {
 	pte_t pte = READ_ONCE(*ptep);
 	if (g_contpte_ptep_get && wind_pte_valid_cont(pte))
 		return g_contpte_ptep_get(ptep, pte);
 	return pte;
 }
-unsigned long wind_clear_user(void __user *to, unsigned long n)
+__attribute__((noinline, no_sanitize("cfi"))) unsigned long wind_clear_user(void __user *to, unsigned long n)
 {
 	unsigned long i;
 	char __user *p;
@@ -148,19 +148,19 @@ unsigned long wind_clear_user(void __user *to, unsigned long n)
 	}
 	return 0;
 }
-int wind_set_memory_rw(unsigned long addr, int numpages)
+__attribute__((noinline, no_sanitize("cfi"))) int wind_set_memory_rw(unsigned long addr, int numpages)
 {
 	if (!g_set_memory_rw)
 		return -EOPNOTSUPP;
 	return g_set_memory_rw(addr, numpages);
 }
-int wind_set_memory_ro(unsigned long addr, int numpages)
+__attribute__((noinline, no_sanitize("cfi"))) int wind_set_memory_ro(unsigned long addr, int numpages)
 {
 	if (!g_set_memory_ro)
 		return -EOPNOTSUPP;
 	return g_set_memory_ro(addr, numpages);
 }
-int wind_kthread_use_mm(struct mm_struct *mm)
+__attribute__((noinline, no_sanitize("cfi"))) int wind_kthread_use_mm(struct mm_struct *mm)
 {
 	if (!mm)
 		return -EINVAL;
@@ -169,30 +169,30 @@ int wind_kthread_use_mm(struct mm_struct *mm)
 	g_kthread_use_mm(mm);
 	return 0;
 }
-void wind_kthread_unuse_mm(struct mm_struct *mm)
+__attribute__((noinline, no_sanitize("cfi"))) void wind_kthread_unuse_mm(struct mm_struct *mm)
 {
 	if (!mm || !g_kthread_unuse_mm)
 		return;
 	g_kthread_unuse_mm(mm);
 }
-void wind_mmput(struct mm_struct *mm)
+__attribute__((noinline, no_sanitize("cfi"))) void wind_mmput(struct mm_struct *mm)
 {
 	if (g_mmput)
 		g_mmput(mm);
 }
-void wind_iounmap(volatile void __iomem *addr)
+__attribute__((noinline, no_sanitize("cfi"))) void wind_iounmap(volatile void __iomem *addr)
 {
 	if (g_iounmap)
 		g_iounmap(addr);
 }
-int wind_remap_pfn_range(struct vm_area_struct *vma, unsigned long addr,
+__attribute__((noinline, no_sanitize("cfi"))) int wind_remap_pfn_range(struct vm_area_struct *vma, unsigned long addr,
 			 unsigned long pfn, unsigned long size, pgprot_t prot)
 {
 	if (!g_remap_pfn_range)
 		return -EOPNOTSUPP;
 	return g_remap_pfn_range(vma, addr, pfn, size, prot);
 }
-unsigned long wind_vm_mmap(struct file *file, unsigned long addr,
+__attribute__((noinline, no_sanitize("cfi"))) unsigned long wind_vm_mmap(struct file *file, unsigned long addr,
 			   unsigned long len, unsigned long prot,
 			   unsigned long flag, unsigned long offset)
 {
@@ -200,24 +200,24 @@ unsigned long wind_vm_mmap(struct file *file, unsigned long addr,
 		return -ENOMEM;
 	return g_vm_mmap(file, addr, len, prot, flag, offset);
 }
-struct vm_area_struct *wind_find_vma(struct mm_struct *mm, unsigned long addr)
+__attribute__((noinline, no_sanitize("cfi"))) struct vm_area_struct *wind_find_vma(struct mm_struct *mm, unsigned long addr)
 {
 	if (!g_find_vma)
 		return NULL;
 	return g_find_vma(mm, addr);
 }
-int wind_vm_munmap(unsigned long start, size_t len)
+__attribute__((noinline, no_sanitize("cfi"))) int wind_vm_munmap(unsigned long start, size_t len)
 {
 	if (!g_vm_munmap)
 		return -EOPNOTSUPP;
 	return g_vm_munmap(start, len);
 }
-void wind_free_vm_area(struct vm_struct *area)
+__attribute__((noinline, no_sanitize("cfi"))) void wind_free_vm_area(struct vm_struct *area)
 {
 	if (g_free_vm_area)
 		g_free_vm_area(area);
 }
-void wind_vunmap(const void *addr, struct vm_struct *area)
+__attribute__((noinline, no_sanitize("cfi"))) void wind_vunmap(const void *addr, struct vm_struct *area)
 {
 	if (g_vunmap) {
 		g_vunmap(addr);
@@ -226,7 +226,7 @@ void wind_vunmap(const void *addr, struct vm_struct *area)
 	if (g_free_vm_area && area)
 		g_free_vm_area(area);
 }
-struct vm_struct *wind_get_vm_area_caller(unsigned long size, unsigned long flags,
+__attribute__((noinline, no_sanitize("cfi"))) struct vm_struct *wind_get_vm_area_caller(unsigned long size, unsigned long flags,
 					  unsigned long start, unsigned long end,
 					  const void *caller)
 {
@@ -234,43 +234,43 @@ struct vm_struct *wind_get_vm_area_caller(unsigned long size, unsigned long flag
 		return NULL;
 	return g_get_vm_area_caller(size, flags, start, end, caller);
 }
-int wind_ioremap_page_range(unsigned long addr, unsigned long end,
+__attribute__((noinline, no_sanitize("cfi"))) int wind_ioremap_page_range(unsigned long addr, unsigned long end,
 			    phys_addr_t phys_addr, pgprot_t prot)
 {
 	if (!g_ioremap_page_range)
 		return -EOPNOTSUPP;
 	return g_ioremap_page_range(addr, end, phys_addr, prot);
 }
-struct file *wind_filp_open(const char *filename, int flags, umode_t mode)
+__attribute__((noinline, no_sanitize("cfi"))) struct file *wind_filp_open(const char *filename, int flags, umode_t mode)
 {
 	if (!g_filp_open)
 		return ERR_PTR(-EOPNOTSUPP);
 	return g_filp_open(filename, flags, mode);
 }
-ssize_t wind_kernel_read(struct file *file, void *buf, size_t count, loff_t *pos)
+__attribute__((noinline, no_sanitize("cfi"))) ssize_t wind_kernel_read(struct file *file, void *buf, size_t count, loff_t *pos)
 {
 	if (!g_kernel_read)
 		return -EOPNOTSUPP;
 	return g_kernel_read(file, buf, count, pos);
 }
-char *wind_file_path(struct file *filp, char *buf, int buflen)
+__attribute__((noinline, no_sanitize("cfi"))) char *wind_file_path(struct file *filp, char *buf, int buflen)
 {
 	if (!g_file_path)
 		return ERR_PTR(-EOPNOTSUPP);
 	return g_file_path(filp, buf, buflen);
 }
-int wind_misc_register(struct miscdevice *misc)
+__attribute__((noinline, no_sanitize("cfi"))) int wind_misc_register(struct miscdevice *misc)
 {
 	if (!g_misc_register)
 		return -EOPNOTSUPP;
 	return g_misc_register(misc);
 }
-void wind_misc_deregister(struct miscdevice *misc)
+__attribute__((noinline, no_sanitize("cfi"))) void wind_misc_deregister(struct miscdevice *misc)
 {
 	if (g_misc_deregister)
 		g_misc_deregister(misc);
 }
-struct perf_event *wind_register_user_hw_breakpoint(struct perf_event_attr *attr,
+__attribute__((noinline, no_sanitize("cfi"))) struct perf_event *wind_register_user_hw_breakpoint(struct perf_event_attr *attr,
 						    wind_perf_overflow_handler_t triggered,
 						    void *context, struct task_struct *tsk)
 {
@@ -279,12 +279,12 @@ struct perf_event *wind_register_user_hw_breakpoint(struct perf_event_attr *attr
 	return g_register_user_hw_breakpoint(attr, (perf_overflow_handler_t)triggered,
 					     context, tsk);
 }
-void wind_unregister_hw_breakpoint(struct perf_event *bp)
+__attribute__((noinline, no_sanitize("cfi"))) void wind_unregister_hw_breakpoint(struct perf_event *bp)
 {
 	if (g_unregister_hw_breakpoint)
 		g_unregister_hw_breakpoint(bp);
 }
-struct perf_event * __percpu *wind_register_wide_hw_breakpoint(struct perf_event_attr *attr,
+__attribute__((noinline, no_sanitize("cfi"))) struct perf_event * __percpu *wind_register_wide_hw_breakpoint(struct perf_event_attr *attr,
 							       wind_perf_overflow_handler_t triggered,
 							       void *context)
 {
@@ -293,25 +293,25 @@ struct perf_event * __percpu *wind_register_wide_hw_breakpoint(struct perf_event
 	return g_register_wide_hw_breakpoint(attr, (perf_overflow_handler_t)triggered,
 					     context);
 }
-void wind_unregister_wide_hw_breakpoint(struct perf_event * __percpu *cpu_events)
+__attribute__((noinline, no_sanitize("cfi"))) void wind_unregister_wide_hw_breakpoint(struct perf_event * __percpu *cpu_events)
 {
 	if (g_unregister_wide_hw_breakpoint && cpu_events)
 		g_unregister_wide_hw_breakpoint(cpu_events);
 }
-bool wind_fpsimd_preserve_current_state(void)
+__attribute__((noinline, no_sanitize("cfi"))) bool wind_fpsimd_preserve_current_state(void)
 {
 	if (!g_fpsimd_preserve)
 		return false;
 	g_fpsimd_preserve();
 	return true;
 }
-long wind_copy_from_user_nofault(void *dst, const void __user *src, size_t size)
+__attribute__((noinline, no_sanitize("cfi"))) long wind_copy_from_user_nofault(void *dst, const void __user *src, size_t size)
 {
 	if (!g_copy_from_user_nofault)
 		return -EFAULT;
 	return g_copy_from_user_nofault(dst, src, size);
 }
-long wind_copy_to_user_nofault(void __user *dst, const void *src, size_t size)
+__attribute__((noinline, no_sanitize("cfi"))) long wind_copy_to_user_nofault(void __user *dst, const void *src, size_t size)
 {
 	if (!g_copy_to_user_nofault)
 		return -EFAULT;

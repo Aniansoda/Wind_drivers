@@ -691,6 +691,11 @@ static wind_stop_machine_fn wind_stop_machine_get(void)
 	g_wind_stop_machine = (wind_stop_machine_fn)&stop_machine;
 	return g_wind_stop_machine;
 }
+static noinline __attribute__((no_sanitize("cfi"))) int wind_stop_machine_call(wind_stop_machine_fn fn,
+	int (*func)(void *), void *data, const struct cpumask *cpus)
+{
+	return fn(func, data, cpus);
+}
 
 int wind_patch_kernel_text(unsigned long va, const void *buf, size_t len)
 {
@@ -709,7 +714,7 @@ int wind_patch_kernel_text(unsigned long va, const void *buf, size_t len)
 	 
 	sm = wind_stop_machine_get();
 	if (sm) {
-		ret = sm(wind_patch_apply, &c, NULL);
+		ret = wind_stop_machine_call(sm, wind_patch_apply, &c, NULL);
 	} else {
 		pr_warn_once("wind: 解析不到 stop_machine, text 补丁退化为非串行写\n");
 		ret = wind_patch_apply(&c);
