@@ -108,13 +108,13 @@ MODULE_PARM_DESC(diag, "最近一次 remove 的 PTE 还原诊断");
  
 
  
-static int init_level;
+static int init_level = 3;
 module_param_named(init_level, init_level, int, 0444);
 static unsigned long init_skip;
 module_param_named(init_skip, init_skip, ulong, 0444);
 MODULE_PARM_DESC(init_skip, "bit0=windcfg bit1=ipibp bit2=pt bit3=ks_api");
 MODULE_PARM_DESC(init_level,
-	"初始化层级: 0=仅符号解析(默认) 1=+通道 2=+cfg/sharemem/ipibp/pt 3=+ks_api/模块隐藏");
+	"初始化层级: 0=仅符号解析 1=+通道 2=+cfg/sharemem/ipibp/pt 3=+ks_api/模块隐藏(默认)");
 
 static int chan_init_mark;
 module_param_named(chan_init_mark, chan_init_mark, int, 0444);

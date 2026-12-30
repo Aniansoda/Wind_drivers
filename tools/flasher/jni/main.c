@@ -423,7 +423,7 @@ do_load:
 		char a_hd[32], a_hp[32], a_hg[32], a_ob[32], a_fl[32];
 		char a_kp[320], a_tr[32], a_tc[32], a_tm[32];
 		char a_il[32];
-		char *ins[12];
+		char *ins[13];
 		int rc;
 
 		snprintf(a_hd, sizeof(a_hd), "hide_driver=%d",   c.hide_driver);
