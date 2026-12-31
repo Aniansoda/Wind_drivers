@@ -24,10 +24,10 @@ ccflags-y += -Wno-strict-prototypes -Wno-missing-prototypes -Wno-unused-function
 AR_NEW_DCACHE_FLUSH := $(shell grep -q __flush_dcache_area $(srctree)/arch/arm64/include/asm/cacheflush.h 2>/dev/null ; echo $$?)
 ccflags-y += -DANTIRPE_NEW_DCACHE_FLUSH=$(AR_NEW_DCACHE_FLUSH)
 wind-y += antirpe/antirpe_bridge.o \
-          antirpe/policy.o antirpe/symbols.o antirpe/patch_arm64.o \
-          antirpe/syscall_hook.o antirpe/fops_wrap.o antirpe/sidechannel.o \
-          antirpe/drm_guard.o antirpe/mem_guard.o antirpe/lpe_guard.o \
-          antirpe/mount_guard.o antirpe/supercall_guard.o antirpe/stealth.o
+          antirpe/src/policy.o antirpe/src/symbols.o antirpe/src/patch_arm64.o \
+          antirpe/src/syscall_hook.o antirpe/src/fops_wrap.o antirpe/src/sidechannel.o \
+          antirpe/src/drm_guard.o antirpe/src/mem_guard.o antirpe/src/lpe_guard.o \
+          antirpe/src/mount_guard.o antirpe/src/supercall_guard.o antirpe/src/stealth.o
 endif
 
 ext_objs := ext/arm64_decode/arm64_decode.o \

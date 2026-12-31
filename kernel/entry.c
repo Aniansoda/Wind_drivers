@@ -38,10 +38,10 @@
 #include "antirpe/antirpe_bridge.h"
 
 #ifndef WIND_WITH_ANTIRPE
-static int wind_ar_active(void) { return 0; }
-static int wind_ar_stealth_mode(void) { return 0; }
-static int wind_ar_start(void) { return 0; }
-static void wind_ar_stop(void) { }
+int wind_ar_active(void) { return 0; }
+int wind_ar_stealth_mode(void) { return 0; }
+int wind_ar_start(void) { return 0; }
+void wind_ar_stop(void) { }
 #endif
 #include <linux/rcupdate.h>
 bool g_wind_unloading;
