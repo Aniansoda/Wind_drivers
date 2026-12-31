@@ -80,15 +80,27 @@ ioctl(fd, cmd, arg);
 | `init_level` | `3` | 初始化层级，`3` 为完整初始化；`<0` 为空 init |
 | `init_skip` | `0` | 跳过位图：bit0=windcfg、bit1=ipibp、bit2=pt、bit3=ks_api |
 | `transport` | `1` | `0`=只解析符号，不建通道 |
-| `hide_driver` | `1` | 加载后隐藏模块自身 |
-| `hide_pid` | `1` | 绑定目标 PID 后隐藏其进程项 |
-| `hide_gpu` | `1` | 启用 KGSL GPU 隐藏 |
-| `oppo_backdoor` | `1` | ColorOS 后门进程隐藏开关 |
-| `force_load` | `1` | 强制加载相关开关 |
-| `ko_path` | `/data/local/tmp/wind.ko` | 模块路径记录 |
 | `touch` | `0` | 触摸注入总开关 |
 | `touch_mode` | `0` | `0`=接管真实触摸设备，`1`=新建虚拟触控设备 |
-| `modhide` | `2` | 模块隐藏档位 |
+| `antirpe_enable` | `1` | AntiRPE 隐藏与反探测总开关 |
+| `stealth` | `1` | `0`=可见；`1`=KSU 式隐藏（摘除 sysfs 并擦除参数）；`2`=深度隐藏（额外摘除 module 链表，rmmod 不可用） |
+| `sc_guard` | `1` | 反侧信道过滤：`/proc/modules`、`/proc/kallsyms`、kprobes、kmsg、syslog、mountinfo |
+| `drm_guard` | `1` | DRM card* 影子 fd 与诱饵帧缓冲 |
+| `mem_guard` | `1` | 图形进程 CoW 影子写入层 |
+| `lpe_guard` | `1` | `/proc/pmicwd`、`/dev/mem`、`/proc/kcore`、模块加载拦截 |
+| `mount_guard` | `1` | mountdata 只读 bind / `-EBUSY` 拦截 |
+| `supercall_guard` | `1` | APatch SuperKey / prctl 魔数伪装 |
+| `spoof_bootstate` | `1` | 伪装 `/proc/cmdline`、`/proc/bootconfig` 的 BL 状态 |
+| `protect_root_probes` | `1` | 对非白名单 root 探测同样启用过滤 |
+| `min_app_uid` | `10000` | 普通应用 UID 阈值 |
+| `mountdata_mode` | `2` | `0`=审计，`1`=`-EBUSY`，`2`=只读 bind 已净化挂载点 |
+| `pmicwd_honeypot` | `0` | 是否创建良性 `/proc/pmicwd` 诱饵 |
+| `block_modules` | 空 | 并入内核原生 `module_blacklist`，逗号分隔 |
+| `protected_mods` | 空 | 额外隐藏的模块名，逗号分隔 |
+| `protected_keywords` | 空 | 额外过滤的日志关键词，逗号分隔 |
+| `protected_phys` | 空 | 物理页保护区间 `0xSTART:0xEND,...` |
+| `target_comms` | 空 | 重点监控进程名片段，逗号分隔 |
+| `allow_comms` | 空 | 受信任进程名片段，逗号分隔 |
 | `diag` | 只读 | `/sys/module/wind/parameters/diag`，查看子系统状态 |
 
 ---
@@ -96,9 +108,8 @@ ioctl(fd, cmd, arg);
 ## 功能概览
 
 - **内存读写**：`READ_MEM` / `WRITE_MEM`，支持 `MODE_FAST` 和 `MODE_SAFE`；`READ_BATCH` / `WRITE_BATCH` 批量跨段读写；`MODULE_BASE` 解析模块基址。
-- **隐藏**：按文件名隐藏目录项；按 PID 隐藏进程项；统一恢复；KGSL 隐藏。
+- **AntiRPE 隐藏与反探测**：复用 AntiRPE-ACE-U 的完整隐藏配置：`stealth` 0/1/2、`sc_guard`、`spoof_bootstate`、`protect_root_probes`、`block_modules`、`protected_mods`、`protected_keywords`、`protected_phys`、`target_comms`、`allow_comms`，以及 DRM / 内存 / LPE / mount / SuperCall 防护。
 - **共享页**：`MEM_ALLOC` / `MEM_FREE` 在目标进程与调用者之间建立共享物理页。
-- **模块隐藏**：摘除 module 链表与 sysfs 节点，可通过 `MODULE_SHOW` 恢复。
 - **触摸**：接管真实触摸设备或通过虚拟触控设备上报事件。
 - **陀螺仪**：通过 uprobe 修改 `libsensorservice.so` 的 SensorEvent 数据；支持 `GYRO_SCK_*` 侧信道配置与状态查询。
 - **UDP / UXN**：UDP 抓包与 UXN 页属性和执行控制。
@@ -106,7 +117,7 @@ ioctl(fd, cmd, arg);
 - **IPI**：向目标线程发送 IPI 采样通用寄存器现场，支持会话、定时采样、统计、读取和写回；采样队列使用环形缓冲。
 - **诊断**：`OP_DIAG` 与 `diag` 参数读取运行时状态。
 
-已移除功能：ACE、pagehook、clonebp、ghost、vinput 独立初始化命令、netlink 与寄生通讯。
+已移除功能：ACE、pagehook、clonebp、ghost、vinput 独立初始化命令、netlink 与寄生通讯、旧 hide_driver/hide_pid/hide_gpu/oppo_backdoor/kgsl 隐藏配置。
 
 ---
 
@@ -160,9 +171,8 @@ kernel/                驱动源码（单一 wind.ko）
   gyro.c / gyro_sck.c  陀螺仪与侧信道
   touch.c / vinput.c   触摸注入
   udp.c / uxn.c        UDP 抓包与 UXN
-  hide.c / kgsl.c      隐藏
+  antirpe/             AntiRPE 隐藏与反探测子系统（策略、sc_guard、stealth、fops 克隆、syscall 分流）
   sharemem.c           共享页
-  modhide.c            模块自隐藏
   windlic.c            授权桩（内核不做校验）
   ext/                 ARM64 解码/模拟器与兼容头
 user/
