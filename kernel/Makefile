@@ -7,13 +7,28 @@ endif
 ccflags-y += -include $(src)/ext/compat_arm64.h
 
 obj-m += wind.o
-wind-y := sym.o memory.o process.o entry.o hide.o kgsl.o windcfg.o sharemem.o modhide.o \
+wind-y := sym.o memory.o process.o entry.o sharemem.o \
           touch.o udp.o gyro.o uxn.o api.o \
           windlic.o ipibp.o windanon.o el0t.o
 WIND_FULL_EMU ?= 0
 
 wind-y += windipi.o resolve.o ptedbg.o \
           vinput.o atomics.o gyro_sck.o comm.o
+
+
+ANTIRPE_OK := $(shell test $(VERSION) -gt 5 -o \( $(VERSION) -eq 5 -a $(PATCHLEVEL) -ge 10 \) && echo 1)
+ifeq ($(ANTIRPE_OK),1)
+ccflags-y += -DWIND_WITH_ANTIRPE=1
+ccflags-y += -I$(src)/antirpe/include
+ccflags-y += -Wno-strict-prototypes -Wno-missing-prototypes -Wno-unused-function
+AR_NEW_DCACHE_FLUSH := $(shell grep -q __flush_dcache_area $(srctree)/arch/arm64/include/asm/cacheflush.h 2>/dev/null ; echo $$?)
+ccflags-y += -DANTIRPE_NEW_DCACHE_FLUSH=$(AR_NEW_DCACHE_FLUSH)
+wind-y += antirpe/antirpe_bridge.o \
+          antirpe/policy.o antirpe/symbols.o antirpe/patch_arm64.o \
+          antirpe/syscall_hook.o antirpe/fops_wrap.o antirpe/sidechannel.o \
+          antirpe/drm_guard.o antirpe/mem_guard.o antirpe/lpe_guard.o \
+          antirpe/mount_guard.o antirpe/supercall_guard.o antirpe/stealth.o
+endif
 
 ext_objs := ext/arm64_decode/arm64_decode.o \
             ext/arm64_decode/arm64_decode_branch.o \

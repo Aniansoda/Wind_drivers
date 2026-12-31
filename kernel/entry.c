@@ -14,10 +14,8 @@
 #include "compat.h"
 #include "comm.h"
 #include "windlic.h"
-#include "windcfg.h"
 #include "memory.h"
 #include "process.h"
-#include "kgsl.h"
 #include "sym.h"
 #include "ptedbg.h"
 #include "vinput.h"
@@ -36,13 +34,19 @@
 #include "windipi.h"
 #include "windanon.h"
 #include "sharemem.h"
-#include "modhide.h"
 #include "api.h"
+#include "antirpe/antirpe_bridge.h"
+
+#ifndef WIND_WITH_ANTIRPE
+static int wind_ar_active(void) { return 0; }
+static int wind_ar_stealth_mode(void) { return 0; }
+static int wind_ar_start(void) { return 0; }
+static void wind_ar_stop(void) { }
+#endif
 #include <linux/rcupdate.h>
 bool g_wind_unloading;
 static struct driver_session *g_sess;
 
-extern int  wind_hide_reap(void);
 extern void touch_release_all(void);
 extern int  uxn_release_pid(pid_t pid);
 
@@ -54,7 +58,6 @@ static void wind_target_cleanup(pid_t tgid)
 	(void)uxn_release_pid(tgid);
 	(void)wind_pt_release_tgid(tgid);
 	(void)sharemem_release_owner(tgid);
-	(void)wind_hide_reap();
 	touch_release_all();
 	(void)gyro_api_disable();
 }
@@ -73,20 +76,10 @@ static bool wind_sess_ok(void)
 
 int wind_diag_format(char *buf, size_t len)
 {
-	extern u64 g_wind_hide_hits;
-	extern u64 g_wind_hide_calls;
-	extern u64 g_wind_hide_entry;
-	extern int g_wind_hide_probes;
-	extern int wind_hide_mode_get(void);
-	extern int wind_modhide_state(void);
 	return snprintf(buf, len,
 			"sharemem: %s\n"
-			"hide: mode=%d probes=%d entry=%llu calls=%llu hits=%llu\n"
-			"modhide: %d\n",
-			g_wind_diag_sm,
-			wind_hide_mode_get(), g_wind_hide_probes,
-			g_wind_hide_entry, g_wind_hide_calls, g_wind_hide_hits,
-			wind_modhide_state());
+			"antirpe: active=%d stealth=%d\n",
+			g_wind_diag_sm, wind_ar_active(), wind_ar_stealth_mode());
 }
 static int wind_diag_get(char *buf, const struct kernel_param *kp)
 {
@@ -112,7 +105,7 @@ static int init_level = 3;
 module_param_named(init_level, init_level, int, 0444);
 static unsigned long init_skip = 4;
 module_param_named(init_skip, init_skip, ulong, 0444);
-MODULE_PARM_DESC(init_skip, "bit0=windcfg bit1=ipibp bit2=pt(默认懒加载) bit3=ks_api");
+MODULE_PARM_DESC(init_skip, "bit1=ipibp bit2=pt(默认懒加载) bit3=ks_api");
 MODULE_PARM_DESC(init_level,
 	"初始化层级: 0=仅符号解析 1=+通道 2=+cfg/sharemem/ipibp/pt 3=+ks_api/模块隐藏(默认)");
 
@@ -193,7 +186,6 @@ static long dispatch_ioctl(unsigned int cmd, unsigned long arg)
 			return -ESRCH;
 		}
 		pr_info("wind: BIND pid=%d ok\n", pid);
-		windcfg_bind_pid(pid);
 		return 0;
 	}
 	case OP_UNBIND:
@@ -265,20 +257,11 @@ static long dispatch_ioctl(unsigned int cmd, unsigned long arg)
 		return 0;
 	}
 	case OP_HIDE_FILE:
-	{
-		char hide_path[256] = {0};
-		if (copy_from_user(hide_path, (void __user *)arg, sizeof(hide_path) - 1) != 0)
-			return -EFAULT;
-		return hide_file(hide_path);
-	}
 	case OP_HIDE_PROCESS:
-		return hide_process((pid_t)arg);
 	case OP_UNHIDE_ALL:
-		return unhide_all();
 	case OP_KGSL_HIDE:
-		return kgsl_hide_pid((pid_t)arg);
 	case OP_KGSL_HOOK:
-		return kgsl_hook_install();
+		return -EOPNOTSUPP;
 	case OP_MEM_ALLOC:
 	{
 		SHAREMEM_REQUEST req;
@@ -500,11 +483,11 @@ static long dispatch_ioctl(unsigned int cmd, unsigned long arg)
 	case OP_UXN:
 		return ks_api_uxn((void __user *)arg);
 	case OP_MODULE_HIDE:
-		return wind_modhide_init();
+		return wind_ar_active() ? 0 : -EOPNOTSUPP;
 	case OP_MODULE_SHOW:
-		return wind_modhide_restore();
+		return -EOPNOTSUPP;
 	case OP_MODULE_STATE:
-		return wind_modhide_state();
+		return wind_ar_stealth_mode();
 	default:
 		return -ENOTTY;
 	}
@@ -574,8 +557,7 @@ static int __init driver_entry(void)
 	if (init_level >= 2) {
 		wind_hook_stage("cfg-pre");
 		if (!(init_skip & 1))
-			windcfg_init();
-		wind_hook_stage("cfg-done");
+			wind_hook_stage("cfg-done");
 		sharemem_module_init();
 		if (!(init_skip & 2))
 			ipibp_init();
@@ -595,22 +577,8 @@ static int __init driver_entry(void)
 		if (!(init_skip & 8))
 			ks_api_init();
 		wind_hook_stage("ks-done");
-		
-
- 
-		if (windcfg_hide_driver_on()) {
-			int live = wind_hook_state();
-
-			if (transport != 0 && live) {
-				wind_hook_stage("modhide-pre");
-				wind_modhide_init();
-				wind_hook_stage("modhide-done");
-			} else {
-				pr_warn("[wind] 没有可用的用户态入口, 跳过模块隐藏"
-					"(否则 rmmod 将不可用); 需要隐藏请加 modhide 显式打开\n");
-			}
-		}
 	}
+	(void)wind_ar_start();
 printk(KERN_INFO "wind: init 完成 level=%d\n", init_level);
 	return 0;
 }
@@ -622,33 +590,20 @@ static void __exit driver_unload(void)
 	WRITE_ONCE(g_wind_unloading, true);
 	synchronize_rcu();
 	printk("[+] wind: unload start\n");
+	wind_ar_stop();
 	wind_hook_remove();           
 	wind_ipi_exit();
 	printk("[+] wind: -hook\n");
 	printk("[+] wind: -chan\n");
 	synchronize_rcu();
 
-	 
-	(void)wind_modhide_restore();
-	if (wind_modhide_list_hidden()) {
-		pr_err("[wind] module 链表恢复失败, 用自环兜底(避免 free_module 写 LIST_POISON)\n");
-		INIT_LIST_HEAD(&THIS_MODULE->list);
-	}
-	wind_modhide_exit();
-	printk("[+] wind: -modhide\n");
-	unhide_all();
-	printk("[+] wind: -hide\n");
 	ipibp_exit();
 	wind_gyro_sck_stop();
 	ks_api_exit();
 	printk("[+] wind: -ks\n");
-	kgsl_hook_remove();
-	printk("[+] wind: -kgsl\n");
 	wind_vinput_exit();
 	wind_pt_exit();
 	sharemem_module_exit();
-	windcfg_exit();
-	printk("[+] wind: -cfg\n");
 	printk("[+] wind: wait rcu\n");
 	synchronize_rcu();
 	wind_map_cache_purge();

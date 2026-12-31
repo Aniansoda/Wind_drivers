@@ -78,49 +78,29 @@ static void section(const char *title)
 #define k_dim(...)  klog(K_DIM, __VA_ARGS__)
 
 struct cfg {
-	int  hide_driver;
-	int  hide_pid;
-	int  hide_gpu;
-	int  oppo_backdoor;
-	int  force_load;
+	int  antirpe;
+	int  stealth;
+	int  sc_guard;
+	int  spoof_bootstate;
+	int  protect_root_probes;
 	int  gyro;
-	int  transport;	 
-	int  touch;	 
-	int  touch_mode;	 
+	int  transport;
+	int  touch;
+	int  touch_mode;
 };
-
-static int brand_is_oppo(void)
-{
-	FILE *pf = popen("getprop ro.product.brand 2>/dev/null; "
-			 "getprop ro.product.manufacturer 2>/dev/null", "r");
-	char b[256] = {0};
-	int hit = 0;
-
-	if (!pf)
-		return 0;
-	while (fgets(b, sizeof(b), pf)) {
-		if (strcasestr(b, "oppo") || strcasestr(b, "oneplus") ||
-		    strcasestr(b, "oplus") || strcasestr(b, "realme")) {
-			hit = 1;
-			break;
-		}
-	}
-	pclose(pf);
-	return hit;
-}
 
 static void cfg_defaults(struct cfg *c)
 {
 	memset(c, 0, sizeof(*c));
-	c->transport    = 1;
-	c->touch        = 1;
-	c->touch_mode   = 0;
-	c->hide_driver   = 1;
-	c->hide_pid      = 1;
-	c->hide_gpu      = 1;
-	c->oppo_backdoor = 1;
-	c->force_load    = 1;
-	c->gyro          = 1;
+	c->transport           = 1;
+	c->touch               = 1;
+	c->touch_mode          = 0;
+	c->antirpe             = 1;
+	c->stealth             = 1;
+	c->sc_guard            = 1;
+	c->spoof_bootstate     = 1;
+	c->protect_root_probes = 1;
+	c->gyro                = 1;
 }
 
 static int read_line(char *buf, size_t cap)
@@ -184,12 +164,12 @@ static void load_cfg(struct cfg *c)
 		while (n && (v[n - 1] == '\n' || v[n - 1] == '\r'))
 			v[--n] = 0;
 
-		if      (!strcmp(line, "hide_driver"))   c->hide_driver   = atoi(v) != 0;
-		else if (!strcmp(line, "hide_pid"))      c->hide_pid      = atoi(v) != 0;
-		else if (!strcmp(line, "hide_gpu"))      c->hide_gpu      = atoi(v) != 0;
-		else if (!strcmp(line, "oppo_backdoor")) c->oppo_backdoor = atoi(v) != 0;
-		else if (!strcmp(line, "force_load"))    c->force_load    = atoi(v) != 0;
-		else if (!strcmp(line, "gyro"))          c->gyro          = atoi(v) != 0;
+		if      (!strcmp(line, "antirpe"))             c->antirpe             = atoi(v) != 0;
+		else if (!strcmp(line, "stealth"))             c->stealth             = atoi(v);
+		else if (!strcmp(line, "sc_guard"))            c->sc_guard            = atoi(v) != 0;
+		else if (!strcmp(line, "spoof_bootstate"))     c->spoof_bootstate     = atoi(v) != 0;
+		else if (!strcmp(line, "protect_root_probes")) c->protect_root_probes = atoi(v) != 0;
+		else if (!strcmp(line, "gyro"))                c->gyro                = atoi(v) != 0;
 		}
 	fclose(f);
 }
@@ -202,12 +182,12 @@ static void save_cfg(const struct cfg *c)
 		k_err("写 %s 失败: %s", CFG_PATH, strerror(errno));
 		return;
 	}
-	fprintf(f, "hide_driver=%d\n",   c->hide_driver);
-	fprintf(f, "hide_pid=%d\n",      c->hide_pid);
-	fprintf(f, "hide_gpu=%d\n",      c->hide_gpu);
-	fprintf(f, "oppo_backdoor=%d\n", c->oppo_backdoor);
-	fprintf(f, "force_load=%d\n",    c->force_load);
-	fprintf(f, "gyro=%d\n",          c->gyro);
+	fprintf(f, "antirpe=%d\n",             c->antirpe);
+	fprintf(f, "stealth=%d\n",             c->stealth);
+	fprintf(f, "sc_guard=%d\n",            c->sc_guard);
+	fprintf(f, "spoof_bootstate=%d\n",     c->spoof_bootstate);
+	fprintf(f, "protect_root_probes=%d\n", c->protect_root_probes);
+	fprintf(f, "gyro=%d\n",                c->gyro);
 	fclose(f);
 	putchar('\n');
 	fflush(stdout);
@@ -312,9 +292,9 @@ int main(int argc, char **argv)
 
 		cfg_defaults(&old);
 		load_cfg(&old);
-		printf(K_GRY "上次配置: 驱动隐藏 %s · pid隐藏 %s · GPU隐藏 %s · 陀螺仪 %s" K_RST "\n",
-		      old.hide_driver ? "开" : "关", old.hide_pid ? "开" : "关",
-		      old.hide_gpu ? "开" : "关", old.gyro ? "开" : "关");
+		printf(K_GRY "上次配置: AntiRPE隐藏 %s · 等级 %d · 反探测 %s · 陀螺仪 %s" K_RST "\n",
+		      old.antirpe ? "开" : "关", old.stealth,
+		      old.sc_guard ? "开" : "关", old.gyro ? "开" : "关");
 		if (!old.gyro)
 			k_warn("上次陀螺仪控制是关闭的; 关掉它自瞄就没有改写通道了");
 		printf(TAG " " K_YEL "使用上次配置" K_RST " " K_DIM "[1-是/2-否]：" K_RST);
@@ -347,15 +327,22 @@ int main(int argc, char **argv)
 
 	c.transport = 1;
 
-    c.force_load    = ask01("强制加载", 1);
-	section(">>>反检测配置<<<");
-	c.hide_driver   = ask01("驱动隐藏", 1);
-	{
-		const int oppo = brand_is_oppo();
-
-		if (!oppo)
-			k_dim("非 ColorOS 机型, 默认不碰ColorOS-ACE节点");
-		c.oppo_backdoor = ask01("杀死ColorOS后门", oppo ? 1 : 0);
+	section(">>>AntiRPE 隐藏配置<<<");
+	c.antirpe = ask01("开启 AntiRPE 隐藏与反探测", 1);
+	if (c.antirpe) {
+		printf(TAG " " K_YEL "隐藏等级" K_RST " " K_DIM "[0-可见 1-KSU式隐藏 2-深度摘链且不可rmmod] 默认:1：" K_RST);
+		fflush(stdout);
+		if (read_line(line, sizeof(line)) == 0 && line[0]) {
+			int v = atoi(line);
+			c.stealth = (v >= 0 && v <= 2) ? v : 1;
+		} else {
+			c.stealth = 1;
+		}
+		if (c.stealth == 2)
+			k_warn("stealth=2 会摘除模块链表, 之后 rmmod 将不可用");
+		c.sc_guard            = ask01("反侧信道过滤 modules/kallsyms/kprobes/kmsg", 1);
+		c.spoof_bootstate     = ask01("伪装 Bootloader 解锁状态", 1);
+		c.protect_root_probes = ask01("对 root 探测同样过滤", 1);
 	}
 
 	section(">>>游戏检测功能<<<");
@@ -380,9 +367,6 @@ int main(int argc, char **argv)
 		else
 			k_dim("新建：自建虚拟触控设备上报");
 	}
-
-	c.hide_pid = ask01("进程隐藏", 1);
-	c.hide_gpu = ask01("GPU隐藏", 1);
 
 	save_cfg(&c);
 
@@ -420,40 +404,33 @@ do_load:
 	}
 
 	{
-		char a_hd[32], a_hp[32], a_hg[32], a_ob[32], a_fl[32];
-		char a_kp[320], a_tr[32], a_tc[32], a_tm[32];
-		char a_il[32];
+		char a_ae[32], a_st[32], a_sc[32], a_sb[32], a_pr[32];
+		char a_tr[32], a_tc[32], a_tm[32], a_il[32];
 		char *ins[13];
 		int rc;
 
-		snprintf(a_hd, sizeof(a_hd), "hide_driver=%d",   c.hide_driver);
-		snprintf(a_hp, sizeof(a_hp), "hide_pid=%d",      c.hide_pid);
-		snprintf(a_hg, sizeof(a_hg), "hide_gpu=%d",      c.hide_gpu);
-		snprintf(a_ob, sizeof(a_ob), "oppo_backdoor=%d", c.oppo_backdoor);
-		snprintf(a_fl, sizeof(a_fl), "force_load=%d",    c.force_load);
-		 
-		snprintf(a_tr, sizeof(a_tr), "transport=%d",     c.transport ? c.transport : 1);
-		snprintf(a_tc, sizeof(a_tc), "touch=%d",          c.touch ? 1 : 0);
-		snprintf(a_tm, sizeof(a_tm), "touch_mode=%d",     c.touch ? (c.touch_mode ? 1 : 0) : 0);
-		snprintf(a_kp, sizeof(a_kp), "ko_path=%s",       ko);
-		
-
- 
+		snprintf(a_ae, sizeof(a_ae), "antirpe_enable=%d",     c.antirpe ? 1 : 0);
+		snprintf(a_st, sizeof(a_st), "stealth=%d",             c.antirpe ? c.stealth : 0);
+		snprintf(a_sc, sizeof(a_sc), "sc_guard=%d",            c.antirpe ? (c.sc_guard ? 1 : 0) : 0);
+		snprintf(a_sb, sizeof(a_sb), "spoof_bootstate=%d",     c.antirpe ? (c.spoof_bootstate ? 1 : 0) : 0);
+		snprintf(a_pr, sizeof(a_pr), "protect_root_probes=%d", c.antirpe ? (c.protect_root_probes ? 1 : 0) : 0);
+		snprintf(a_tr, sizeof(a_tr), "transport=%d",           c.transport ? c.transport : 1);
+		snprintf(a_tc, sizeof(a_tc), "touch=%d",               c.touch ? 1 : 0);
+		snprintf(a_tm, sizeof(a_tm), "touch_mode=%d",          c.touch ? (c.touch_mode ? 1 : 0) : 0);
 		snprintf(a_il, sizeof(a_il), "init_level=3");
 
 		ins[0]  = "insmod";
 		ins[1]  = (char *)ko;
-		ins[2]  = a_hd;
-		ins[3]  = a_hp;
-		ins[4]  = a_hg;
-		ins[5]  = a_ob;
-		ins[6]  = a_fl;
-		ins[7]  = a_tr;
-		ins[8]  = a_tc;
-		ins[9]  = a_tm;
-		ins[10] = a_kp;
-		ins[11] = a_il;
-		ins[12] = NULL;
+		ins[2]  = a_tr;
+		ins[3]  = a_tc;
+		ins[4]  = a_tm;
+		ins[5]  = a_il;
+		ins[6]  = a_ae;
+		ins[7]  = a_st;
+		ins[8]  = a_sc;
+		ins[9]  = a_sb;
+		ins[10] = a_pr;
+		ins[11] = NULL;
 
 		 
 		rc = -1;
@@ -462,7 +439,7 @@ do_load:
 			int mr;
 
 			snprintf(mp, sizeof(mp), "%s %s %s %s %s %s %s %s %s",
-				 a_hd, a_hp, a_hg, a_ob, a_fl, a_tr, a_tc, a_tm, a_il);
+				 a_tr, a_tc, a_tm, a_il, a_ae, a_st, a_sc, a_sb, a_pr);
 			mr = wind_payload_load_mem(mp);
 			if (mr == WPE_OK) {
 				k_info("已通过 memfd 直接装载（未落盘）");
