@@ -7,7 +7,7 @@ endif
 ccflags-y += -include $(src)/ext/compat_arm64.h
 
 obj-m += wind.o
-wind-y := sym.o memory.o process.o entry.o sharemem.o \
+wind-y := sym.o memory.o process.o entry.o hide.o windcfg.o sharemem.o \
           touch.o udp.o gyro.o uxn.o api.o \
           windlic.o ipibp.o windanon.o el0t.o
 WIND_FULL_EMU ?= 0

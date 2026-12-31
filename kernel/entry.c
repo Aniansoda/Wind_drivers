@@ -14,6 +14,7 @@
 #include "compat.h"
 #include "comm.h"
 #include "windlic.h"
+#include "windcfg.h"
 #include "memory.h"
 #include "process.h"
 #include "sym.h"
@@ -47,7 +48,9 @@ void wind_ar_stop(void) { }
 bool g_wind_unloading;
 static struct driver_session *g_sess;
 
+extern int  wind_hide_reap(void);
 extern void touch_release_all(void);
+extern int wind_hide_mode_get(void);
 extern int  uxn_release_pid(pid_t pid);
 
  
@@ -58,6 +61,7 @@ static void wind_target_cleanup(pid_t tgid)
 	(void)uxn_release_pid(tgid);
 	(void)wind_pt_release_tgid(tgid);
 	(void)sharemem_release_owner(tgid);
+	(void)wind_hide_reap();
 	touch_release_all();
 	(void)gyro_api_disable();
 }
@@ -78,8 +82,10 @@ int wind_diag_format(char *buf, size_t len)
 {
 	return snprintf(buf, len,
 			"sharemem: %s\n"
+			"hide_mode: %d\n"
 			"antirpe: active=%d stealth=%d\n",
-			g_wind_diag_sm, wind_ar_active(), wind_ar_stealth_mode());
+			g_wind_diag_sm, wind_hide_mode_get(),
+			wind_ar_active(), wind_ar_stealth_mode());
 }
 static int wind_diag_get(char *buf, const struct kernel_param *kp)
 {
@@ -186,6 +192,7 @@ static long dispatch_ioctl(unsigned int cmd, unsigned long arg)
 			return -ESRCH;
 		}
 		pr_info("wind: BIND pid=%d ok\n", pid);
+		windcfg_bind_pid(pid);
 		return 0;
 	}
 	case OP_UNBIND:
@@ -257,8 +264,17 @@ static long dispatch_ioctl(unsigned int cmd, unsigned long arg)
 		return 0;
 	}
 	case OP_HIDE_FILE:
+	{
+		char hide_path[256] = {0};
+
+		if (copy_from_user(hide_path, (void __user *)arg, sizeof(hide_path) - 1))
+			return -EFAULT;
+		return hide_file(hide_path);
+	}
 	case OP_HIDE_PROCESS:
+		return hide_process((pid_t)arg);
 	case OP_UNHIDE_ALL:
+		return unhide_all();
 	case OP_KGSL_HIDE:
 	case OP_KGSL_HOOK:
 		return -EOPNOTSUPP;
@@ -557,7 +573,8 @@ static int __init driver_entry(void)
 	if (init_level >= 2) {
 		wind_hook_stage("cfg-pre");
 		if (!(init_skip & 1))
-			wind_hook_stage("cfg-done");
+			windcfg_init();
+		wind_hook_stage("cfg-done");
 		sharemem_module_init();
 		if (!(init_skip & 2))
 			ipibp_init();
@@ -597,6 +614,8 @@ static void __exit driver_unload(void)
 	printk("[+] wind: -chan\n");
 	synchronize_rcu();
 
+	unhide_all();
+	windcfg_exit();
 	ipibp_exit();
 	wind_gyro_sck_stop();
 	ks_api_exit();

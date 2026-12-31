@@ -348,7 +348,6 @@ static inline int wind_channel_open(void)
 class c_wind
 {
 public:
-
 	explicit c_wind(int channel_fd = -1)
 	{
 		fd = (channel_fd >= 0) ? channel_fd : wind_channel_open();
@@ -358,7 +357,6 @@ public:
 	}
 
 	bool try_hook() { return fd >= 0; }
-
 	bool attach_fd(int channel_fd) { fd = channel_fd; return fd >= 0; }
 
 	~c_wind()
@@ -372,11 +370,8 @@ public:
 	}
 
 	bool ok() const { return fd >= 0; }
-
 	int channel_fd() const { return fd; }
-
 	bool is_bound() const { return bound; }
-
 	pid_t target_pid() const { return pid; }
 
 	int hook_state() const { return fd >= 0 ? 1 : 0; }
@@ -392,7 +387,7 @@ public:
 		return true;
 	}
 
-		int unbind()
+	int unbind()
 	{
 		int ret = (int)xfer_impl(OP_UNBIND, 0);
 
@@ -401,7 +396,7 @@ public:
 		return ret;
 	}
 
-		static c_wind &instance(pid_t target = 0, int channel_fd = -1)
+	static c_wind &instance(pid_t target = 0, int channel_fd = -1)
 	{
 		static c_wind inst(channel_fd);
 
@@ -410,7 +405,7 @@ public:
 		return inst;
 	}
 
-		long xfer_impl(unsigned int op, uintptr_t arg)
+	long xfer_impl(unsigned int op, uintptr_t arg)
 	{
 		long ret;
 
@@ -425,22 +420,22 @@ public:
 		return ret;
 	}
 
-		long xfer_locked(unsigned int op, uintptr_t arg)
+	long xfer_locked(unsigned int op, uintptr_t arg)
 	{
 		if (fd < 0)
 			return -ENODEV;
 		return ioctl(fd, op, (unsigned long)arg);
 	}
 
-		template <typename T>
+	template <typename T>
 	long xfer(unsigned int op, T arg)
 	{
 		return xfer_impl(op, (uintptr_t)arg);
 	}
 
-		long call(unsigned op, uintptr_t arg) { return xfer_impl(op, arg); }
+	long call(unsigned op, uintptr_t arg) { return xfer_impl(op, arg); }
 
-		int set_mode(int mode)
+	int set_mode(int mode)
 	{
 		MODE_REQUEST mr;
 
@@ -448,13 +443,11 @@ public:
 		return (int)xfer_impl(OP_SET_MODE, (uintptr_t)&mr);
 	}
 
-		int set_fast() { return set_mode(MODE_FAST); }
-
-		int set_safe() { return set_mode(MODE_SAFE); }
-
-		int stats(WIND_MAP_STATS *out) { return out ? (int)xfer_impl(OP_STATS, (uintptr_t)out) : -1; }
-
-		bool read(uintptr_t addr, void *buffer, size_t size)
+	int set_fast() { return set_mode(MODE_FAST); }
+	int set_safe() { return set_mode(MODE_SAFE); }
+	int stats(WIND_MAP_STATS *out) { return out ? (int)xfer_impl(OP_STATS, (uintptr_t)out) : -1; }
+	
+	bool read(uintptr_t addr, void *buffer, size_t size)
 	{
 		COPY_MEMORY cm;
 
@@ -465,7 +458,7 @@ public:
 		return xfer_impl(OP_READ_MEM, (uintptr_t)&cm) == 0;
 	}
 
-		bool write(uintptr_t addr, const void *buffer, size_t size)
+	bool write(uintptr_t addr, const void *buffer, size_t size)
 	{
 		COPY_MEMORY cm;
 
@@ -476,7 +469,7 @@ public:
 		return xfer_impl(OP_WRITE_MEM, (uintptr_t)&cm) == 0;
 	}
 
-		template <typename T>
+	template <typename T>
 	T read(uintptr_t addr)
 	{
 		T res;
@@ -486,13 +479,13 @@ public:
 		return res;
 	}
 
-		template <typename T>
+	template <typename T>
 	bool write(uintptr_t addr, T value)
 	{
 		return write(addr, &value, sizeof(T));
 	}
 
-		int read_batch(const uintptr_t *addrs, void **buffers, const size_t *sizes, uint32_t count)
+	int read_batch(const uintptr_t *addrs, void **buffers, const size_t *sizes, uint32_t count)
 	{
 		BATCH_REQUEST *req;
 		size_t total;
@@ -517,7 +510,7 @@ public:
 		return ret;
 	}
 
-		int write_batch(const uintptr_t *addrs, void **buffers, const size_t *sizes, uint32_t count)
+	int write_batch(const uintptr_t *addrs, void **buffers, const size_t *sizes, uint32_t count)
 	{
 		BATCH_REQUEST *req;
 		size_t total;
@@ -542,7 +535,7 @@ public:
 		return ret;
 	}
 
-		template <typename C>
+	template <typename C>
 	int read_batch(const C &items)
 	{
 		uint32_t n = (uint32_t)items.size();
@@ -570,7 +563,7 @@ public:
 		return ret;
 	}
 
-		template <typename C>
+	template <typename C>
 	int write_batch(const C &items)
 	{
 		uint32_t n = (uint32_t)items.size();
@@ -598,14 +591,14 @@ public:
 		return ret;
 	}
 
-		struct FieldRef
+	struct FieldRef
 	{
 		size_t off;
 		size_t size;
 		void *dst;
 	};
 
-		int read_fields(uintptr_t base, const FieldRef *fields, int count)
+	int read_fields(uintptr_t base, const FieldRef *fields, int count)
 	{
 		BATCH_REQUEST *req;
 		size_t total;
@@ -632,7 +625,7 @@ public:
 		return ret;
 	}
 
-		uintptr_t get_module_base(const char *name)
+	uintptr_t get_module_base(const char *name)
 	{
 		MODULE_BASE mb;
 		char buf[0x100] = {0};
@@ -648,14 +641,13 @@ public:
 		return mb.base;
 	}
 
-		uintptr_t base_plus(const char *name, uintptr_t off)
+	uintptr_t base_plus(const char *name, uintptr_t off)
 	{
 		uintptr_t b = get_module_base(name);
-
 		return b ? b + off : 0;
 	}
 
-		void *map(uintptr_t target_va, size_t length)
+	void *map(uintptr_t target_va, size_t length)
 	{
 		if (fd < 0)
 			return MAP_FAILED;
@@ -663,13 +655,13 @@ public:
 		            (off_t)(target_va & ~(uintptr_t)(getpagesize() - 1)));
 	}
 
-		static void unmap(void *p, size_t length)
+	static void unmap(void *p, size_t length)
 	{
 		if (p && p != MAP_FAILED)
 			munmap(p, length);
 	}
 
-		void *map_target(uintptr_t va, size_t length)
+	void *map_target(uintptr_t va, size_t length)
 	{
 		uintptr_t page = va & ~(uintptr_t)(getpagesize() - 1);
 		size_t span = length + (size_t)(va - page);
@@ -683,7 +675,7 @@ public:
 		return (char *)p + (va - page);
 	}
 
-		void unmap_target(void *p, uintptr_t va, size_t length)
+	void unmap_target(void *p, uintptr_t va, size_t length)
 	{
 		uintptr_t page = va & ~(uintptr_t)(getpagesize() - 1);
 		size_t span = length + (size_t)(va - page);
@@ -692,22 +684,22 @@ public:
 			munmap((char *)p - (va - page), span);
 	}
 
-		int module_hide()
+	int module_hide()
 	{
 		return (int)xfer(OP_MODULE_HIDE, (uintptr_t)0);
 	}
 
-		int module_show()
+	int module_show()
 	{
 		return (int)xfer(OP_MODULE_SHOW, (uintptr_t)0);
 	}
 
-		int module_state()
+	int module_state()
 	{
 		return (int)xfer(OP_MODULE_STATE, (uintptr_t)0);
 	}
 
-		int diag_text(char *buf, size_t len)
+	int diag_text(char *buf, size_t len)
 	{
 		int n;
 
@@ -719,19 +711,13 @@ public:
 		return n;
 	}
 
-		int hide_file(const char *path) { return (int)xfer_impl(OP_HIDE_FILE, (uintptr_t)path); }
+	int hide_file(const char *path) { return (int)xfer_impl(OP_HIDE_FILE, (uintptr_t)path); }
+	int hide_process(pid_t target) { return (int)xfer_impl(OP_HIDE_PROCESS, (uintptr_t)target); }
+	int unhide_all() { return (int)xfer_impl(OP_UNHIDE_ALL, 0); }
+	int kgsl_hide(pid_t target) { return (int)xfer_impl(OP_KGSL_HIDE, (uintptr_t)target); }
+	int kgsl_hook() { return (int)xfer_impl(OP_KGSL_HOOK, 0); }
 
-		int hide_process(pid_t target) { return (int)xfer_impl(OP_HIDE_PROCESS, (uintptr_t)target); }
-
-		int unhide_all() { return (int)xfer_impl(OP_UNHIDE_ALL, 0); }
-
-		int kgsl_hide(pid_t target) { return (int)xfer_impl(OP_KGSL_HIDE, (uintptr_t)target); }
-
-		int kgsl_hook() { return (int)xfer_impl(OP_KGSL_HOOK, 0); }
-
-		uintptr_t share_alloc(size_t size, uint32_t prot,
-			      uintptr_t *target_out = nullptr,
-			      size_t *allocated_out = nullptr)
+	uintptr_t share_alloc(size_t size, uint32_t prot, uintptr_t *target_out = nullptr, size_t *allocated_out = nullptr)
 	{
 		SHAREMEM_REQUEST r;
 		memset(&r, 0, sizeof(r));
@@ -744,7 +730,7 @@ public:
 		return (uintptr_t)r.caller_address;
 	}
 
-		int share_free(uintptr_t target_address)
+	int share_free(uintptr_t target_address)
 	{
 		SHAREMEM_REQUEST r;
 		memset(&r, 0, sizeof(r));
@@ -752,17 +738,17 @@ public:
 		return (int)xfer(OP_MEM_FREE, (uintptr_t)&r);
 	}
 
-		int mem_alloc(SHAREMEM_REQUEST *req)
+	int mem_alloc(SHAREMEM_REQUEST *req)
 	{
 		return req ? (int)xfer_impl(OP_MEM_ALLOC, (uintptr_t)req) : -1;
 	}
 
-		int mem_free(SHAREMEM_REQUEST *req)
+	int mem_free(SHAREMEM_REQUEST *req)
 	{
 		return req ? (int)xfer_impl(OP_MEM_FREE, (uintptr_t)req) : -1;
 	}
 
-		int ipi_session(uint32_t tid, uint32_t capacity)
+	int ipi_session(uint32_t tid, uint32_t capacity)
 	{
 		struct wind_ipi_req q;
 		memset(&q, 0, sizeof(q));
@@ -771,11 +757,10 @@ public:
 		return (int)xfer_impl(OP_IPI_SESSION, (uintptr_t)&q);
 	}
 
-		int ipi_start(uint32_t interval_us) { return (int)xfer_impl(OP_IPI_START, interval_us); }
+	int ipi_start(uint32_t interval_us) { return (int)xfer_impl(OP_IPI_START, interval_us); }
+	int ipi_stop() { return (int)xfer_impl(OP_IPI_STOP, 0); }
 
-		int ipi_stop() { return (int)xfer_impl(OP_IPI_STOP, 0); }
-
-		int ipibp_set(uint32_t slot, uint64_t addr, uint32_t ctl = IPIBP_BCR_PMC)
+	int ipibp_set(uint32_t slot, uint64_t addr, uint32_t ctl = IPIBP_BCR_PMC)
 	{
 		struct ipibp_req r;
 		memset(&r, 0, sizeof(r));
@@ -783,7 +768,7 @@ public:
 		return (int)xfer_impl(OP_IPIBP, (uintptr_t)&r);
 	}
 
-		int ipibp_enable(uint32_t slot)
+	int ipibp_enable(uint32_t slot)
 	{
 		struct ipibp_req r;
 		memset(&r, 0, sizeof(r));
@@ -791,7 +776,7 @@ public:
 		return (int)xfer_impl(OP_IPIBP, (uintptr_t)&r);
 	}
 
-		int ipibp_disable(uint32_t slot)
+	int ipibp_disable(uint32_t slot)
 	{
 		struct ipibp_req r;
 		memset(&r, 0, sizeof(r));
@@ -799,7 +784,7 @@ public:
 		return (int)xfer_impl(OP_IPIBP, (uintptr_t)&r);
 	}
 
-		int ipibp_clear()
+	int ipibp_clear()
 	{
 		struct ipibp_req r;
 		memset(&r, 0, sizeof(r));
@@ -807,7 +792,7 @@ public:
 		return (int)xfer_impl(OP_IPIBP, (uintptr_t)&r);
 	}
 
-		int ipibp_query(struct ipibp_stat *out)
+	int ipibp_query(struct ipibp_stat *out)
 	{
 		union {
 			struct ipibp_req req;
@@ -825,14 +810,14 @@ public:
 		return ret;
 	}
 
-		struct pt_request {
+	struct pt_request {
 		int32_t  tgid;
 		uint32_t kind;	
 		uint64_t va;
 		uint64_t len;
 	};
 
-		struct pt_stat {
+	struct pt_stat {
 		int32_t  used;
 		int32_t  tgid;
 		uint64_t va;
@@ -844,7 +829,7 @@ public:
 		uint64_t last_x0;
 	};
 
-		int pt_add(int32_t tgid, uint64_t va, uint64_t len, uint32_t kind)
+	int pt_add(int32_t tgid, uint64_t va, uint64_t len, uint32_t kind)
 	{
 		struct pt_request r;
 		memset(&r, 0, sizeof(r));
@@ -852,7 +837,7 @@ public:
 		return (int)xfer_impl(OP_PT_ADD, (uintptr_t)&r);
 	}
 
-		int pt_del(int32_t tgid, uint64_t va)
+	int pt_del(int32_t tgid, uint64_t va)
 	{
 		struct pt_request r;
 		memset(&r, 0, sizeof(r));
@@ -860,17 +845,17 @@ public:
 		return (int)xfer_impl(OP_PT_DEL, (uintptr_t)&r);
 	}
 
-		int pt_clear(void) { return (int)xfer_impl(OP_PT_CLEAR, 0); }
+	int pt_clear(void) { return (int)xfer_impl(OP_PT_CLEAR, 0); }
 
-		int pt_query(struct pt_stat *out, int max = 8)
+	int pt_query(struct pt_stat *out, int max = 8)
 	{
 		(void)max;
 		return (int)xfer_impl(OP_PT_QUERY, (uintptr_t)out);
 	}
 
-		int vinput_active(void) { return (int)xfer_impl(OP_VINPUT_ACTIVE, 0); }
+	int vinput_active(void) { return (int)xfer_impl(OP_VINPUT_ACTIVE, 0); }
 
-		int touch(int32_t slot, int32_t x, int32_t y, int down)
+	int touch(int32_t slot, int32_t x, int32_t y, int down)
 	{
 		touch_event_req r;
 		memset(&r, 0, sizeof(r));
@@ -878,18 +863,16 @@ public:
 		return (int)xfer_impl(OP_TOUCH, (uintptr_t)&r);
 	}
 
-		int touch_down(int x, int y, int slot = 0) { return touch(slot, x, y, 1); }
+	int touch_down(int x, int y, int slot = 0) { return touch(slot, x, y, 1); }
+	int touch_move(int x, int y, int slot = 0) { return touch(slot, x, y, 1); }
+	int touch_up(int x, int y, int slot = 0) { return touch(slot, x, y, 0); }
 
-		int touch_move(int x, int y, int slot = 0) { return touch(slot, x, y, 1); }
-
-		int touch_up(int x, int y, int slot = 0) { return touch(slot, x, y, 0); }
-
-		int touch_status(struct touch_status *out)
+	int touch_status(struct touch_status *out)
 	{
 		return out ? (int)xfer_impl(OP_TOUCH_STATUS, (uintptr_t)out) : -1;
 	}
 
-		int gyro_setup(uint32_t convert_offset, uint32_t sensor_api)
+	int gyro_setup(uint32_t convert_offset, uint32_t sensor_api)
 	{
 		gyro_setup_req r;
 		memset(&r, 0, sizeof(r));
@@ -899,7 +882,7 @@ public:
 		return (int)xfer_impl(OP_GYRO_SETUP, (uintptr_t)&r);
 	}
 
-		int gyro_motion(float x, float y, bool enabled)
+	int gyro_motion(float x, float y, bool enabled)
 	{
 		gyro_motion_req r;
 		union { float f; uint32_t u; } cx, cy;
@@ -909,28 +892,26 @@ public:
 		return (int)xfer_impl(OP_GYRO_MOTION, (uintptr_t)&r);
 	}
 
-		int gyro_get(gyro_state *out)
+	int gyro_get(gyro_state *out)
 	{
 		return out ? (int)xfer_impl(OP_GYRO_GET, (uintptr_t)out) : -1;
 	}
 
-		int gyro_disable() { return (int)xfer_impl(OP_GYRO_DISABLE, 0); }
+	int gyro_disable() { return (int)xfer_impl(OP_GYRO_DISABLE, 0); }
+	int gyro_sck_start() { return (int)xfer_impl(OP_GYRO_SCK_START, 0); }
+	int gyro_sck_stop() { return (int)xfer_impl(OP_GYRO_SCK_STOP, 0); }
 
-		int gyro_sck_start() { return (int)xfer_impl(OP_GYRO_SCK_START, 0); }
-
-		int gyro_sck_stop() { return (int)xfer_impl(OP_GYRO_SCK_STOP, 0); }
-
-		int gyro_sck_cfg(const GYRO_SCK_CFG *cfg)
+	int gyro_sck_cfg(const GYRO_SCK_CFG *cfg)
 	{
 		return cfg ? (int)xfer_impl(OP_GYRO_SCK_CFG, (uintptr_t)cfg) : -1;
 	}
 
-		int gyro_sck_stat(GYRO_SCK_STAT *out)
+	int gyro_sck_stat(GYRO_SCK_STAT *out)
 	{
 		return out ? (int)xfer_impl(OP_GYRO_SCK_STAT, (uintptr_t)out) : -1;
 	}
 
-		int udp_init(int32_t pid, uint32_t min_payload, uint32_t max_payload)
+	int udp_init(int32_t pid, uint32_t min_payload, uint32_t max_payload)
 	{
 		udp_cap_init_req r;
 		memset(&r, 0, sizeof(r));
@@ -938,8 +919,7 @@ public:
 		return (int)xfer_impl(OP_UDP_INIT, (uintptr_t)&r);
 	}
 
-		int udp_read(udp_cap_packet *pkts, uint32_t max_count,
-		     uint32_t *out_count, uint64_t *captured, uint64_t *overflow)
+	int udp_read(udp_cap_packet *pkts, uint32_t max_count, uint32_t *out_count, uint64_t *captured, uint64_t *overflow)
 	{
 		udp_cap_read_req r;
 		memset(&r, 0, sizeof(r));
@@ -953,10 +933,9 @@ public:
 		return 0;
 	}
 
-		int udp_stop() { return (int)xfer_impl(OP_UDP_STOP, 0); }
+	int udp_stop() { return (int)xfer_impl(OP_UDP_STOP, 0); }
 
-		int uxn(int32_t pid, uint32_t action, uintptr_t addr,
-		uint64_t *orig_pte, uint32_t *state)
+	int uxn(int32_t pid, uint32_t action, uintptr_t addr, uint64_t *orig_pte, uint32_t *state)
 	{
 		uxn_request r;
 		memset(&r, 0, sizeof(r));
@@ -968,22 +947,22 @@ public:
 		return 0;
 	}
 
-		int uxn_arm(int32_t pid, uintptr_t addr, uint64_t *orig_pte)
+	int uxn_arm(int32_t pid, uintptr_t addr, uint64_t *orig_pte)
 	{
 		return uxn(pid, UXN_ACTION_ARM, addr, orig_pte, NULL);
 	}
 
-		int uxn_disarm(int32_t pid, uintptr_t addr)
+	int uxn_disarm(int32_t pid, uintptr_t addr)
 	{
 		return uxn(pid, UXN_ACTION_DISARM, addr, NULL, NULL);
 	}
 
-		void frame_begin()
+	void frame_begin()
 	{
 		if (++frame_gen_ == 0) { frame_gen_ = 1; memset(frame_tab_, 0, sizeof(frame_tab_)); }
 	}
 
-		bool frame_read(uintptr_t addr, uint64_t &out)
+	bool frame_read(uintptr_t addr, uint64_t &out)
 	{
 		frame_slot &s = frame_tab_[(addr >> 3) & (kFrameSlots - 1)];
 		if (s.gen == frame_gen_ && s.addr == addr) { out = s.val; ++frame_hits_; return true; }
@@ -992,7 +971,7 @@ public:
 		return true;
 	}
 
-		template <typename T>
+	template <typename T>
 	bool frame_read(uintptr_t addr, T &out)
 	{
 		uint64_t v = 0;
@@ -1001,11 +980,10 @@ public:
 		return true;
 	}
 
-		int frame_hits() const { return frame_hits_; }
+	int frame_hits() const { return frame_hits_; }
+	void frame_reset_stats() { frame_hits_ = 0; }
 
-		void frame_reset_stats() { frame_hits_ = 0; }
-
-		bool snap_start(uintptr_t addr, int hz = 60)
+	bool snap_start(uintptr_t addr, int hz = 60)
 	{
 		snap_stop();
 		snap_addr_ = addr;
@@ -1015,13 +993,13 @@ public:
 		return true;
 	}
 
-		void snap_stop()
+	void snap_stop()
 	{
 		snap_run_.store(false);
 		if (snap_th_.joinable()) snap_th_.join();
 	}
 
-		void snap_loop()
+	void snap_loop()
 	{
 		const long period_us = 1000000L / snap_hz_;
 		while (snap_run_.load(std::memory_order_relaxed)) {
@@ -1034,18 +1012,14 @@ public:
 		}
 	}
 
-		uint64_t snap_u64() const { return (uint64_t)snap_v_.load(std::memory_order_relaxed); }
+	uint64_t snap_u64() const { return (uint64_t)snap_v_.load(std::memory_order_relaxed); }
 
-		template <typename T>
+	template <typename T>
 	T snap_value() const { return (T)snap_v_.load(std::memory_order_relaxed); }
-
-		bool snap_fresh() const { return snap_ok_.load(std::memory_order_relaxed); }
-
-		int ipi_stats(struct wind_ipi_stats *out) { return out ? (int)xfer_impl(OP_IPI_STATS, (uintptr_t)out) : -1; }
-
-		int ipi_read(struct wind_ipi_fp_regs *out) { return out ? (int)xfer_impl(OP_IPI_READ, (uintptr_t)out) : -1; }
-
-		int ipi_write(struct wind_ipi_fp_regs *in) { return in ? (int)xfer_impl(OP_IPI_WRITE, (uintptr_t)in) : -1; }
+	bool snap_fresh() const { return snap_ok_.load(std::memory_order_relaxed); }
+	int ipi_stats(struct wind_ipi_stats *out) { return out ? (int)xfer_impl(OP_IPI_STATS, (uintptr_t)out) : -1; }
+	int ipi_read(struct wind_ipi_fp_regs *out) { return out ? (int)xfer_impl(OP_IPI_READ, (uintptr_t)out) : -1; }
+	int ipi_write(struct wind_ipi_fp_regs *in) { return in ? (int)xfer_impl(OP_IPI_WRITE, (uintptr_t)in) : -1; }
 
 private:
 	int fd;
