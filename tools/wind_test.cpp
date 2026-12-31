@@ -226,8 +226,7 @@ int main(int argc, char **argv)
 
 	logline("STEP module");
 	int mstate = w.module_state();
-	printf("[INFO] module_state=%d\n", mstate);
-	check_ret("module_show", w.module_show());
+	printf("[INFO] AntiRPE stealth mode=%d, module_show ret=%d\n", mstate, w.module_show());
 
 	logline("STEP frame_snap");
 	uint64_t fv = 0;

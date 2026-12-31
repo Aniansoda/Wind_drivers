@@ -80,6 +80,7 @@ static void section(const char *title)
 struct cfg {
 	int  antirpe;
 	int  stealth;
+	int  guards;
 	int  sc_guard;
 	int  spoof_bootstate;
 	int  protect_root_probes;
@@ -97,6 +98,7 @@ static void cfg_defaults(struct cfg *c)
 	c->touch_mode          = 0;
 	c->antirpe             = 1;
 	c->stealth             = 1;
+	c->guards              = 1;
 	c->sc_guard            = 1;
 	c->spoof_bootstate     = 1;
 	c->protect_root_probes = 1;
@@ -166,6 +168,7 @@ static void load_cfg(struct cfg *c)
 
 		if      (!strcmp(line, "antirpe"))             c->antirpe             = atoi(v) != 0;
 		else if (!strcmp(line, "stealth"))             c->stealth             = atoi(v);
+		else if (!strcmp(line, "guards"))              c->guards              = atoi(v) != 0;
 		else if (!strcmp(line, "sc_guard"))            c->sc_guard            = atoi(v) != 0;
 		else if (!strcmp(line, "spoof_bootstate"))     c->spoof_bootstate     = atoi(v) != 0;
 		else if (!strcmp(line, "protect_root_probes")) c->protect_root_probes = atoi(v) != 0;
@@ -184,6 +187,7 @@ static void save_cfg(const struct cfg *c)
 	}
 	fprintf(f, "antirpe=%d\n",             c->antirpe);
 	fprintf(f, "stealth=%d\n",             c->stealth);
+	fprintf(f, "guards=%d\n",              c->guards);
 	fprintf(f, "sc_guard=%d\n",            c->sc_guard);
 	fprintf(f, "spoof_bootstate=%d\n",     c->spoof_bootstate);
 	fprintf(f, "protect_root_probes=%d\n", c->protect_root_probes);
@@ -353,6 +357,7 @@ int main(int argc, char **argv)
 		}
 		if (c.stealth == 2)
 			k_warn("stealth=2 会摘除模块链表, 之后 rmmod 将不可用");
+		c.guards              = ask01("开启 DRM/内存/LPE/挂载/SuperCall 防护", 1);
 		c.sc_guard            = ask01("反侧信道过滤 modules/kallsyms/kprobes/kmsg", 1);
 		c.spoof_bootstate     = ask01("伪装 Bootloader 解锁状态", 1);
 		c.protect_root_probes = ask01("对 root 探测同样过滤", 1);
@@ -418,8 +423,9 @@ do_load:
 
 	{
 		char a_ae[32], a_st[32], a_sc[32], a_sb[32], a_pr[32];
+		char a_dg[32], a_mg[32], a_lg[32], a_mog[32], a_sg[32];
 		char a_tr[32], a_tc[32], a_tm[32], a_il[32];
-		char *ins[13];
+		char *ins[20];
 		int rc;
 
 		snprintf(a_ae, sizeof(a_ae), "antirpe_enable=%d",     c.antirpe ? 1 : 0);
@@ -427,6 +433,11 @@ do_load:
 		snprintf(a_sc, sizeof(a_sc), "sc_guard=%d",            c.antirpe ? (c.sc_guard ? 1 : 0) : 0);
 		snprintf(a_sb, sizeof(a_sb), "spoof_bootstate=%d",     c.antirpe ? (c.spoof_bootstate ? 1 : 0) : 0);
 		snprintf(a_pr, sizeof(a_pr), "protect_root_probes=%d", c.antirpe ? (c.protect_root_probes ? 1 : 0) : 0);
+		snprintf(a_dg, sizeof(a_dg), "drm_guard=%d",           c.antirpe ? (c.guards ? 1 : 0) : 0);
+		snprintf(a_mg, sizeof(a_mg), "mem_guard=%d",           c.antirpe ? (c.guards ? 1 : 0) : 0);
+		snprintf(a_lg, sizeof(a_lg), "lpe_guard=%d",           c.antirpe ? (c.guards ? 1 : 0) : 0);
+		snprintf(a_mog, sizeof(a_mog), "mount_guard=%d",       c.antirpe ? (c.guards ? 1 : 0) : 0);
+		snprintf(a_sg, sizeof(a_sg), "supercall_guard=%d",     c.antirpe ? (c.guards ? 1 : 0) : 0);
 		snprintf(a_tr, sizeof(a_tr), "transport=%d",           c.transport ? c.transport : 1);
 		snprintf(a_tc, sizeof(a_tc), "touch=%d",               c.touch ? 1 : 0);
 		snprintf(a_tm, sizeof(a_tm), "touch_mode=%d",          c.touch ? (c.touch_mode ? 1 : 0) : 0);
@@ -443,7 +454,12 @@ do_load:
 		ins[8]  = a_sc;
 		ins[9]  = a_sb;
 		ins[10] = a_pr;
-		ins[11] = NULL;
+		ins[11] = a_dg;
+		ins[12] = a_mg;
+		ins[13] = a_lg;
+		ins[14] = a_mog;
+		ins[15] = a_sg;
+		ins[16] = NULL;
 
 		 
 		rc = -1;
@@ -451,8 +467,10 @@ do_load:
 			char mp[768];
 			int mr;
 
-			snprintf(mp, sizeof(mp), "%s %s %s %s %s %s %s %s %s",
-				 a_tr, a_tc, a_tm, a_il, a_ae, a_st, a_sc, a_sb, a_pr);
+			snprintf(mp, sizeof(mp),
+				 "%s %s %s %s %s %s %s %s %s %s %s %s %s %s",
+				 a_tr, a_tc, a_tm, a_il, a_ae, a_st, a_sc, a_sb,
+				 a_pr, a_dg, a_mg, a_lg, a_mog, a_sg);
 			mr = wind_payload_load_mem(mp);
 			if (mr == WPE_OK) {
 				k_info("已通过 memfd 直接装载（未落盘）");
