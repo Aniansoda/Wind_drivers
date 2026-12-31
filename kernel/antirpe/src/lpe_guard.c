@@ -17,6 +17,7 @@
 #include "antirpe_sc.h"
 #include "antirpe_lpe_guard.h"
 #include "antirpe_syscall.h"
+#include "sym.h"
 
 #define AR_MAX_PROC_SNAPSHOT   (1024UL * 1024)
 #define AR_MAX_KALLSYMS_SNAP   (32UL * 1024 * 1024)
@@ -38,7 +39,7 @@ static int read_raw_snapshot(struct file *wrapped_file, size_t max_bytes,
 	size_t total = 0;
 	loff_t pos = 0;
 
-	raw = dentry_open(&wrapped_file->f_path, O_RDONLY, current_cred());
+	raw = wind_dentry_open(&wrapped_file->f_path, O_RDONLY, current_cred());
 	if (IS_ERR(raw))
 		return PTR_ERR(raw);
 
@@ -65,7 +66,7 @@ static int read_raw_snapshot(struct file *wrapped_file, size_t max_bytes,
 			buf = nbuf;
 			cap = ncap;
 		}
-		n = kernel_read(raw, buf + total, min_t(size_t, cap - total, 4096), &pos);
+		n = wind_kernel_read(raw, buf + total, min_t(size_t, cap - total, 4096), &pos);
 		if (n < 0) {
 			vfree(buf);
 			fput(raw);
@@ -342,11 +343,11 @@ static void kcore_parse_phdrs_locked(struct file *file, struct kcore_priv *kp)
 	int i;
 
 	kp->parsed = true;
-	raw = dentry_open(&file->f_path, O_RDONLY, current_cred());
+	raw = wind_dentry_open(&file->f_path, O_RDONLY, current_cred());
 	if (IS_ERR(raw))
 		return;
 
-	if (kernel_read(raw, &ehdr, sizeof(ehdr), &pos) != sizeof(ehdr))
+	if (wind_kernel_read(raw, &ehdr, sizeof(ehdr), &pos) != sizeof(ehdr))
 		goto out;
 	if (memcmp(ehdr.e_ident, ELFMAG, SELFMAG) != 0 ||
 	    ehdr.e_ident[EI_CLASS] != ELFCLASS64)
@@ -356,7 +357,7 @@ static void kcore_parse_phdrs_locked(struct file *file, struct kcore_priv *kp)
 	for (i = 0; i < ehdr.e_phnum && kp->seg_count < AR_MAX_KCORE_PHDRS; i++) {
 		Elf64_Phdr ph;
 
-		if (kernel_read(raw, &ph, sizeof(ph), &pos) != sizeof(ph))
+		if (wind_kernel_read(raw, &ph, sizeof(ph), &pos) != sizeof(ph))
 			break;
 		if (ph.p_type == PT_LOAD && ph.p_filesz > 0) {
 			kp->segs[kp->seg_count].p_offset = ph.p_offset;
@@ -655,7 +656,7 @@ int antirpe_lpe_init(void)
 		return 0;
 
 	if (g_ar_cfg.pmicwd_honeypot) {
-		struct file *existing = filp_open("/proc/pmicwd", O_RDONLY, 0);
+		struct file *existing = wind_filp_open("/proc/pmicwd", O_RDONLY, 0);
 
 		if (IS_ERR(existing))
 			pmicwd_honeypot_pde = proc_create("pmicwd", 0644, NULL,

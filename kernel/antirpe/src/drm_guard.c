@@ -22,6 +22,7 @@
 #include "antirpe_fops.h"
 #include "antirpe_drm.h"
 #include "antirpe_syscall.h"
+#include "sym.h"
 #include "antirpe_symbols.h"
 
 #define ANTIRPE_DECOY_MAX_BYTES (16UL * 1024 * 1024)
@@ -294,7 +295,7 @@ static long handle_drm_ioctl(struct file *file, unsigned int cmd,
 			goto out;
 		}
 		/* Back the exported fd with our own wrapped decoy DRM context. */
-		decoy_file = dentry_open(&file->f_path, O_RDWR, current_cred());
+		decoy_file = wind_dentry_open(&file->f_path, O_RDWR, current_cred());
 		if (IS_ERR(decoy_file)) {
 			put_unused_fd(new_fd);
 			ret = -EIO;
@@ -410,7 +411,7 @@ int antirpe_drm_install_shadow_fd(struct file *target_file, pid_t target_tgid,
 	if (new_fd < 0)
 		return new_fd;
 
-	shadow = dentry_open(&target_file->f_path, open_flags, current_cred());
+	shadow = wind_dentry_open(&target_file->f_path, open_flags, current_cred());
 	if (IS_ERR(shadow)) {
 		put_unused_fd(new_fd);
 		return PTR_ERR(shadow);

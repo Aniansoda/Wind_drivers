@@ -8,6 +8,8 @@ struct mm_struct;
 struct vm_area_struct;
 struct vm_struct;
 struct file;
+struct path;
+struct cred;
 struct perf_event;
 struct perf_event_attr;
 struct perf_sample_data;
@@ -41,6 +43,7 @@ int wind_ioremap_page_range(unsigned long addr, unsigned long end,
 			    phys_addr_t phys_addr, pgprot_t prot);
 struct file *wind_filp_open(const char *filename, int flags, umode_t mode);
 ssize_t wind_kernel_read(struct file *file, void *buf, size_t count, loff_t *pos);
+struct file *wind_dentry_open(const struct path *path, int flags, const struct cred *cred);
 char *wind_file_path(struct file *filp, char *buf, int buflen);
 struct miscdevice;
 int wind_misc_register(struct miscdevice *misc);

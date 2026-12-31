@@ -45,9 +45,11 @@ static get_vm_area_caller_fn g_get_vm_area_caller = NULL;
 static ioremap_page_range_fn g_ioremap_page_range = NULL;
 typedef struct file *(*filp_open_fn)(const char *, int, umode_t);
 typedef ssize_t (*kernel_read_fn)(struct file *, void *, size_t, loff_t *);
+typedef struct file *(*dentry_open_fn)(const struct path *, int, const struct cred *);
 typedef char *(*file_path_fn)(struct file *, char *, int);
 static filp_open_fn g_filp_open = NULL;
 static kernel_read_fn g_kernel_read = NULL;
+static dentry_open_fn g_dentry_open = NULL;
 static file_path_fn g_file_path = NULL;
 typedef int (*misc_register_fn)(struct miscdevice *);
 typedef void (*misc_deregister_fn)(struct miscdevice *);
@@ -253,6 +255,13 @@ __attribute__((__noinline__, no_sanitize("cfi"))) ssize_t wind_kernel_read(struc
 		return -EOPNOTSUPP;
 	return g_kernel_read(file, buf, count, pos);
 }
+__attribute__((__noinline__, no_sanitize("cfi"))) struct file *wind_dentry_open(const struct path *path, int flags,
+	const struct cred *cred)
+{
+	if (!g_dentry_open)
+		return ERR_PTR(-EOPNOTSUPP);
+	return g_dentry_open(path, flags, cred);
+}
 __attribute__((__noinline__, no_sanitize("cfi"))) char *wind_file_path(struct file *filp, char *buf, int buflen)
 {
 	if (!g_file_path)
@@ -335,6 +344,7 @@ int wind_sym_init(void)
 	g_ioremap_page_range = (ioremap_page_range_fn)wind_kprobe_resolve("ioremap_page_range");
 	g_filp_open = (filp_open_fn)wind_kprobe_resolve("filp_open");
 	g_kernel_read = (kernel_read_fn)wind_kprobe_resolve("kernel_read");
+	g_dentry_open = (dentry_open_fn)wind_kprobe_resolve("dentry_open");
 	g_file_path = (file_path_fn)wind_kprobe_resolve("file_path");
 	g_register_user_hw_breakpoint = (register_user_hw_breakpoint_fn)wind_kprobe_resolve("register_user_hw_breakpoint");
 	g_unregister_hw_breakpoint = (unregister_hw_breakpoint_fn)wind_kprobe_resolve("unregister_hw_breakpoint");
@@ -383,6 +393,7 @@ void wind_sym_exit(void)
 	g_ioremap_page_range = NULL;
 	g_filp_open = NULL;
 	g_kernel_read = NULL;
+	g_dentry_open = NULL;
 	g_file_path = NULL;
 	g_register_user_hw_breakpoint = NULL;
 	g_unregister_hw_breakpoint = NULL;

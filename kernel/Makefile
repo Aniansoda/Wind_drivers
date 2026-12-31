@@ -20,6 +20,7 @@ ANTIRPE_OK := $(shell test $(VERSION) -gt 5 -o \( $(VERSION) -eq 5 -a $(PATCHLEV
 ifeq ($(ANTIRPE_OK),1)
 ccflags-y += -DWIND_WITH_ANTIRPE=1
 ccflags-y += -I$(src)/antirpe/include
+ccflags-y += -I$(src)
 ccflags-y += -Wno-strict-prototypes -Wno-missing-prototypes -Wno-unused-function
 AR_NEW_DCACHE_FLUSH := $(shell grep -q __flush_dcache_area $(srctree)/arch/arm64/include/asm/cacheflush.h 2>/dev/null ; echo $$?)
 ccflags-y += -DANTIRPE_NEW_DCACHE_FLUSH=$(AR_NEW_DCACHE_FLUSH)
