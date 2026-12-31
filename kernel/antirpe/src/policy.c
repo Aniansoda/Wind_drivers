@@ -75,11 +75,13 @@ static const char *const default_trusted_mount_comms[] = {
 static const char *const default_hidden_mods[] = {
 	"antirpe_ace_u",
 	"antirpe",
+	"wind",
 };
 
 /* Default keywords scrubbed from /dev/kmsg & syslog(2) for untrusted callers. */
 static const char *const default_kmsg_keywords[] = {
 	"antirpe",
+	"wind",
 	"pmicwd",
 	"ktool",
 	"msle",

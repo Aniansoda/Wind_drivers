@@ -342,6 +342,7 @@ int antirpe_sc_filter_bootconfig(const char *src, size_t src_len,
 static bool drop_mountinfo_line(const char *line, size_t len)
 {
 	if (antirpe_ci_contains(line, len, "antirpe") ||
+	    antirpe_ci_contains(line, len, "wind") ||
 	    antirpe_ci_contains(line, len, "ksu") ||
 	    antirpe_ci_contains(line, len, "susfs") ||
 	    antirpe_ci_contains(line, len, "magisk"))
