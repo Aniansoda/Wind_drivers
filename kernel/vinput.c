@@ -10,11 +10,7 @@
 
 #define WIND_VINPUT_MAX_SLOTS 10
 
-/*
- * 参考实现是接管系统 input_dev（在 sensorsservice/触摸驱动上挂），
- * 这里做成独立虚拟设备：自建 input_dev，只上报我们注入的点。
- * 好处是不碰厂商驱动、不依赖具体机型；代价是目标应用需要能看到该设备。
- */
+ 
 
 static struct input_dev *g_vdev;
 static int g_slots;

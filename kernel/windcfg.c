@@ -7,37 +7,27 @@
 #include <linux/pid.h>
 #include <linux/rcupdate.h>
 #include "windcfg.h"
-#include "ace.h"
-#include "kgsl.h"
+
 extern int hide_file(const char *path);
 extern int hide_process(pid_t pid);
-static bool cfg_hide_driver = true;
+
 static bool cfg_hide_pid = true;
-static bool cfg_hide_gpu = true;
 static bool cfg_oppo_backdoor = true;
-static bool cfg_force_load = true;
-static char *cfg_ko_path = "/data/local/tmp/wind.ko";
 static char *cfg_oppo_procs = "oplus_mem,oplus_nvme,oplus_health,oplus_vooc,"
 			      "hmbird_pid,hmbird_tgid,hbp_pid,onepower";
-module_param_named(hide_driver, cfg_hide_driver, bool, 0444);
 module_param_named(hide_pid, cfg_hide_pid, bool, 0444);
-module_param_named(hide_gpu, cfg_hide_gpu, bool, 0444);
 module_param_named(oppo_backdoor, cfg_oppo_backdoor, bool, 0444);
-module_param_named(force_load, cfg_force_load, bool, 0444);
-module_param_named(ko_path, cfg_ko_path, charp, 0444);
 module_param_named(oppo_procs, cfg_oppo_procs, charp, 0444);
-static bool  g_gpu_hooked;
+
 static pid_t g_bound_tgid;
-bool windcfg_hide_driver_on(void)
-{
-	return cfg_hide_driver;
-}
+
 static const char *const g_wind_keep_pids[] = {
 	"system_server", "zygote", "zygote64", "surfaceflinger", "installd",
 	"servicemanager", "vold", "netd", "fingerprintd", "idmap2d",
 	"android.hardware.biometrics.fingerprint", "sensors", "sensorservice",
 	"vendor.qti.hardware.display", "oplus.sensor",
 };
+
 static const char *windcfg_pid_comm(pid_t tgid)
 {
 	struct task_struct *t;
@@ -49,11 +39,13 @@ static const char *windcfg_pid_comm(pid_t tgid)
 	rcu_read_unlock();
 	return c;
 }
+
 static bool windcfg_pid_protected(pid_t tgid)
 {
 	struct task_struct *t;
 	bool hit = false;
 	unsigned int i;
+
 	rcu_read_lock();
 	t = pid_task(find_vpid(tgid), PIDTYPE_PID);
 	if (t) {
@@ -67,9 +59,11 @@ static bool windcfg_pid_protected(pid_t tgid)
 	rcu_read_unlock();
 	return hit;
 }
+
 void windcfg_bind_pid(pid_t tgid)
 {
 	int ret;
+
 	if (tgid <= 1)
 		return;
 	if (tgid == task_tgid_vnr(current)) {
@@ -85,32 +79,21 @@ void windcfg_bind_pid(pid_t tgid)
 			pr_warn("[wind-cfg] tgid=%d(%s) 是系统关键进程, 只绑定不隐藏\n",
 				tgid, windcfg_pid_comm(tgid));
 		g_bound_tgid = tgid;
-		ace_set_pid((u32)tgid);
 		return;
 	}
 	g_bound_tgid = tgid;
-	ret = ace_set_pid((u32)tgid);
-	pr_info("[wind-cfg] bind tgid=%d ace=%d\n", tgid, ret);
+	pr_info("[wind-cfg] bind tgid=%d\n", tgid);
 	if (cfg_hide_pid) {
 		ret = hide_process(tgid);
 		pr_info("[wind-cfg] hide_process(%d)=%d\n", tgid, ret);
 	}
-	if (cfg_hide_gpu) {
-		if (!g_gpu_hooked) {
-			ret = kgsl_hook_install();
-			g_gpu_hooked = (ret == 0);
-			pr_info("[wind-cfg] kgsl_hook_install=%d\n", ret);
-		}
-		if (g_gpu_hooked) {
-			ret = kgsl_hide_pid(tgid);
-			pr_info("[wind-cfg] kgsl_hide_pid(%d)=%d\n", tgid, ret);
-		}
-	}
 }
+
 static void windcfg_hide_oppo_procs(void)
 {
 	char *buf, *p, *tok;
 	int cnt = 0;
+
 	if (!cfg_oppo_backdoor || !cfg_oppo_procs || !cfg_oppo_procs[0])
 		return;
 	buf = kstrdup(cfg_oppo_procs, GFP_KERNEL);
@@ -122,6 +105,7 @@ static void windcfg_hide_oppo_procs(void)
 	while ((tok = strsep(&p, ",")) != NULL) {
 		char path[128];
 		int n;
+
 		while (*tok == ' ' || *tok == '\t')
 			tok++;
 		if (!tok[0])
@@ -135,19 +119,15 @@ static void windcfg_hide_oppo_procs(void)
 	kfree(buf);
 	pr_info("[wind-cfg] oppo proc 后门已抹掉 %d 项\n", cnt);
 }
+
 int windcfg_init(void)
 {
-	pr_info("[wind-cfg] hide_driver=%d hide_pid=%d hide_gpu=%d "
-		"oppo_backdoor=%d force_load=%d\n",
-		(int)cfg_hide_driver, (int)cfg_hide_pid, (int)cfg_hide_gpu,
-		(int)cfg_oppo_backdoor, (int)cfg_force_load);
-	if (cfg_hide_driver && cfg_ko_path && cfg_ko_path[0]) {
-		int ret = hide_file(cfg_ko_path);
-		pr_info("[wind-cfg] hide_file(%s)=%d\n", cfg_ko_path, ret);
-	}
+	pr_info("[wind-cfg] hide_pid=%d oppo_backdoor=%d\n",
+		(int)cfg_hide_pid, (int)cfg_oppo_backdoor);
 	windcfg_hide_oppo_procs();
 	return 0;
 }
+
 void windcfg_exit(void)
 {
 	g_bound_tgid = 0;

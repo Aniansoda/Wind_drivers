@@ -1,9 +1,6 @@
-/*
-ARM64 指令解码器：分支、异常与系统类。
 
-从原始指令提取 B/BL、条件分支、比较/测试分支、间接分支与返回，以及 SVC/HVC/SMC、系统提示、屏障、系统寄存器访问等编码字段。
 
-*/
+ 
 #include "arm64_decode.h"
 
 static inline enum arm64_decode_status arm64_decode_branch_immediate(uint32_t raw, struct arm64_decoded_instruction *decoded)

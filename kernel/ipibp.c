@@ -29,7 +29,7 @@ struct ipibp_point {
 static struct ipibp_point g_pts[IPIBP_MAX_POINTS];
 static struct kprobe g_dbg_kp;
 static bool g_reg;
-/* 是否真的初始化过：没初始化时 rmmod 绝不能去写调试寄存器 */
+ 
 static bool g_ipibp_inited;
 
 struct ipibp_wr {
@@ -362,7 +362,7 @@ long ipibp_control(void __user *uarg)
 
 	switch (req.action) {
 	case IPIBP_ACT_SET:
-		if (req.slot >= IPIBP_MAX_POINTS)
+		if (req.slot >= IPIBP_MAX_POINTS || !req.addr)
 			return -EINVAL;
 		g_pts[req.slot].addr = req.addr;
 		g_pts[req.slot].ctl = req.ctl ? req.ctl : IPIBP_BCR_PMC;
@@ -371,7 +371,7 @@ long ipibp_control(void __user *uarg)
 		ipibp_prime_all();
 		return ipibp_program(req.slot, true);
 	case IPIBP_ACT_ENABLE:
-		if (req.slot >= IPIBP_MAX_POINTS)
+		if (req.slot >= IPIBP_MAX_POINTS || !g_pts[req.slot].addr)
 			return -EINVAL;
 		g_pts[req.slot].on = true;
 		ipibp_prime_all();
@@ -379,13 +379,19 @@ long ipibp_control(void __user *uarg)
 	case IPIBP_ACT_DISABLE:
 		if (req.slot >= IPIBP_MAX_POINTS)
 			return -EINVAL;
+		if (!g_pts[req.slot].on && !g_pts[req.slot].addr) {
+			g_pts[req.slot].on = false;
+			return 0;
+		}
 		g_pts[req.slot].on = false;
 		return ipibp_program(req.slot, false);
 	case IPIBP_ACT_CLEAR:
 		for (i = 0; i < IPIBP_MAX_POINTS; i++) {
+			if (!g_pts[i].on && !g_pts[i].addr)
+				continue;
 			g_pts[i].on = false;
-			g_pts[i].addr = 0;
 			(void)ipibp_program(i, false);
+			g_pts[i].addr = 0;
 		}
 		return 0;
 	case IPIBP_ACT_QUERY:
@@ -434,7 +440,7 @@ void ipibp_exit(void)
 	int i;
 
 	if (!READ_ONCE(g_ipibp_inited))
-		return;		/* 本 level 从未初始化过：不碰任何调试寄存器 */
+		return;		 
 
 	WRITE_ONCE(g_reg, false);
 	if (g_dbg_kp.addr) {
@@ -442,8 +448,11 @@ void ipibp_exit(void)
 		g_dbg_kp.addr = NULL;
 	}
 	for (i = 0; i < IPIBP_MAX_POINTS; i++) {
+		if (!g_pts[i].on && !g_pts[i].addr)
+			continue;
 		g_pts[i].on = false;
 		(void)ipibp_program(i, false);
+		g_pts[i].addr = 0;
 	}
 	ipibp_unprime_all();
 	pr_info(PFX "已清理（断点寄存器与 MDSCR 全部还原）\n");

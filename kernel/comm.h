@@ -1,77 +1,59 @@
 #ifndef _COMM_H_
 #define _COMM_H_
 #include <linux/types.h>
+#include <linux/ioctl.h>
 extern bool g_wind_unloading;
-#define WIND_OP_BASE 0x574E0000
-#define WIND_HOOK_OPT 0x5744u
+#define WIND_IOC_MAGIC 0x56u
+#define WIND_IOCTL(nr) _IOWR(WIND_IOC_MAGIC, (nr), uint64_t)
 long wind_dispatch_ioctl(unsigned int cmd, unsigned long arg);
 enum OPERATIONS
 {
-	OP_BIND         = WIND_OP_BASE + 0x01,
-	OP_UNBIND       = WIND_OP_BASE + 0x02,
-	OP_READ_MEM     = WIND_OP_BASE + 0x03,
-	OP_WRITE_MEM    = WIND_OP_BASE + 0x04,
-	OP_READ_BATCH   = WIND_OP_BASE + 0x05,
-	OP_WRITE_BATCH  = WIND_OP_BASE + 0x06,
-	OP_SET_MODE     = WIND_OP_BASE + 0x07,
-	OP_MODULE_BASE  = WIND_OP_BASE + 0x08,
-	OP_HIDE_FILE    = WIND_OP_BASE + 0x09,
-	OP_HIDE_PROCESS = WIND_OP_BASE + 0x0A,
-	OP_UNHIDE_ALL   = WIND_OP_BASE + 0x0B,
-	OP_KGSL_HIDE    = WIND_OP_BASE + 0x0E,
-	OP_KGSL_HOOK    = WIND_OP_BASE + 0x0F,
-	OP_STATS              = WIND_OP_BASE + 0x33,
-	OP_ACE_SET              = WIND_OP_BASE + 0x50,
-	OP_ACE_QUERY            = WIND_OP_BASE + 0x51,
-	OP_PAGE_HOOK            = WIND_OP_BASE + 0x57,
-	OP_HOOK_VIEW            = WIND_OP_BASE + 0x58,
-	OP_PAGEHOOK_STAT        = WIND_OP_BASE + 0x59,
-	OP_MEM_ALLOC            = WIND_OP_BASE + 0x5A,
-	OP_MEM_FREE             = WIND_OP_BASE + 0x5B,
-	OP_MODULE_HIDE          = WIND_OP_BASE + 0x60,
-	OP_MODULE_SHOW          = WIND_OP_BASE + 0x61,
-	OP_MODULE_STATE         = WIND_OP_BASE + 0x62,
-	OP_DIAG                 = WIND_OP_BASE + 0x63,
-	OP_TOUCH                = WIND_OP_BASE + 0x70,
-	OP_TOUCH_STATUS         = WIND_OP_BASE + 0x71,
-	OP_KSGYRO_SETUP         = WIND_OP_BASE + 0x73,
-	OP_KSGYRO_MOTION        = WIND_OP_BASE + 0x74,
-	OP_KSGYRO_GET           = WIND_OP_BASE + 0x75,
-	OP_KSGYRO_DISABLE       = WIND_OP_BASE + 0x76,
-	OP_UDP_INIT             = WIND_OP_BASE + 0x77,
-	OP_UDP_READ             = WIND_OP_BASE + 0x78,
-	OP_UDP_STOP             = WIND_OP_BASE + 0x79,
-	OP_UXN                  = WIND_OP_BASE + 0x7A,
-	OP_IPIBP                = WIND_OP_BASE + 0x80,
-	/* 双页表断点（DPTDBG）：UXN/RO 影子页 + arm64 模拟器重放 */
-
-	OP_PT_ADD               = WIND_OP_BASE + 0x90,
-	OP_PT_DEL               = WIND_OP_BASE + 0x91,
-	OP_PT_CLEAR             = WIND_OP_BASE + 0x92,
-	OP_PT_QUERY             = WIND_OP_BASE + 0x93,
-	/* ETMDBG（硬件追踪，TRBE）：不改页表也不改调试寄存器 */
-	/* 影子页迁移 */
-	OP_GHOST_RESERVE        = WIND_OP_BASE + 0xB0,
-	OP_GHOST_WRITE          = WIND_OP_BASE + 0xB1,
-	OP_GHOST_INFO           = WIND_OP_BASE + 0xB2,
-	OP_GHOST_DESTROY        = WIND_OP_BASE + 0xB3,
-	/* 虚拟触控输入 */
-	OP_VINPUT_INIT          = WIND_OP_BASE + 0xB8,
-	OP_VINPUT_EVENT         = WIND_OP_BASE + 0xB9,
-	OP_VINPUT_ACTIVE        = WIND_OP_BASE + 0xBA,
-	/* 陀螺仪侧信道对抗（socket sendmsg 改写） */
-	/* IPI 层（按 paradise_api.h ABI 移植，0xC8..0xCD） */
-	OP_IPI_SESSION           = WIND_OP_BASE + 0xC8,
-	OP_IPI_START             = WIND_OP_BASE + 0xC9,
-	OP_IPI_STOP              = WIND_OP_BASE + 0xCA,
-	OP_IPI_STATS             = WIND_OP_BASE + 0xCB,
-	OP_IPI_READ              = WIND_OP_BASE + 0xCC,
-	OP_IPI_WRITE             = WIND_OP_BASE + 0xCD,
-
-	OP_GYRO_SCK_START       = WIND_OP_BASE + 0xC0,
-	OP_GYRO_SCK_STOP        = WIND_OP_BASE + 0xC1,
-	OP_GYRO_SCK_CFG         = WIND_OP_BASE + 0xC2,
-	OP_GYRO_SCK_STAT        = WIND_OP_BASE + 0xC3,
+	OP_BIND = WIND_IOCTL(0x01),
+	OP_UNBIND = WIND_IOCTL(0x02),
+	OP_SET_MODE = WIND_IOCTL(0x03),
+	OP_READ_MEM = WIND_IOCTL(0x04),
+	OP_WRITE_MEM = WIND_IOCTL(0x05),
+	OP_READ_BATCH = WIND_IOCTL(0x06),
+	OP_WRITE_BATCH = WIND_IOCTL(0x07),
+	OP_MODULE_BASE = WIND_IOCTL(0x08),
+	OP_STATS = WIND_IOCTL(0x09),
+	OP_HIDE_FILE = WIND_IOCTL(0x0A),
+	OP_HIDE_PROCESS = WIND_IOCTL(0x0B),
+	OP_UNHIDE_ALL = WIND_IOCTL(0x0C),
+	OP_KGSL_HIDE = WIND_IOCTL(0x0D),
+	OP_KGSL_HOOK = WIND_IOCTL(0x0E),
+	OP_MEM_ALLOC = WIND_IOCTL(0x0F),
+	OP_MEM_FREE = WIND_IOCTL(0x10),
+	OP_MODULE_HIDE = WIND_IOCTL(0x11),
+	OP_MODULE_SHOW = WIND_IOCTL(0x12),
+	OP_MODULE_STATE = WIND_IOCTL(0x13),
+	OP_DIAG = WIND_IOCTL(0x14),
+	OP_TOUCH = WIND_IOCTL(0x15),
+	OP_TOUCH_STATUS = WIND_IOCTL(0x16),
+	OP_VINPUT_ACTIVE = WIND_IOCTL(0x17),
+	OP_GYRO_SETUP = WIND_IOCTL(0x18),
+	OP_GYRO_MOTION = WIND_IOCTL(0x19),
+	OP_GYRO_GET = WIND_IOCTL(0x1A),
+	OP_GYRO_DISABLE = WIND_IOCTL(0x1B),
+	OP_GYRO_SCK_START = WIND_IOCTL(0x1C),
+	OP_GYRO_SCK_STOP = WIND_IOCTL(0x1D),
+	OP_GYRO_SCK_CFG = WIND_IOCTL(0x1E),
+	OP_GYRO_SCK_STAT = WIND_IOCTL(0x1F),
+	OP_UDP_INIT = WIND_IOCTL(0x20),
+	OP_UDP_READ = WIND_IOCTL(0x21),
+	OP_UDP_STOP = WIND_IOCTL(0x22),
+	OP_UXN = WIND_IOCTL(0x23),
+	OP_IPIBP = WIND_IOCTL(0x24),
+	OP_PT_ADD = WIND_IOCTL(0x25),
+	OP_PT_DEL = WIND_IOCTL(0x26),
+	OP_PT_CLEAR = WIND_IOCTL(0x27),
+	OP_PT_QUERY = WIND_IOCTL(0x28),
+	OP_IPI_SESSION = WIND_IOCTL(0x29),
+	OP_IPI_START = WIND_IOCTL(0x2A),
+	OP_IPI_STOP = WIND_IOCTL(0x2B),
+	OP_IPI_STATS = WIND_IOCTL(0x2C),
+	OP_IPI_READ = WIND_IOCTL(0x2D),
+	OP_IPI_WRITE = WIND_IOCTL(0x2E)
 };
 enum READ_MODE
 {
@@ -114,91 +96,6 @@ typedef struct _WIND_NL_MSG
 	uint64_t arg;
 	int64_t  result;
 } WIND_NL_MSG, *PWIND_NL_MSG;
-#define ACE_F_MAPS     (1u << 0)
-#define ACE_F_MODS     (1u << 1)
-#define ACE_F_KSYM     (1u << 2)
-#define ACE_F_TRACERP  (1u << 3)
-#define ACE_F_FS       (1u << 4)
-#define ACE_F_COMM     (1u << 5)
-#define ACE_F_PORT     (1u << 6)
-#define ACE_F_PROP     (1u << 7)
-#define ACE_F_FD       (1u << 8)
-#define ACE_F_SMAPS    (1u << 9)
-#define ACE_F_MASK     0x3FFu
-typedef struct _ACE_STAT
-{
-	uint32_t tgid;
-	uint32_t features;
-	uint64_t maps_drop;
-	uint64_t mod_drop;
-	uint64_t ksym_drop;
-	uint64_t tracerp_hide;
-	uint64_t fs_drop;
-	uint64_t comm_drop;
-	uint64_t port_drop;
-	uint64_t smaps_drop;
-	uint64_t fd_drop;
-	uint64_t prop_hit;
-} ACE_STAT, *PACE_STAT;
-typedef struct _ACE_SET_REQUEST
-{
-	uint32_t tgid;
-	uint32_t features;
-	uint32_t verbose;
-	uint32_t inte;
-} ACE_SET_REQUEST, *PACE_SET_REQUEST;
-#define ACE_QUERY_STAT       1
-#define ACE_QUERY_FEATURES   2
-#define ACE_QUERY_PKGNAME    3
-#define ACE_PKGNAME_MAX      256
-#define PAGE_HOOK_REMOVE     0U
-#define PAGE_HOOK_INSTALL    1U
-#define PAGE_HOOK_PATCH_MAX  256U
-typedef struct _PAGE_HOOK_REQUEST
-{
-	int32_t  pid;
-	uint32_t action;
-	uint64_t address;
-	uint64_t patch_buffer;
-	uint32_t patch_size;
-	uint32_t flags;
-} PAGE_HOOK_REQUEST, *PPAGE_HOOK_REQUEST;
-#define PAGE_HOOK_VIEW_DATA  0U
-typedef struct _HOOK_VIEW_REQUEST
-{
-	int32_t  pid;
-	uint32_t view;
-	uint64_t address;
-} HOOK_VIEW_REQUEST, *PHOOK_VIEW_REQUEST;
-typedef struct _ACE_QUERY_REQUEST
-{
-	uint32_t cmd;
-	uint32_t pid;
-	uint32_t reserved0;
-	uint32_t reserved1;
-	ACE_STAT stat;
-	uint32_t features;
-	char     pkgname[ACE_PKGNAME_MAX];
-} ACE_QUERY_REQUEST, *PACE_QUERY_REQUEST;
-#define PAGEHOOK_STAT_MAX_PAGES 16
-typedef struct _PAGEHOOK_PAGE_INFO
-{
-	uint64_t va;
-	uint32_t state;
-	uint32_t pad;
-	uint64_t ifault;
-	uint64_t dfault;
-} PAGEHOOK_PAGE_INFO;
-typedef struct _PAGEHOOK_STAT
-{
-	uint32_t page_cnt;
-	uint32_t page_cnt_used;
-	uint64_t ifault;
-	uint64_t dfault;
-	uint64_t switch_cnt;
-	uint64_t view_orig;
-	PAGEHOOK_PAGE_INFO pages[PAGEHOOK_STAT_MAX_PAGES];
-} PAGEHOOK_STAT, *PPAGEHOOK_STAT;
 typedef struct _SHAREMEM_REQUEST
 {
 	int32_t  pid;
@@ -208,23 +105,15 @@ typedef struct _SHAREMEM_REQUEST
 	uint64_t caller_address;
 	uint64_t allocated_size;
 } SHAREMEM_REQUEST, *PSHAREMEM_REQUEST;
-/*
- * 这三个诊断缓冲不要在头文件里给 weak 定义。
- * weak 符号是可被抢占的，clang 会按 GOT 相对方式访问，
- * 生成 R_AARCH64_ADR_GOT_PAGE(311) / LD64_GOT_LO12_NC(312)，
- * 而模块加载器不支持 GOT 重定位：
- *   module wind: unsupported RELA relocation: 311
- * 改为普通 extern 声明，定义放 comm.c（每个符号只出现一次）。
- */
-extern char g_wind_diag_cb[192];
-extern char g_wind_diag_ph[192];
+
+ 
 extern char g_wind_diag_sm[192];
 #define WIND_DIAG_MAX 1024
 
 typedef struct _PT_REQUEST
 {
 	int32_t  tgid;
-	uint32_t kind;   /* 1=读 2=写 4=执行 */
+	uint32_t kind;    
 	uint64_t va;
 	uint64_t len;
 } PT_REQUEST, *PPT_REQUEST;
@@ -242,43 +131,7 @@ typedef struct _PT_STAT
 	uint64_t last_x0;
 } PT_STAT, *PPT_STAT;
 
-
-
-
-/* 影子页迁移请求/状态 */
-typedef struct _GHOST_REQUEST
-{
-	int32_t  tgid;
-	uint32_t pad;
-	uint64_t size;
-	uint64_t near;
-	uint64_t base;
-	uint64_t buf;
-} GHOST_REQUEST, *PGHOST_REQUEST;
-
-typedef struct _GHOST_INFO
-{
-	int32_t  active;
-	int32_t  tgid;
-	uint64_t base;
-	uint64_t size;
-	uint64_t written;
-	int32_t  status;
-	int32_t  pad;
-} GHOST_INFO, *PGHOST_INFO;
-
-/* 虚拟触控请求 */
-typedef struct _VINPUT_REQUEST
-{
-	int32_t  slots;
-	int32_t  slot;
-	int32_t  x;
-	int32_t  y;
-	int32_t  touching;
-	int32_t  pad;
-} VINPUT_REQUEST, *PVINPUT_REQUEST;
-
-
+ 
 typedef struct _GYRO_SCK_CFG
 {
 	int32_t  enable;

@@ -26,7 +26,6 @@
 #include "ks_abi.h"
 #include "udp.h"
 
-#define UDP_CAP_RING 256U
 
 static DEFINE_MUTEX(g_udp_init_lock);
 static DEFINE_SPINLOCK(g_udp_lock);
@@ -50,20 +49,22 @@ static DEFINE_PER_CPU(struct udp_cap_packet *, g_udp_scratch);
 static struct udp_cap_packet *g_udp_stage;
 static DEFINE_MUTEX(g_udp_read_lock);
 
-static uid_t udp_uid_from_pid(pid_t pid)
+static int udp_uid_from_pid(pid_t pid, uid_t *uid_out)
 {
     struct task_struct *task;
-    uid_t uid = 0;
 
-    if (pid <= 0)
-        return 0;
+    if (pid <= 0 || !uid_out)
+        return -EINVAL;
 
     rcu_read_lock();
     task = pid_task(find_vpid(pid), PIDTYPE_PID);
-    if (task)
-        uid = from_kuid(&init_user_ns, task_uid(task));
+    if (!task) {
+        rcu_read_unlock();
+        return -ESRCH;
+    }
+    *uid_out = from_kuid(&init_user_ns, task_uid(task));
     rcu_read_unlock();
-    return uid;
+    return 0;
 }
 
 static bool udp_sock_uid_ok(const struct sock *sk)
@@ -253,9 +254,9 @@ long udp_capture_init(void __user *arg)
     if (req.max_payload && req.max_payload > UDP_CAP_MAX_PAYLOAD)
         return -EINVAL;
 
-    uid = udp_uid_from_pid(req.pid);
-    if (!uid)
-        return -ESRCH;
+    ret = udp_uid_from_pid(req.pid, &uid);
+    if (ret)
+        return ret;
 
     mutex_lock(&g_udp_init_lock);
 

@@ -4,75 +4,11 @@
 
 #define ARM64_HW_TEMPLATE static inline __attribute__((always_inline)) __attribute__((unused))
 
-/*
-快速解释硬件汇编模板执行模型：
+ 
 
-1. executor leaf 根据原机器码中的 Rd/Rn/Rm/Ra，从 pt_regs 或 fp_regs 读取
-	对应的软件寄存器现场。原指令的寄存器编号只用于选择软件现场槽位，不直接
-	决定模板使用的硬件寄存器编号。
+ 
 
-2. 所有模板统一保留 input0-input4 和 output0-output4 的 void 接口，
-	直接调用时强制内联。
-	输入和输出通过指针解引用绑定为独立的扩展汇编操作数；
-	未使用的输入或输出槽由调用方传 0。
-	GPR/Q 输入和结果由编译器分配寄存器；
-	多指令块中提前写入的输出使用 early-clobber，防止覆盖尚未读取的输入或地址。
-	编译器只会为实际参与 asm 约束的操作数分配寄存器；统一保留但未被模板使用的会被优化,形参不会因此产生额外的寄存器搬运。
-	模板只按 output0-output4 的独立槽位写结果，不再依赖聚合输出结构体。
-	单个完整 Q 结果可直接把 output0 指向 fp_regs->q[rd]；已转换的双输入向量
-	模板以 128 位解引用表达式绑定 w 输入/输出约束，
-	由编译器分配 SIMD 寄存器并加载、写回完整 Q 值，
-	函数体只保留 asm volatile。
-	GPR 和 SIMD/FP 是两套独立的硬件寄存器组：v0 不占用 x0，移动 SIMD 寄存器不会释放 GPR。
-	普通 FP/Advanced SIMD 模板通过 w 约束由编译器分配寄存器；
-	临时 SIMD 固定使用 v0-v2，而不是 v8-v15，
-	因为 AAPCS64 中 v0-v7、v16-v31是 caller-saved，v8-v15 是 callee-saved，
-	使用后者可能让编译器生成 dN 保存/恢复。
-	CASP 的 W/X 操作数必须是连续寄存器对，扩展汇编没有通用约束表达这一点，
-	因此 CASP 模板固定使用 x10-x16（W 形式使用 w10-w13），并在 clobber 中完整声明这些寄存器。
-	选择 x10 以上是为了避开 x0-x9 的低号 GPR 参数和普通操作数，
-	减少内联后为满足固定寄存器而产生的搬运；这不会影响编译器对其它
-	输入输出寄存器的自由分配。
-	仅 .inst 编码模板保留固定 SIMD 寄存器。
-	`.inst` 是已经包含 Rd/Rn/Rm寄存器位域的完整机器码，
-	修改 asm 字符串中的 qN 不会修改机器码；
-	如需把q0/q1/q2 改到其它寄存器，必须同步清除并重编码对应位域，
-	再用反汇编或位域审计核对文本寄存器与机器码寄存器完全一致。
-
-3. 模板不会自动把被修改的参数寄存器同步到软件现场。结果通过 output0-output4
-	写入调用方指定目标；GPR/NZCV 等由 leaf 使用 write_gpr_or_zr()、write_gpr_or_sp()、
-	write_nzcv() 提交，完整 Q 结果可由 leaf 直接传入目标软件现场地址。
-
-4. 外层异常处理在一批模拟开始前将真实 Q0-Q31、FPCR 和 FPSR 快照到 fp_regs，
-	批处理结束后再把完整软件现场写回 CPU。模板使用受约束的 SIMD 临时寄存器，
-	不依赖调用前这些硬件寄存器中保存的架构值。
-
-5. load/store、原子、屏障等通过 memory clobber 描述内存副作用，硬件访问
-	宽度和顺序指令保持不变。分支、PC 更新及系统语义由 executor leaf
-	修改软件现场，不强行执行原始硬件指令。编码中的 immediate、lane、rotation
-	等不能由参数寄存器替换的字段仍对应独立的固定模板。
-
-模板统一以 ARM64_HW_TEMPLATE 声明，宏使用 static 和强制内联属性，禁止 naked
-和汇编内的 ret。NZCV 修改必须声明 cc，不能隐藏函数调用或省略被修改寄存器。
-PRFM 地址包装通过类型明确的 C 调用派发目标，编译器据此处理调用边界。
-取地址并通过函数指针调用的模板仍可能生成独立函数，不能保证此类调用被内联。
-
-Makefile 全局启用模板显式汇编需要的 ISA 扩展，并禁止普通 C 自动向量化；
-最低内核版本的编译工具链 Clang 12 无法识别的助记符继续使用 `.inst`，
-但是 CPU 支持直接写 `.inst`。
-
-后续向文件添加新指令时：
-使用两级注释分隔模板：
-带“========================”的标题对应五大执行器类别，
-带“----------”的标题对应大类内部的具体语义子组。
-同一类别、同一语义的模板应连续放置；
-新增模板必须归入对应分组，避免不同执行器类别或无关指令族相互穿插。
-*/
-
-
-/* ======================== 分支、异常与系统指令模板 ======================== */
-
-/* ---------- CLREX ---------- */
+ 
 
 ARM64_HW_TEMPLATE void clrex_imm0(uint64_t input0, uint64_t input1, uint64_t input2, uint64_t input3, uint64_t input4, void *output0, void *output1, void *output2, void *output3, void *output4)
 {
@@ -187,7 +123,7 @@ ARM64_HW_TEMPLATE void clrex_imm15(uint64_t input0, uint64_t input1, uint64_t in
     : "memory");
 }
 
-/* ---------- DSB ---------- */
+ 
 
 ARM64_HW_TEMPLATE void dsb_imm0(uint64_t input0, uint64_t input1, uint64_t input2, uint64_t input3, uint64_t input4, void *output0, void *output1, void *output2, void *output3, void *output4)
 {
@@ -302,7 +238,7 @@ ARM64_HW_TEMPLATE void dsb_imm15(uint64_t input0, uint64_t input1, uint64_t inpu
     : "memory");
 }
 
-/* ---------- DMB ---------- */
+ 
 
 ARM64_HW_TEMPLATE void dmb_imm0(uint64_t input0, uint64_t input1, uint64_t input2, uint64_t input3, uint64_t input4, void *output0, void *output1, void *output2, void *output3, void *output4)
 {
@@ -417,7 +353,7 @@ ARM64_HW_TEMPLATE void dmb_imm15(uint64_t input0, uint64_t input1, uint64_t inpu
     : "memory");
 }
 
-/* ---------- ISB ---------- */
+ 
 
 ARM64_HW_TEMPLATE void isb_sy(uint64_t input0, uint64_t input1, uint64_t input2, uint64_t input3, uint64_t input4, void *output0, void *output1, void *output2, void *output3, void *output4)
 {
@@ -585,7 +521,7 @@ ARM64_HW_TEMPLATE void ldursw_x(uint64_t input0, uint64_t input1, uint64_t input
     : "memory");
 }
 
-/* ---------- unprivileged GPR load ---------- */
+ 
 
 ARM64_HW_TEMPLATE void ldtrb_w(uint64_t input0, uint64_t input1, uint64_t input2, uint64_t input3, uint64_t input4, void *output0, void *output1, void *output2, void *output3, void *output4)
 {
@@ -738,7 +674,7 @@ ARM64_HW_TEMPLATE void str_x(uint64_t input0, uint64_t input1, uint64_t input2, 
     : "memory");
 }
 
-/* ---------- GPR hardware address generation ---------- */
+ 
 
 ARM64_HW_TEMPLATE void ldrb_w_base_offset(uint64_t input0, uint64_t input1, uint64_t input2, uint64_t input3, uint64_t input4, void *output0, void *output1, void *output2, void *output3, void *output4)
 {
@@ -1712,7 +1648,7 @@ ARM64_HW_TEMPLATE void add_address_sxtx(uint64_t input0, uint64_t input1, uint64
     :);
 }
 
-/* ---------- conditional select ---------- */
+ 
 
 ARM64_HW_TEMPLATE void csel_w(uint64_t input0, uint64_t input1, uint64_t input2, uint64_t input3, uint64_t input4, void *output0, void *output1, void *output2, void *output3, void *output4)
 {
@@ -1771,7 +1707,7 @@ ARM64_HW_TEMPLATE void csneg_x(uint64_t input0, uint64_t input1, uint64_t input2
     : "cc");
 }
 
-/* ---------- register extend and shift ---------- */
+ 
 
 ARM64_HW_TEMPLATE void uxtb_x_shift(uint64_t input0, uint64_t input1, uint64_t input2, uint64_t input3, uint64_t input4, void *output0, void *output1, void *output2, void *output3, void *output4)
 {
@@ -1830,7 +1766,7 @@ ARM64_HW_TEMPLATE void lslv_x_sxtx(uint64_t input0, uint64_t input1, uint64_t in
     :);
 }
 
-/* ---------- PRFM ---------- */
+ 
 
 ARM64_HW_TEMPLATE void prfm_address_offset(uint64_t input0, uint64_t input1, uint64_t input2, uint64_t input3, uint64_t input4, void *output0, void *output1, void *output2, void *output3, void *output4)
 {
@@ -2098,7 +2034,7 @@ ARM64_HW_TEMPLATE void prfm_op31(uint64_t input0, uint64_t input1, uint64_t inpu
     : "memory");
 }
 
-/* ---------- RCpc ---------- */
+ 
 
 ARM64_HW_TEMPLATE void ldapurb_w_offset(uint64_t input0, uint64_t input1, uint64_t input2, uint64_t input3, uint64_t input4, void *output0, void *output1, void *output2, void *output3, void *output4)
 {
@@ -2342,7 +2278,7 @@ ARM64_HW_TEMPLATE void ldapr_x(uint64_t input0, uint64_t input1, uint64_t input2
     : "memory");
 }
 
-/* ---------- ordered ---------- */
+ 
 
 ARM64_HW_TEMPLATE void ldlarb_w_offset(uint64_t input0, uint64_t input1, uint64_t input2, uint64_t input3, uint64_t input4, void *output0, void *output1, void *output2, void *output3, void *output4)
 {
@@ -2571,7 +2507,7 @@ ARM64_HW_TEMPLATE void stlr_x(uint64_t input0, uint64_t input1, uint64_t input2,
     : "memory");
 }
 
-/* ---------- exclusive ---------- */
+ 
 
 ARM64_HW_TEMPLATE void ldxrb_w(uint64_t input0, uint64_t input1, uint64_t input2, uint64_t input3, uint64_t input4, void *output0, void *output1, void *output2, void *output3, void *output4)
 {
@@ -2912,7 +2848,7 @@ ARM64_HW_TEMPLATE void stlxp_x_offset(uint64_t input0, uint64_t input1, uint64_t
     : "memory");
 }
 
-/* ---------- LSE RMW ---------- */
+ 
 
 ARM64_HW_TEMPLATE void ldaddb_w_offset(uint64_t input0, uint64_t input1, uint64_t input2, uint64_t input3, uint64_t input4, void *output0, void *output1, void *output2, void *output3, void *output4)
 {
@@ -4496,7 +4432,7 @@ ARM64_HW_TEMPLATE void swpal_x(uint64_t input0, uint64_t input1, uint64_t input2
     : "memory");
 }
 
-/* ---------- CAS ---------- */
+ 
 
 ARM64_HW_TEMPLATE void casb_w(uint64_t input0, uint64_t input1, uint64_t input2, uint64_t input3, uint64_t input4, void *output0, void *output1, void *output2, void *output3, void *output4)
 {
@@ -4611,7 +4547,7 @@ ARM64_HW_TEMPLATE void casal_x(uint64_t input0, uint64_t input1, uint64_t input2
     : "memory");
 }
 
-/* ---------- CASP ---------- */
+ 
 
 ARM64_HW_TEMPLATE void casp_w(uint64_t input0, uint64_t input1, uint64_t input2, uint64_t input3, uint64_t input4, void *output0, void *output1, void *output2, void *output3, void *output4)
 {
@@ -4840,7 +4776,7 @@ ARM64_HW_TEMPLATE void caspal_x_offset(uint64_t input0, uint64_t input1, uint64_
     : "x10", "x11", "x12", "x13", "x14", "x15", "x16", "memory");
 }
 
-/* ---------- FP/SIMD load ---------- */
+ 
 
 ARM64_HW_TEMPLATE void ldur_b(uint64_t input0, uint64_t input1, uint64_t input2, uint64_t input3, uint64_t input4, void *output0, void *output1, void *output2, void *output3, void *output4)
 {
@@ -4936,7 +4872,7 @@ ARM64_HW_TEMPLATE void ldr_q_literal(uint64_t input0, uint64_t input1, uint64_t 
     : "memory");
 }
 
-/* ---------- FP/SIMD single-structure load/store ---------- */
+ 
 
 ARM64_HW_TEMPLATE void ld1_b_lane(uint64_t input0, uint64_t input1, uint64_t input2, uint64_t input3, uint64_t input4, void *output0, void *output1, void *output2, void *output3, void *output4)
 {
@@ -5074,7 +5010,7 @@ ARM64_HW_TEMPLATE void str_q(uint64_t input0, uint64_t input1, uint64_t input2, 
     : "memory");
 }
 
-/* ---------- FP/SIMD address-aware load ---------- */
+ 
 
 ARM64_HW_TEMPLATE void ldr_b_base_offset(uint64_t input0, uint64_t input1, uint64_t input2, uint64_t input3, uint64_t input4, void *output0, void *output1, void *output2, void *output3, void *output4)
 {
@@ -5184,7 +5120,7 @@ ARM64_HW_TEMPLATE void ldr_q_post_index(uint64_t input0, uint64_t input1, uint64
     : "memory");
 }
 
-/* ---------- FP/SIMD address-aware store ---------- */
+ 
 
 ARM64_HW_TEMPLATE void str_b_base_offset(uint64_t input0, uint64_t input1, uint64_t input2, uint64_t input3, uint64_t input4, void *output0, void *output1, void *output2, void *output3, void *output4)
 {
@@ -5294,7 +5230,7 @@ ARM64_HW_TEMPLATE void str_q_post_index(uint64_t input0, uint64_t input1, uint64
     : "memory");
 }
 
-/* ---------- FP/SIMD register-offset load ---------- */
+ 
 
 ARM64_HW_TEMPLATE void ldr_b_register_offset_uxtw(uint64_t input0, uint64_t input1, uint64_t input2, uint64_t input3, uint64_t input4, void *output0, void *output1, void *output2, void *output3, void *output4)
 {
@@ -5437,7 +5373,7 @@ ARM64_HW_TEMPLATE void ldr_q_register_offset_sxtx(uint64_t input0, uint64_t inpu
     : "memory");
 }
 
-/* ---------- FP/SIMD register-offset store ---------- */
+ 
 
 ARM64_HW_TEMPLATE void str_b_register_offset_uxtw(uint64_t input0, uint64_t input1, uint64_t input2, uint64_t input3, uint64_t input4, void *output0, void *output1, void *output2, void *output3, void *output4)
 {
@@ -5580,7 +5516,7 @@ ARM64_HW_TEMPLATE void str_q_register_offset_sxtx(uint64_t input0, uint64_t inpu
     : "memory");
 }
 
-/* ---------- GPR pair load/store ---------- */
+ 
 
 ARM64_HW_TEMPLATE void ldnp_w(uint64_t input0, uint64_t input1, uint64_t input2, uint64_t input3, uint64_t input4, void *output0, void *output1, void *output2, void *output3, void *output4)
 {
@@ -5782,7 +5718,7 @@ ARM64_HW_TEMPLATE void stp_x_post_index(uint64_t input0, uint64_t input1, uint64
     : "memory");
 }
 
-/* ---------- FP/SIMD pair load/store ---------- */
+ 
 
 ARM64_HW_TEMPLATE void ldnp_s(uint64_t input0, uint64_t input1, uint64_t input2, uint64_t input3, uint64_t input4, void *output0, void *output1, void *output2, void *output3, void *output4)
 {
@@ -6040,9 +5976,9 @@ ARM64_HW_TEMPLATE void stp_q_post_index(uint64_t input0, uint64_t input1, uint64
     : "memory");
 }
 
-/* ======================== FP 与 Advanced SIMD 指令模板 ======================== */
+ 
 
-/* ---------- FP/AdvSIMD merge conversion ---------- */
+ 
 
 ARM64_HW_TEMPLATE void fcvt_d_s_merge(uint64_t input0, uint64_t input1, uint64_t input2, uint64_t input3, uint64_t input4, void *output0, void *output1, void *output2, void *output3, void *output4)
 {
@@ -6143,7 +6079,7 @@ ARM64_HW_TEMPLATE void uqxtn2_4s_2d_merge(uint64_t input0, uint64_t input1, uint
     : "memory");
 }
 
-/* ---------- GPR to FP ---------- */
+ 
 
 ARM64_HW_TEMPLATE void scvtf_s_w_merge(uint64_t input0, uint64_t input1, uint64_t input2, uint64_t input3, uint64_t input4, void *output0, void *output1, void *output2, void *output3, void *output4)
 {
@@ -6202,7 +6138,7 @@ ARM64_HW_TEMPLATE void ucvtf_d_x_merge(uint64_t input0, uint64_t input1, uint64_
     : "memory");
 }
 
-/* ---------- FP/AdvSIMD conversion ---------- */
+ 
 
 ARM64_HW_TEMPLATE void fcvtns_s_merge(uint64_t input0, uint64_t input1, uint64_t input2, uint64_t input3, uint64_t input4, void *output0, void *output1, void *output2, void *output3, void *output4)
 {
@@ -6636,7 +6572,7 @@ ARM64_HW_TEMPLATE void fcvtzu_2d(uint64_t input0, uint64_t input1, uint64_t inpu
     : "memory");
 }
 
-/* ---------- FP to GPR ---------- */
+ 
 
 ARM64_HW_TEMPLATE void fcvtns_w_s(uint64_t input0, uint64_t input1, uint64_t input2, uint64_t input3, uint64_t input4, void *output0, void *output1, void *output2, void *output3, void *output4)
 {
@@ -6919,7 +6855,7 @@ ARM64_HW_TEMPLATE void fcvtzu_x_d(uint64_t input0, uint64_t input1, uint64_t inp
     : "memory");
 }
 
-/* ---------- FP select ---------- */
+ 
 
 ARM64_HW_TEMPLATE void fcsel_h(uint64_t input0, uint64_t input1, uint64_t input2, uint64_t input3, uint64_t input4, void *output0, void *output1, void *output2, void *output3, void *output4)
 {
@@ -6943,7 +6879,7 @@ ARM64_HW_TEMPLATE void fcsel_d(uint64_t input0, uint64_t input1, uint64_t input2
     : "cc", "memory");
 }
 
-/* ---------- SIMD lane and scalar transfer ---------- */
+ 
 
 ARM64_HW_TEMPLATE void smov_w_b_indexed_0(uint64_t input0, uint64_t input1, uint64_t input2, uint64_t input3, uint64_t input4, void *output0, void *output1, void *output2, void *output3, void *output4)
 {
@@ -7791,7 +7727,7 @@ ARM64_HW_TEMPLATE void fmov_x_d(uint64_t input0, uint64_t input1, uint64_t input
     : "memory");
 }
 
-/* ---------- SIMD duplicate general ---------- */
+ 
 
 ARM64_HW_TEMPLATE void dup_8b(uint64_t input0, uint64_t input1, uint64_t input2, uint64_t input3, uint64_t input4, void *output0, void *output1, void *output2, void *output3, void *output4)
 {
@@ -8407,7 +8343,7 @@ ARM64_HW_TEMPLATE void dup_2d(uint64_t input0, uint64_t input1, uint64_t input2,
     : "memory");
 }
 
-/* ---------- SIMD fixed immediate templates ---------- */
+ 
 
 ARM64_HW_TEMPLATE void movi_d_imm00(uint64_t input0, uint64_t input1, uint64_t input2, uint64_t input3, uint64_t input4, void *output0, void *output1, void *output2, void *output3, void *output4)
 {
@@ -8530,7 +8466,7 @@ ARM64_HW_TEMPLATE void mvni_2s_imm12(uint64_t input0, uint64_t input1, uint64_t 
     : "memory");
 }
 
-/* ---------- SIMD RDM accumulate ---------- */
+ 
 
 ARM64_HW_TEMPLATE void sqrdmlah_4h_indexed_0(uint64_t input0, uint64_t input1, uint64_t input2, uint64_t input3, uint64_t input4, void *output0, void *output1, void *output2, void *output3, void *output4)
 {
@@ -9038,12 +8974,12 @@ ARM64_HW_TEMPLATE void sqrdmlsh_s_indexed_3_accumulate(uint64_t input0, uint64_t
     : "memory");
 }
 
-/* ---------- SIMD permute vector ---------- */
+ 
 
 ARM64_HW_TEMPLATE void uzp1_8b(uint64_t input0, uint64_t input1, uint64_t input2, uint64_t input3, uint64_t input4, void *output0, void *output1, void *output2, void *output3, void *output4)
 {
-    // "w" 分配 SIMD/FP 寄存器；"=" 表示输出；
-    // "&" 表示输出寄存器不能与输入寄存器重叠。
+    
+    
     asm volatile("uzp1 %0.8b, %1.8b, %2.8b"
     : "=w"(*(__uint128_t *)output0)
     : "w"(*(__uint128_t *)input1), "w"(*(__uint128_t *)input2)
@@ -9342,7 +9278,7 @@ ARM64_HW_TEMPLATE void zip2_2d(uint64_t input0, uint64_t input1, uint64_t input2
     : "memory");
 }
 
-/* ---------- SIMD integer accumulate vector ---------- */
+ 
 
 ARM64_HW_TEMPLATE void saba_8b_accumulate(uint64_t input0, uint64_t input1, uint64_t input2, uint64_t input3, uint64_t input4, void *output0, void *output1, void *output2, void *output3, void *output4)
 {
@@ -9516,7 +9452,7 @@ ARM64_HW_TEMPLATE void mls_4s_accumulate(uint64_t input0, uint64_t input1, uint6
     : "memory");
 }
 
-/* ---------- SIMD saturating add/sub vector ---------- */
+ 
 
 ARM64_HW_TEMPLATE void sqadd_8b(uint64_t input0, uint64_t input1, uint64_t input2, uint64_t input3, uint64_t input4, void *output0, void *output1, void *output2, void *output3, void *output4)
 {
@@ -9718,7 +9654,7 @@ ARM64_HW_TEMPLATE void uqsub_2d(uint64_t input0, uint64_t input1, uint64_t input
     : "memory");
 }
 
-/* ---------- SIMD integer compare vector ---------- */
+ 
 
 ARM64_HW_TEMPLATE void cmgt_8b(uint64_t input0, uint64_t input1, uint64_t input2, uint64_t input3, uint64_t input4, void *output0, void *output1, void *output2, void *output3, void *output4)
 {
@@ -10020,7 +9956,7 @@ ARM64_HW_TEMPLATE void cmeq_2d(uint64_t input0, uint64_t input1, uint64_t input2
     : "memory");
 }
 
-/* ---------- SIMD variable shift vector ---------- */
+ 
 
 ARM64_HW_TEMPLATE void shl_4s_imm2(uint64_t input0, uint64_t input1, uint64_t input2, uint64_t input3, uint64_t input4, void *output0, void *output1, void *output2, void *output3, void *output4)
 {
@@ -10080,7 +10016,7 @@ ARM64_HW_TEMPLATE void sshl_2d(uint64_t input0, uint64_t input1, uint64_t input2
     : "memory");
 }
 
-/* ---------- SIMD extract ---------- */
+ 
 
 ARM64_HW_TEMPLATE void ext_8b_offset_0(uint64_t input0, uint64_t input1, uint64_t input2, uint64_t input3, uint64_t input4, void *output0, void *output1, void *output2, void *output3, void *output4)
 {
@@ -10602,7 +10538,7 @@ ARM64_HW_TEMPLATE void uqrshl_2d(uint64_t input0, uint64_t input1, uint64_t inpu
     : "memory");
 }
 
-/* ---------- SIMD integer add/sub vector ---------- */
+ 
 
 ARM64_HW_TEMPLATE void add_8b(uint64_t input0, uint64_t input1, uint64_t input2, uint64_t input3, uint64_t input4, void *output0, void *output1, void *output2, void *output3, void *output4)
 {
@@ -10754,7 +10690,7 @@ ARM64_HW_TEMPLATE void sub_2d(uint64_t input0, uint64_t input1, uint64_t input2,
     : "memory");
 }
 
-/* ---------- SIMD halving add/sub vector ---------- */
+ 
 
 ARM64_HW_TEMPLATE void shadd_8b(uint64_t input0, uint64_t input1, uint64_t input2, uint64_t input3, uint64_t input4, void *output0, void *output1, void *output2, void *output3, void *output4)
 {
@@ -11014,7 +10950,7 @@ ARM64_HW_TEMPLATE void uhsub_4s(uint64_t input0, uint64_t input1, uint64_t input
     : "memory");
 }
 
-/* ---------- SIMD min/max/absdiff vector ---------- */
+ 
 
 ARM64_HW_TEMPLATE void smax_8b(uint64_t input0, uint64_t input1, uint64_t input2, uint64_t input3, uint64_t input4, void *output0, void *output1, void *output2, void *output3, void *output4)
 {
@@ -11274,7 +11210,7 @@ ARM64_HW_TEMPLATE void uabd_4s(uint64_t input0, uint64_t input1, uint64_t input2
     : "memory");
 }
 
-/* ---------- SIMD multiply/pairwise vector ---------- */
+ 
 
 ARM64_HW_TEMPLATE void mul_8b(uint64_t input0, uint64_t input1, uint64_t input2, uint64_t input3, uint64_t input4, void *output0, void *output1, void *output2, void *output3, void *output4)
 {
@@ -11491,7 +11427,7 @@ ARM64_HW_TEMPLATE void uminp_4s(uint64_t input0, uint64_t input1, uint64_t input
     : "memory");
 }
 
-/* ---------- SIMD special multiply vector ---------- */
+ 
 
 ARM64_HW_TEMPLATE void sqdmulh_4h(uint64_t input0, uint64_t input1, uint64_t input2, uint64_t input3, uint64_t input4, void *output0, void *output1, void *output2, void *output3, void *output4)
 {
@@ -11566,7 +11502,7 @@ ARM64_HW_TEMPLATE void pmul_16b(uint64_t input0, uint64_t input1, uint64_t input
     : "memory");
 }
 
-/* ---------- SIMD dot/matrix accumulate ---------- */
+ 
 
 ARM64_HW_TEMPLATE void sdot_2s_accumulate(uint64_t input0, uint64_t input1, uint64_t input2, uint64_t input3, uint64_t input4, void *output0, void *output1, void *output2, void *output3, void *output4)
 {
@@ -11653,7 +11589,7 @@ ARM64_HW_TEMPLATE void ummla_4s_accumulate(uint64_t input0, uint64_t input1, uin
     : "memory");
 }
 
-/* ---------- SIMD saturating scalar ---------- */
+ 
 
 ARM64_HW_TEMPLATE void sqadd_b_scalar(uint64_t input0, uint64_t input1, uint64_t input2, uint64_t input3, uint64_t input4, void *output0, void *output1, void *output2, void *output3, void *output4)
 {
@@ -11887,7 +11823,7 @@ ARM64_HW_TEMPLATE void uqrshl_d_scalar(uint64_t input0, uint64_t input1, uint64_
     : "memory");
 }
 
-/* ---------- SIMD integer scalar ---------- */
+ 
 
 ARM64_HW_TEMPLATE void sqdmulh_h_scalar(uint64_t input0, uint64_t input1, uint64_t input2, uint64_t input3, uint64_t input4, void *output0, void *output1, void *output2, void *output3, void *output4)
 {
@@ -12002,7 +11938,7 @@ ARM64_HW_TEMPLATE void cmeq_d_scalar(uint64_t input0, uint64_t input1, uint64_t 
     : "memory");
 }
 
-/* ---------- SIMD FP scalar ---------- */
+ 
 
 ARM64_HW_TEMPLATE void fmulx_h_scalar(uint64_t input0, uint64_t input1, uint64_t input2, uint64_t input3, uint64_t input4, void *output0, void *output1, void *output2, void *output3, void *output4)
 {
@@ -12202,7 +12138,7 @@ ARM64_HW_TEMPLATE void facgt_d_scalar(uint64_t input0, uint64_t input1, uint64_t
     : "memory");
 }
 
-/* ---------- SIMD indexed dot accumulate ---------- */
+ 
 
 ARM64_HW_TEMPLATE void sudot_2s_indexed_0_accumulate(uint64_t input0, uint64_t input1, uint64_t input2, uint64_t input3, uint64_t input4, void *output0, void *output1, void *output2, void *output3, void *output4)
 {
@@ -12457,7 +12393,7 @@ ARM64_HW_TEMPLATE void udot_4s_indexed_3_accumulate(uint64_t input0, uint64_t in
     : "memory");
 }
 
-/* ---------- SIMD FP widening/complex/indexed ---------- */
+ 
 
 ARM64_HW_TEMPLATE void fmlal_2s_accumulate(uint64_t input0, uint64_t input1, uint64_t input2, uint64_t input3, uint64_t input4, void *output0, void *output1, void *output2, void *output3, void *output4)
 {
@@ -14200,7 +14136,7 @@ ARM64_HW_TEMPLATE void fmulx_d_indexed_1(uint64_t input0, uint64_t input1, uint6
     : "memory");
 }
 
-/* ---------- SIMD BFMLAL accumulate ---------- */
+ 
 
 ARM64_HW_TEMPLATE void bfmlalb_indexed_0_accumulate(uint64_t input0, uint64_t input1, uint64_t input2, uint64_t input3, uint64_t input4, void *output0, void *output1, void *output2, void *output3, void *output4)
 {
@@ -14273,7 +14209,7 @@ ARM64_HW_TEMPLATE void bfmlalt_accumulate(uint64_t input0, uint64_t input1, uint
     : "memory");
 }
 
-/* ---------- SIMD reverse ---------- */
+ 
 
 ARM64_HW_TEMPLATE void rev64_8b(uint64_t input0, uint64_t input1, uint64_t input2, uint64_t input3, uint64_t input4, void *output0, void *output1, void *output2, void *output3, void *output4)
 {
@@ -14360,7 +14296,7 @@ ARM64_HW_TEMPLATE void rev32_8h(uint64_t input0, uint64_t input1, uint64_t input
     : "memory");
 }
 
-/* ---------- SIMD integer reduce ---------- */
+ 
 
 ARM64_HW_TEMPLATE void saddlv_h_8b(uint64_t input0, uint64_t input1, uint64_t input2, uint64_t input3, uint64_t input4, void *output0, void *output1, void *output2, void *output3, void *output4)
 {
@@ -14614,7 +14550,7 @@ ARM64_HW_TEMPLATE void uminv_s_4s(uint64_t input0, uint64_t input1, uint64_t inp
     : "memory");
 }
 
-/* ---------- SIMD narrow ---------- */
+ 
 
 ARM64_HW_TEMPLATE void xtn_8b_8h(uint64_t input0, uint64_t input1, uint64_t input2, uint64_t input3, uint64_t input4, void *output0, void *output1, void *output2, void *output3, void *output4)
 {
@@ -14765,7 +14701,7 @@ ARM64_HW_TEMPLATE void uqxtn_s_d_scalar(uint64_t input0, uint64_t input1, uint64
     : "memory");
 }
 
-/* ---------- SIMD FP special vector ---------- */
+ 
 
 ARM64_HW_TEMPLATE void famax_4h(uint64_t input0, uint64_t input1, uint64_t input2, uint64_t input3, uint64_t input4, void *output0, void *output1, void *output2, void *output3, void *output4)
 {
@@ -14875,7 +14811,7 @@ ARM64_HW_TEMPLATE void fscale_2d(uint64_t input0, uint64_t input1, uint64_t inpu
     : "v0", "v1", "v2", "memory");
 }
 
-/* ---------- SIMD FP unary vector ---------- */
+ 
 
 ARM64_HW_TEMPLATE void fabs_4h(uint64_t input0, uint64_t input1, uint64_t input2, uint64_t input3, uint64_t input4, void *output0, void *output1, void *output2, void *output3, void *output4)
 {
@@ -14992,7 +14928,7 @@ ARM64_HW_TEMPLATE void fsqrt_2d(uint64_t input0, uint64_t input1, uint64_t input
     : "memory");
 }
 
-/* ---------- SIMD FP binary vector ---------- */
+ 
 
 ARM64_HW_TEMPLATE void fmaxnm_4h(uint64_t input0, uint64_t input1, uint64_t input2, uint64_t input3, uint64_t input4, void *output0, void *output1, void *output2, void *output3, void *output4)
 {
@@ -15786,7 +15722,7 @@ ARM64_HW_TEMPLATE void fminp_2d(uint64_t input0, uint64_t input1, uint64_t input
     : "memory");
 }
 
-/* ---------- SIMD FP compare zero ---------- */
+ 
 
 ARM64_HW_TEMPLATE void fcmgt_h_scalar_zero(uint64_t input0, uint64_t input1, uint64_t input2, uint64_t input3, uint64_t input4, void *output0, void *output1, void *output2, void *output3, void *output4)
 {
@@ -16073,7 +16009,7 @@ ARM64_HW_TEMPLATE void fcmle_2d_zero(uint64_t input0, uint64_t input1, uint64_t 
     : "memory");
 }
 
-/* ---------- SIMD FP reduce ---------- */
+ 
 
 ARM64_HW_TEMPLATE void fmaxnmv_h_4h(uint64_t input0, uint64_t input1, uint64_t input2, uint64_t input3, uint64_t input4, void *output0, void *output1, void *output2, void *output3, void *output4)
 {
@@ -16118,7 +16054,7 @@ ARM64_HW_TEMPLATE void faddp_s_2s(uint64_t input0, uint64_t input1, uint64_t inp
     : "memory");
 }
 
-/* ---------- SIMD logical ---------- */
+ 
 ARM64_HW_TEMPLATE void and_8b(uint64_t input0, uint64_t input1, uint64_t input2, uint64_t input3, uint64_t input4, void *output0, void *output1, void *output2, void *output3, void *output4)
 {
     asm volatile("and %0.8b, %1.8b, %2.8b"
@@ -16232,7 +16168,7 @@ ARM64_HW_TEMPLATE void bif_16b_accumulate(uint64_t input0, uint64_t input1, uint
     : "memory");
 }
 
-/* ---------- Scalar FP binary ---------- */
+ 
 
 ARM64_HW_TEMPLATE void fmul_h(uint64_t input0, uint64_t input1, uint64_t input2, uint64_t input3, uint64_t input4, void *output0, void *output1, void *output2, void *output3, void *output4)
 {
@@ -16424,7 +16360,7 @@ ARM64_HW_TEMPLATE void fnmul_d(uint64_t input0, uint64_t input1, uint64_t input2
     : "memory");
 }
 
-/* ---------- Scalar FP unary ---------- */
+ 
 
 ARM64_HW_TEMPLATE void fmov_h(uint64_t input0, uint64_t input1, uint64_t input2, uint64_t input3, uint64_t input4, void *output0, void *output1, void *output2, void *output3, void *output4)
 {
@@ -16658,7 +16594,7 @@ ARM64_HW_TEMPLATE void frinti_d_merge(uint64_t input0, uint64_t input1, uint64_t
     : "memory");
 }
 
-/* ---------- Scalar FP ternary ---------- */
+ 
 
 ARM64_HW_TEMPLATE void fmadd_h(uint64_t input0, uint64_t input1, uint64_t input2, uint64_t input3, uint64_t input4, void *output0, void *output1, void *output2, void *output3, void *output4)
 {
@@ -16745,7 +16681,7 @@ ARM64_HW_TEMPLATE void fnmsub_d(uint64_t input0, uint64_t input1, uint64_t input
     : "memory");
 }
 
-/* ---------- Scalar FP compare ---------- */
+ 
 
 ARM64_HW_TEMPLATE void fcmp_h(uint64_t input0, uint64_t input1, uint64_t input2, uint64_t input3, uint64_t input4, void *output0, void *output1, void *output2, void *output3, void *output4)
 {
@@ -16832,9 +16768,9 @@ ARM64_HW_TEMPLATE void fcmpe_d_zero(uint64_t input0, uint64_t input1, uint64_t i
     : "cc", "memory");
 }
 
-/* ======================== 数据处理立即数指令模板 ======================== */
+ 
 
-/* ---------- move wide ---------- */
+ 
 
 ARM64_HW_TEMPLATE void movn_w(uint64_t input0, uint64_t input1, uint64_t input2, uint64_t input3, uint64_t input4, void *output0, void *output1, void *output2, void *output3, void *output4)
 {
@@ -16879,7 +16815,7 @@ ARM64_HW_TEMPLATE void movk_x(uint64_t input0, uint64_t input1, uint64_t input2,
     :);
 }
 
-/* ---------- add/sub with carry ---------- */
+ 
 
 ARM64_HW_TEMPLATE void adc_w(uint64_t input0, uint64_t input1, uint64_t input2, uint64_t input3, uint64_t input4, void *output0, void *output1, void *output2, void *output3, void *output4)
 {
@@ -16938,7 +16874,7 @@ ARM64_HW_TEMPLATE void sbcs_x(uint64_t input0, uint64_t input1, uint64_t input2,
     : "cc");
 }
 
-/* ---------- bit operations and population count ---------- */
+ 
 
 ARM64_HW_TEMPLATE void rbit_w(uint64_t input0, uint64_t input1, uint64_t input2, uint64_t input3, uint64_t input4, void *output0, void *output1, void *output2, void *output3, void *output4)
 {
@@ -17046,7 +16982,7 @@ ARM64_HW_TEMPLATE void cnt_x(uint64_t input0, uint64_t input1, uint64_t input2, 
     :);
 }
 
-/* ---------- multiply-add and absolute value ---------- */
+ 
 
 ARM64_HW_TEMPLATE void madd_w(uint64_t input0, uint64_t input1, uint64_t input2, uint64_t input3, uint64_t input4, void *output0, void *output1, void *output2, void *output3, void *output4)
 {
@@ -17133,9 +17069,9 @@ ARM64_HW_TEMPLATE void umulh(uint64_t input0, uint64_t input1, uint64_t input2, 
     :);
 }
 
-/* ---------- ADD/SUB：立即数类与寄存器类共享 ---------- */
+ 
 
-/* ---------- shifted register ---------- */
+ 
 
 ARM64_HW_TEMPLATE void add_shifted_w_lsl(uint64_t input0, uint64_t input1, uint64_t input2, uint64_t input3, uint64_t input4, void *output0, void *output1, void *output2, void *output3, void *output4)
 {
@@ -17307,7 +17243,7 @@ ARM64_HW_TEMPLATE void ccmn_al_x(uint64_t input0, uint64_t input1, uint64_t inpu
     : "cc");
 }
 
-/* ---------- 逻辑运算：立即数类与寄存器类共享 ---------- */
+ 
 
 ARM64_HW_TEMPLATE void and_w(uint64_t input0, uint64_t input1, uint64_t input2, uint64_t input3, uint64_t input4, void *output0, void *output1, void *output2, void *output3, void *output4)
 {
@@ -17422,7 +17358,7 @@ ARM64_HW_TEMPLATE void bics_x(uint64_t input0, uint64_t input1, uint64_t input2,
     : "cc");
 }
 
-/* ---------- 除法、可变移位、旋转和 CRC ---------- */
+ 
 
 ARM64_HW_TEMPLATE void udiv_w(uint64_t input0, uint64_t input1, uint64_t input2, uint64_t input3, uint64_t input4, void *output0, void *output1, void *output2, void *output3, void *output4)
 {
@@ -17565,7 +17501,7 @@ ARM64_HW_TEMPLATE void crc32cx(uint64_t input0, uint64_t input1, uint64_t input2
     :);
 }
 
-/* ---------- MIN/MAX：立即数类与寄存器类共享 ---------- */
+ 
 
 ARM64_HW_TEMPLATE void smax_w(uint64_t input0, uint64_t input1, uint64_t input2, uint64_t input3, uint64_t input4, void *output0, void *output1, void *output2, void *output3, void *output4)
 {
@@ -17624,7 +17560,7 @@ ARM64_HW_TEMPLATE void umin_x(uint64_t input0, uint64_t input1, uint64_t input2,
     : "cc");
 }
 
-/* ---------- EXTR 与位域 ---------- */
+ 
 
 ARM64_HW_TEMPLATE void extr_w(uint64_t input0, uint64_t input1, uint64_t input2, uint64_t input3, uint64_t input4, void *output0, void *output1, void *output2, void *output3, void *output4)
 {

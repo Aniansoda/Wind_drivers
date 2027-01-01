@@ -2,15 +2,15 @@
 #define _WIND_IPI_H_
 #include <linux/types.h>
 
-/* 与 paradise_api.h 逐字段一致（ABI 由 static_assert 固定） */
+ 
 struct wind_ipi_regs {
-	u64 x[31];	/* 0 */
-	u64 sp;		/* 248 */
-	u64 pc;		/* 256 */
-	u64 pstate;	/* 264 */
-	u32 valid;	/* 272 */
-	u32 is_user;	/* 276 */
-} __packed;		/* 280 */
+	u64 x[31];	 
+	u64 sp;		 
+	u64 pc;		 
+	u64 pstate;	 
+	u32 valid;	 
+	u32 is_user;	 
+} __packed;		 
 
 #define WIND_IPI_FP_SOURCE_MEMORY	0
 #define WIND_IPI_FP_SOURCE_HARDWARE	1
@@ -29,8 +29,8 @@ struct wind_ipi_fp_regs {
 } __packed;
 
 struct wind_ipi_req {
-	u32 tid;		/* 目标线程 tid */
-	u32 capacity;		/* 采样缓冲容量，0=默认 256 */
+	u32 tid;		 
+	u32 capacity;		 
 } __packed;
 
 struct wind_ipi_stats {

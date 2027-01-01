@@ -1,7 +1,7 @@
 #include <string.h>
 #include "inflate.h"
 
-/* 紧凑 DEFLATE 解码器（RFC1951），只依赖内存，不调用任何外部工具 */
+ 
 
 #define MAXBITS  15
 #define MAXLCODES 286
@@ -80,7 +80,7 @@ static int decode(struct state *s, const struct huffman *h)
 		first <<= 1;
 		code <<= 1;
 	}
-	return -10; /* 码表不完整 */
+	return -10;  
 }
 
 static int construct(struct huffman *h, const short *length, int n)
@@ -254,24 +254,24 @@ long wind_gunzip(const unsigned char *in, size_t inlen,
 		return -1;
 	if (in[0] != 0x1f || in[1] != 0x8b || in[2] != 8)
 		return -1;
-	/* 跳过 gzip 头：magic(2) cm(1) flg(1) mtime(4) xfl(1) os(1) */
+	 
 	pos = 10;
-	if (in[3] & 0x04) {            /* FEXTRA */
+	if (in[3] & 0x04) {             
 		if (pos + 2 > inlen)
 			return -1;
 		pos += 2 + (size_t)(in[pos] | (in[pos + 1] << 8));
 	}
-	if (in[3] & 0x08) {            /* FNAME */
+	if (in[3] & 0x08) {             
 		while (pos < inlen && in[pos] != 0)
 			pos++;
 		pos++;
 	}
-	if (in[3] & 0x10) {            /* FCOMMENT */
+	if (in[3] & 0x10) {             
 		while (pos < inlen && in[pos] != 0)
 			pos++;
 		pos++;
 	}
-	if (in[3] & 0x02)              /* FHCRC */
+	if (in[3] & 0x02)               
 		pos += 2;
 	if (pos >= inlen)
 		return -1;

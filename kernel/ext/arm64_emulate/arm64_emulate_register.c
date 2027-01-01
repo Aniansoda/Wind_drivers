@@ -1,10 +1,6 @@
-/*
-ARM64 指令执行器：数据处理寄存器类。
 
-emu_* 函数完成移位寄存器、扩展寄存器、加减与逻辑运算、ADC/SBC、条件选择与条件比较、除法和可变移位。
-同时覆盖 CRC、位计数与反转、最值、乘加、乘减、高位乘法及相关标志更新；w32/w64 函数区分操作数宽度。
-emu_build_register_executor() 负责按指令、宽度、条件码、移位类型和扩展类型选择具体执行函数。
-*/
+
+ 
 #include "emulate_inst.h"
 
 static inline void emu_and_shifted_register_w_lsl(struct pt_regs *regs, struct fp_regs *fp_regs, const struct arm64_executor_entry *entry)

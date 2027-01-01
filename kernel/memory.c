@@ -609,16 +609,8 @@ int wind_va_to_pa(unsigned long va, phys_addr_t *pa_out)
 	*pa_out = pa;
 	return 0;
 }
-/*
- * 内核 text 补丁的串行化。
- *
- * 一条 16 字节绝对跳转如果正被别的核取指时“写了一半”，会执行到半新半旧的
- * 指令流 → 取指异常 / 随机崩核。所以写入必须在所有核都停下来的窗口里做。
- *
- * 但 stop_machine 的回调里不能分配内存：wind_map_phys() 走 get_vm_area +
- * ioremap_page_range，会睡眠。因此把“建立可写别名 + 查页表”放在外面，
- * stop_machine 里只做 memcpy + flush。
- */
+
+ 
 #define WIND_PATCH_MAX_PAGES 4
 struct wind_patch_page {
 	struct wind_phys_map map;
@@ -682,30 +674,27 @@ static int wind_patch_apply(void *data)
 	for (i = 0; i < c->npages; i++) {
 		memcpy((u8 *)c->pg[i].map.addr + c->pg[i].off,
 		       c->pg[i].src, c->pg[i].chunk);
-		/* ic ialluis 全局失效；dc cvau 用哪个别名都指向同一物理行 */
+		 
 		wind_flush_kernel_code((void *)c->pg[i].map.addr, PAGE_SIZE);
 	}
 	return 0;
 }
 
-/*
- * stop_machine 在 GKI 里通常没有导出，直接调用会让模块加载时报
- * "Unknown symbol stop_machine"。所以运行时解析（kallsyms / kprobe 兜底），
- * 解析不到就退化成非串行写并告警 —— 至少不会让模块加载不了。
- */
+ 
 typedef int (*wind_stop_machine_fn)(int (*fn)(void *), void *data,
 				    const struct cpumask *cpus);
 static wind_stop_machine_fn g_wind_stop_machine;
 
-/*
- * stop_machine 是导出符号，直接链接即可：
- * 加载时内核填好地址，既不需要 kallsyms，也不会产生 GOT 重定位。
- * 之前用 kallsyms 解析，取不到时退化成非串行写，留下竞争窗口。
- */
+ 
 static wind_stop_machine_fn wind_stop_machine_get(void)
 {
 	g_wind_stop_machine = (wind_stop_machine_fn)&stop_machine;
 	return g_wind_stop_machine;
+}
+static noinline __attribute__((no_sanitize("cfi"))) int wind_stop_machine_call(wind_stop_machine_fn fn,
+	int (*func)(void *), void *data, const struct cpumask *cpus)
+{
+	return fn(func, data, cpus);
 }
 
 int wind_patch_kernel_text(unsigned long va, const void *buf, size_t len)
@@ -718,24 +707,21 @@ int wind_patch_kernel_text(unsigned long va, const void *buf, size_t len)
 		return -EINVAL;
 	ret = wind_patch_prepare(va, buf, len, &c);
 	if (ret) {
-		/* 中途失败要把已经建立的别名撤掉，否则泄漏 vmap */
+		 
 		wind_patch_release(&c);
 		return ret;
 	}
-	/* 所有核停在同一个同步点后再写，跨 5.4~6.18 都是 3 参数签名 */
+	 
 	sm = wind_stop_machine_get();
 	if (sm) {
-		ret = sm(wind_patch_apply, &c, NULL);
+		ret = wind_stop_machine_call(sm, wind_patch_apply, &c, NULL);
 	} else {
 		pr_warn_once("wind: 解析不到 stop_machine, text 补丁退化为非串行写\n");
 		ret = wind_patch_apply(&c);
 	}
-	/*
-	 * 原版的 hook_patch_text 在写完文本后还做两件事，我们之前漏了：
-	 *   1) 按 VA 无效化 TLB（tlbi vaale1is）—— 否则其它核仍走旧映射
-	 *   2) kick_all_cpus_sync —— 让所有核重新取指
-	 * 缺这两步时，别的核可能取到半新半旧的指令流 → 非法指令 → panic 重启。
-	 */
+	
+
+ 
 	if (!ret) {
 		flush_tlb_kernel_range(va, va + len);
 		kick_all_cpus_sync();
@@ -1707,10 +1693,9 @@ void session_bind(struct driver_session *sess, pid_t pid)
 	put_pid(pid_struct);
 	if (!task)
 		return;
-	/*
-	 * 三重存活判据：只看 task->mm 会把“正在退出”的目标也判成可用
-	 * （PF_EXITING 已置但 exit_mm 还没跑），绑定后 1ms 就失效。
-	 */
+	
+
+ 
 	if (!pid_alive(task) || (READ_ONCE(task->flags) & PF_EXITING)) {
 		put_task_struct(task);
 		return;
@@ -1725,7 +1710,7 @@ void session_bind(struct driver_session *sess, pid_t pid)
 		put_task_struct(task);
 		return;
 	}
-	/* 两份引用都还回去：本模块不长期 pin mm，每次操作由 session_get_mm 现取 */
+	 
 	wind_mmput(mm);
 	wind_mmput(mm);
 	sess->task = task;
@@ -1734,11 +1719,7 @@ void session_bind(struct driver_session *sess, pid_t pid)
 	wind_tr_cache_purge();
 }
 
-/*
- * 惰性校验 + 自愈：目标死了就地拆会话，让后续 BIND 能干净重来。
- * 注意这里不长期持有 mm：长时间 pin 住一个已死进程的 mm 会把它的整个
- * 地址空间（页表 + 所有匿名页）永久留在内存里，反复 -9 直接 OOM。
- */
+ 
 bool session_revalidate(struct driver_session *sess)
 {
 	struct task_struct *task;
@@ -1755,31 +1736,30 @@ bool session_revalidate(struct driver_session *sess)
 
 	mm = get_task_mm(task);
 	if (!mm)
-		goto dead;               /* exit_mm 已跑：地址空间没了 */
+		goto dead;                
 	if (!mmget_not_zero(mm)) {
 		wind_mmput(mm);
 		goto dead;
 	}
-	wind_mmput(mm);                  /* 放掉 mmget_not_zero 的那份，只留 get_task_mm 的 */
+	wind_mmput(mm);                   
 	if (sess->mm_pin != mm) {
 		if (sess->mm_pin)
-			wind_mmput(sess->mm_pin);   /* 放掉过期的缓存引用 */
-		sess->mm_pin = mm;              /* 接管 get_task_mm 给的那份 */
+			wind_mmput(sess->mm_pin);    
+		sess->mm_pin = mm;               
 	} else {
-		/* 还是同一个 mm：新取的那份直接还掉，继续用已有缓存引用 */
+		 
 		wind_mmput(mm);
 	}
 	return true;
 
 dead:
-	/*
-	 * 这里只判定、不拆会话：调用方（entry.c）需要先用旧的 sess->tgid
-	 * 去清各个子系统里按 pid 记死的状态，然后再 session_reset()。
-	 */
+	
+
+ 
 	return false;
 }
 
-/* 拆会话但保留结构体本身：避免与并发请求之间出现 kfree 造成的 UAF */
+ 
 void session_reset(struct driver_session *sess)
 {
 	if (!sess)

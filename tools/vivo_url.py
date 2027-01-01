@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-# -*- coding: utf-8 -*-
 """取 vivo/iQOO 开源内核源码的临时直链（令牌约 10 分钟有效）
 
 用法:

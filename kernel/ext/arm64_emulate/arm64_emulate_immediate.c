@@ -1,10 +1,6 @@
-/*
-ARM64 指令执行器：数据处理立即数类。
 
-emu_* 函数直接调用对应硬件语义模板，完成 ADR/ADRP、EXTR、加减立即数、逻辑立即数、宽立即数移动和位域操作。
-其中带 S 后缀的指令同时提交 NZCV；带 w32/w64 后缀的函数分别实现 32 位和 64 位操作数宽度。
-emu_build_immediate_executor() 负责按指令和操作数宽度选择具体执行函数。
-*/
+
+ 
 #include "emulate_inst.h"
 
 static inline void emu_adr_x(struct pt_regs *regs, struct fp_regs *fp_regs, const struct arm64_executor_entry *entry)

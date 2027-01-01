@@ -13,11 +13,8 @@
 #include "inflate.h"
 #include <unistd.h>
 #include <sys/syscall.h>
-/*
- * syscall 号按架构区分：313/319 是 x86_64 的值，
- * aarch64 上 finit_module=273、memfd_create=279。
- * 用错号会返回 ENOENT，看起来像"文件不存在"，实际是调错了系统调用。
- */
+
+ 
 #if defined(__aarch64__)
 #ifndef __NR_finit_module
 #define __NR_finit_module 273
@@ -237,7 +234,7 @@ static const struct wind_payload *pick_payload(const char *release, const char *
 
 		if (!p->kver)
 			continue;
-		/* family 必须一致：vivo 专用包只在 vivo/iQOO 机型上用 */
+		 
 		if (strcmp(p->family ? p->family : "", family ? family : ""))
 			continue;
 		if (!strcmp(p->kver, release)) {
@@ -454,12 +451,7 @@ void wind_payload_set_family(const char *fam)
 	wind_payload_family = fam ? fam : "";
 }
 
-/*
- * 不落盘加载：解压 + 改 vermagic 都在内存里完成，然后
- *   memfd_create -> write -> finit_module
- * memfd 是内存文件，不会在 /data 下留任何文件。
- * 老内核没有 finit_module 时返回 WPE_NO_SUPPORT，由调用方回退落盘。
- */
+ 
 int wind_payload_load_mem(const char *params)
 {
 	unsigned char *plain = NULL, *raw = NULL;
@@ -530,7 +522,7 @@ int wind_payload_load_mem(const char *params)
 #define __NR_memfd_create 319
 #endif
 #endif
-	fd = (int)syscall(__NR_memfd_create, "wind", 1 /* MFD_CLOEXEC */);
+	fd = (int)syscall(__NR_memfd_create, "wind", 1  );
 	if (fd < 0) {
 		free(plain);
 		return WPE_NO_SUPPORT;
@@ -585,10 +577,8 @@ int wind_payload_extract(const char *dest)
 
 		if (major_minor(release, want, sizeof(want)) != 0)
 			snprintf(want, sizeof(want), "?");
-		printf("\033[31m[+] 没有 %s 的载荷, 可用: ", want);
-		for (i = 0; i < wind_payload_cnt; i++)
-			printf("%s ", wind_payloads[i].kver);
-		printf("\033[0m\n");
+		(void)want;
+		printf("\033[31m[+] 没有匹配当前内核的载荷\033[0m\n");
 		return WPE_NO_MATCH;
 	}
 
@@ -605,9 +595,9 @@ int wind_payload_extract(const char *dest)
 	chacha20_xor(plain, plainlen, key, hit->nonce);
 	memset(key, 0, sizeof(key));
 
-	/* 载荷在 mkpayload.py 里是「先 gzip 再 ChaCha20」，所以解完密得到的是
-	 * gzip 流，不是 ELF。这里先落盘成 .gz，用 toybox gzip 解开，再读回内存
-	 * 改 vermagic。ELF 校验必须放在解压之后，否则每条 gzip 载荷都会被拒。 */
+	
+
+ 
 	if (hit->osize && hit->size != hit->osize) {
 		unsigned char *raw;
 		long got;
@@ -623,7 +613,7 @@ int wind_payload_extract(const char *dest)
 			return WPE_BAD_SIZE;
 		}
 
-		/* 内置解压：不依赖设备上的 gzip/toybox，也不落 .gz 中间文件 */
+		 
 		raw = malloc(hit->osize);
 		if (!raw) {
 			memset(plain, 0, plainlen);
@@ -647,7 +637,7 @@ int wind_payload_extract(const char *dest)
 		plainlen = (size_t)got;
 	}
 
-	/* 到这里 plain 才是最终要 insmod 的 .ko，必须是 AArch64 ELF */
+	 
 	if (plainlen < 64 || memcmp(plain, "\177ELF", 4) != 0) {
 		unsigned int a = plainlen > 0 ? plain[0] : 0;
 		unsigned int b = plainlen > 1 ? plain[1] : 0;
@@ -688,8 +678,7 @@ int wind_payload_extract(const char *dest)
 		return WPE_IO;
 	}
 
-	printf("\033[36m[+]\033[0m 载荷 \033[32m%s\033[0m → %s (%zu 字节)\n",
-	       hit->kver, dest, plainlen);
+	printf("\033[36m[+]\033[0m 载荷已解出 (%zu 字节)\n", plainlen);
 	return rc;
 }
 

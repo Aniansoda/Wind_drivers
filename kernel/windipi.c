@@ -15,7 +15,6 @@
 #include <linux/errno.h>
 #include <linux/cpumask.h>
 #include <asm/ptrace.h>
-#include <asm/irq_regs.h>
 #include <asm/thread_info.h>
 #include <asm/processor.h>
 
@@ -112,14 +111,14 @@ static void wind_ipi_fill_fp(struct wind_ipi_fp_regs *out, struct task_struct *t
 static void wind_ipi_call_fn(void *data)
 {
 	struct wind_ipi_ctx *c = data;
-	struct pt_regs *r = get_irq_regs();
+	struct pt_regs *r = task_pt_regs(current);
 
 	if (current != c->task) {
-		c->result = -ESRCH;
+		c->result = -EINVAL;
 		return;
 	}
 	if (!r || !user_mode(r)) {
-		c->result = -EAGAIN;
+		c->result = -EINVAL;
 		return;
 	}
 
@@ -143,39 +142,56 @@ static void wind_ipi_call_fn(void *data)
 	c->result = 0;
 }
 
+static int wind_ipi_pick_cpu(struct task_struct *t)
+{
+	u64 deadline = ktime_get_ns() + 50ULL * NSEC_PER_MSEC;
+
+	for (;;) {
+		int cpu1, cpu2;
+
+		if (!READ_ONCE(t->mm) || (READ_ONCE(t->flags) & PF_EXITING))
+			return -ESRCH;
+		if (READ_ONCE(t->on_cpu)) {
+			cpu1 = task_cpu(t);
+			cpu2 = task_cpu(t);
+			if (cpu1 == cpu2) {
+				if (cpu1 == raw_smp_processor_id())
+					return -EAGAIN;
+				if (cpu1 < nr_cpu_ids && cpu_online(cpu1))
+					return cpu1;
+			}
+		}
+		if (ktime_get_ns() >= deadline)
+			return -EAGAIN;
+		cond_resched();
+	}
+}
+
 static int wind_ipi_execute_one(struct task_struct *t, int op,
 				struct wind_ipi_fp_regs *out,
 				const struct wind_ipi_regs *in)
 {
 	struct wind_ipi_ctx c;
-	int cpu, ret, try;
+	int cpu, ret;
 
 	if (!t || !t->mm)
 		return -ESRCH;
 
-	for (try = 0; try < 2; try++) {
-		if (!READ_ONCE(t->on_cpu))
-			return -ESRCH;
+	cpu = wind_ipi_pick_cpu(t);
+	if (cpu < 0)
+		return cpu;
 
-		cpu = READ_ONCE(task_cpu(t));
-		if (cpu < 0 || cpu >= nr_cpu_ids || !cpu_online(cpu))
-			return -ESRCH;
+	c.task = t;
+	c.out = out;
+	c.in = in;
+	c.op = op;
+	c.result = -EINVAL;
 
-		c.task = t;
-		c.out = out;
-		c.in = in;
-		c.op = op;
-		c.result = -ESRCH;
-
-		ret = smp_call_function_single(cpu, wind_ipi_call_fn, &c, 1);
-		if (ret)
-			return -EIO;
-		if (c.result != -ESRCH)
-			return c.result;
-	}
-	return -ESRCH;
+	ret = smp_call_function_single(cpu, wind_ipi_call_fn, &c, 1);
+	if (ret)
+		return -EIO;
+	return c.result;
 }
-
 int wind_ipi_execute_on_task(struct wind_ipi_fp_regs *out)
 {
 	struct task_struct *t;
@@ -221,8 +237,9 @@ static void wind_ipi_timer_fn(struct timer_list *t)
 	bool run = false;
 
 	(void)t;
+	if (!READ_ONCE(g_ipi.running))
+		return;
 	spin_lock_irqsave(&g_ipi.stat_lock, flags);
-	g_ipi.st.attempts++;
 	if (g_ipi.pending) {
 		g_ipi.st.coalesced++;
 	} else {
@@ -248,6 +265,9 @@ static void wind_ipi_work_fn(struct work_struct *w)
 
 	(void)w;
 	r = -ESRCH;
+	spin_lock_irqsave(&g_ipi.stat_lock, flags);
+	g_ipi.st.attempts++;
+	spin_unlock_irqrestore(&g_ipi.stat_lock, flags);
 	t = READ_ONCE(g_ipi.task);
 	if (t)
 		get_task_struct(t);
@@ -263,12 +283,15 @@ static void wind_ipi_work_fn(struct work_struct *w)
 	spin_lock_irqsave(&g_ipi.stat_lock, flags);
 	if (r == 0) {
 		g_ipi.st.valid++;
-	} else if (r == -EAGAIN) {
+	} else if (r == -EINVAL) {
 		g_ipi.st.invalid++;
+	} else if (r == -EAGAIN) {
+		g_ipi.st.not_running++;
 	} else if (r == -EIO) {
 		g_ipi.st.send_errors++;
-	} else {
-		g_ipi.st.not_running++;
+	} else if (r == -ESRCH) {
+		WRITE_ONCE(g_ipi.running, 0);
+		g_ipi.st.running = 0;
 	}
 	g_ipi.pending = false;
 	spin_unlock_irqrestore(&g_ipi.stat_lock, flags);
@@ -294,6 +317,7 @@ int wind_ipi_session_create(u32 tid, u32 capacity)
 {
 	struct task_struct *t;
 	struct wind_ipi_slot *ring;
+	unsigned long flags;
 
 	if (!tid)
 		return -EINVAL;
@@ -331,17 +355,19 @@ int wind_ipi_session_create(u32 tid, u32 capacity)
 	g_ipi.written = 0;
 	g_ipi.pending = false;
 
-	spin_lock_irq(&g_ipi.stat_lock);
+	spin_lock_irqsave(&g_ipi.stat_lock, flags);
 	memset(&g_ipi.st, 0, sizeof(g_ipi.st));
 	g_ipi.st.tid = tid;
 	g_ipi.st.capacity = capacity;
-	spin_unlock_irq(&g_ipi.stat_lock);
+	spin_unlock_irqrestore(&g_ipi.stat_lock, flags);
 	mutex_unlock(&g_ipi.lock);
 	return 0;
 }
 
 int wind_ipi_session_destroy(void)
 {
+	unsigned long flags;
+
 	mutex_lock(&g_ipi.lock);
 	wind_ipi_sampler_stop_locked();
 	if (g_ipi.task) {
@@ -355,15 +381,17 @@ int wind_ipi_session_destroy(void)
 	g_ipi.head = 0;
 	g_ipi.count = 0;
 	g_ipi.written = 0;
-	spin_lock_irq(&g_ipi.stat_lock);
+	spin_lock_irqsave(&g_ipi.stat_lock, flags);
 	memset(&g_ipi.st, 0, sizeof(g_ipi.st));
-	spin_unlock_irq(&g_ipi.stat_lock);
+	spin_unlock_irqrestore(&g_ipi.stat_lock, flags);
 	mutex_unlock(&g_ipi.lock);
 	return 0;
 }
 
 int wind_ipi_sampler_start(u32 interval_us)
 {
+	unsigned long flags;
+
 	mutex_lock(&g_ipi.lock);
 	if (!g_ipi.task || !g_ipi.ring) {
 		mutex_unlock(&g_ipi.lock);
@@ -380,13 +408,13 @@ int wind_ipi_sampler_start(u32 interval_us)
 		interval_us = WIND_IPI_MAX_INTERVAL_US;
 	g_ipi.interval_us = interval_us;
 
-	spin_lock_irq(&g_ipi.stat_lock);
+	spin_lock_irqsave(&g_ipi.stat_lock, flags);
 	memset(&g_ipi.st, 0, sizeof(g_ipi.st));
 	g_ipi.st.tid = g_ipi.tid;
 	g_ipi.st.capacity = g_ipi.capacity;
 	g_ipi.pending = false;
 	g_ipi.st.running = 1;
-	spin_unlock_irq(&g_ipi.stat_lock);
+	spin_unlock_irqrestore(&g_ipi.stat_lock, flags);
 
 	WRITE_ONCE(g_ipi.running, 1);
 	mod_timer(&g_ipi.timer,

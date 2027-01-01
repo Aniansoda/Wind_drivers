@@ -69,18 +69,13 @@ struct sm_region {
 	u64    size;
 	struct page **pages;
 	unsigned int nr_pages;
-	pid_t  owner_tgid;      /* 申请这块共享页的客户端，进程死了要整块回收 */
+	pid_t  owner_tgid;       
 	int    inited;
 };
 static DEFINE_MUTEX(g_sm_lock);
 static struct sm_region g_sm_regions[SM_MAX_REGIONS];
 
-/*
- * 回收一块 region：先把两侧的 PFNMAP VMA 撤掉，再归还物理页。
- * 只 __free_page 不撤 VMA 的话，用户态那块映射还指着已经还给 buddy 的页
- * —— 谁再访问就是 UAF / 读写到别人的内存。
- * wind_unmap_in() 内部自己 mmget_not_zero/mmput，目标已死时安全返回 -ESRCH。
- */
+ 
 static void sm_region_release(struct sm_region *r)
 {
 	unsigned int k;
@@ -216,7 +211,7 @@ int sharemem_alloc(struct mm_struct *target_mm, struct mm_struct *caller_mm,
 	}
 	ret = sm_remap_in(target_mm, tva, pages, nr);
 	if (ret) {
-		/* 目标侧 VMA 已经建出来了：失败必须撤掉，否则留着指向已释放页的映射 */
+		 
 		(void)wind_unmap_in(target_mm, tva, len);
 		goto free_pages;
 	}
@@ -306,7 +301,7 @@ int sharemem_free(struct mm_struct *target_mm, u64 target_va)
 		return -ENOENT;
 	}
 	nr = tmp.nr_pages;
-	/* 撤 VMA + 归还物理页（可能睡眠，必须在锁外做） */
+	 
 	sm_region_release(&tmp);
 	pr_info("[sharemem] free va=%llx pages=%u\n",
 		(unsigned long long)(target_va & PAGE_MASK), nr);
@@ -337,11 +332,7 @@ void sharemem_release_mm(struct mm_struct *mm)
 		sm_region_release(&dead[i]);
 }
 
-/*
- * 客户端进程被杀（-9）时回收它申请的全部共享页。
- * 不做这件事：8 个槽位只进不出，第 9 次 OP_MEM_ALLOC 恒 -ENOSPC；
- * 而且每块最多 64MB 的物理页 + 两侧 VMA 会一直留在内存里。
- */
+ 
 int sharemem_release_owner(pid_t tgid)
 {
 	struct sm_region dead[SM_MAX_REGIONS];

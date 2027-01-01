@@ -1,8 +1,6 @@
-/*
-ARM64 指令解码器：Advanced SIMD 与浮点类。
 
-解析向量排列、复制、提取/插入、移位、逻辑、算术、比较、饱和、窄化、归约、点积，以及标量和向量 FP16/FP32/FP64 运算与转换。
-*/
+
+ 
 #include "arm64_decode.h"
 
 static inline uint8_t arm64_decode_simd_register_mask(enum arm64_instruction instruction)
@@ -2305,10 +2303,7 @@ static inline enum arm64_decode_status arm64_decode_simd_conversion(uint32_t raw
     }
 }
 
-/*
-所有 FP/AdvSIMD 编码签名只在本文件内匹配；成功分支直接选择具体 instruction，
-随后填写该 instruction 对应的真实操作数。
-*/
+ 
 static inline enum arm64_decode_status arm64_decode_simd_copy_vector(uint32_t raw, struct arm64_decoded_instruction *decoded)
 {
     struct arm64_decoded_instruction result = *decoded;

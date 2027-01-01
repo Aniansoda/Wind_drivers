@@ -14,14 +14,11 @@
 #include "compat.h"
 #include "comm.h"
 #include "windlic.h"
-#include "ace.h"
 #include "windcfg.h"
 #include "memory.h"
 #include "process.h"
-#include "kgsl.h"
 #include "sym.h"
 #include "ptedbg.h"
-#include "ghost.h"
 #include "vinput.h"
 #include "gyro_sck.h"
 
@@ -36,24 +33,27 @@
 #endif
 #include "ipibp.h"
 #include "windipi.h"
-#include "pagehook.h"
 #include "windanon.h"
 #include "sharemem.h"
-#include "modhide.h"
 #include "api.h"
+#include "antirpe/antirpe_bridge.h"
+
+#ifndef WIND_WITH_ANTIRPE
+int wind_ar_active(void) { return 0; }
+int wind_ar_stealth_mode(void) { return 0; }
+int wind_ar_start(void) { return 0; }
+void wind_ar_stop(void) { }
+#endif
 #include <linux/rcupdate.h>
 bool g_wind_unloading;
 static struct driver_session *g_sess;
 
 extern int  wind_hide_reap(void);
 extern void touch_release_all(void);
+extern int wind_hide_mode_get(void);
 extern int  uxn_release_pid(pid_t pid);
 
-/*
- * 目标进程退出后的连带清理：所有“按 pid 记死在全局状态里”的子系统都要收掉。
- * 不做这些的后果：触点永久按住、陀螺仪永久带偏移、ACE/隐藏把复用的 pid
- * 误算到新进程、uxn/ptedbg/sharemem 槽位只进不出（第 8/16 次起恒 -ENOSPC）。
- */
+ 
 static void wind_target_cleanup(pid_t tgid)
 {
 	if (tgid <= 0)
@@ -62,12 +62,11 @@ static void wind_target_cleanup(pid_t tgid)
 	(void)wind_pt_release_tgid(tgid);
 	(void)sharemem_release_owner(tgid);
 	(void)wind_hide_reap();
-	ace_clear_pid();
 	touch_release_all();
-	(void)ks_api_ksgyro_disable();
+	(void)gyro_api_disable();
 }
 
-/* 会话是否仍可用；目标已退出时顺手做连带清理并拆会话 */
+ 
 static bool wind_sess_ok(void)
 {
 	if (!g_sess || !g_sess->bound)
@@ -81,20 +80,12 @@ static bool wind_sess_ok(void)
 
 int wind_diag_format(char *buf, size_t len)
 {
-	extern u64 g_wind_hide_hits;
-	extern u64 g_wind_hide_calls;
-	extern u64 g_wind_hide_entry;
-	extern int g_wind_hide_probes;
-	extern int wind_hide_mode_get(void);
-	extern int wind_modhide_state(void);
 	return snprintf(buf, len,
-			"pagehook: %s\nsharemem: %s\n"
-			"hide: mode=%d probes=%d entry=%llu calls=%llu hits=%llu\n"
-			"modhide: %d\n",
-			g_wind_diag_cb, g_wind_diag_ph, g_wind_diag_sm,
-			wind_hide_mode_get(), g_wind_hide_probes,
-			g_wind_hide_entry, g_wind_hide_calls, g_wind_hide_hits,
-			wind_modhide_state());
+			"sharemem: %s\n"
+			"hide_mode: %d\n"
+			"antirpe: active=%d stealth=%d\n",
+			g_wind_diag_sm, wind_hide_mode_get(),
+			wind_ar_active(), wind_ar_stealth_mode());
 }
 static int wind_diag_get(char *buf, const struct kernel_param *kp)
 {
@@ -104,7 +95,6 @@ static int wind_diag_get(char *buf, const struct kernel_param *kp)
 	if (n < 0)
 		return n;
 	if ((size_t)n + 64u < PAGE_SIZE)
-	if ((size_t)n + 64u < PAGE_SIZE)
 		n += wind_xfer_last(buf + n, PAGE_SIZE - (size_t)n);
 	return n;
 }
@@ -113,35 +103,17 @@ static const struct kernel_param_ops wind_diag_ops = {
 };
 module_param_cb(diag, &wind_diag_ops, NULL, 0444);
 MODULE_PARM_DESC(diag, "最近一次 remove 的 PTE 还原诊断");
-/*
- * 默认 3：默认值如果是 0，insmod 之后只做了符号解析，通道/子系统全不启动，
- * 用户态 probe 直接失败 —— 表现就是“模块加载了但连不上”。
- * 现场要最小化加载时用 init_level=0/1 显式指定。
- */
 
-/*
- * 默认只做 level 1（通讯通道）。
- * level 2/3 会拉起会触碰 EL1/EL2 高危面的子系统：
- *   ipibp_init   → 写 MDSCR_EL1 / DBGBVR（EL2 默认 trap）
- *   wind_pt_init → 改 stage-1 PTE
- *   pagehook     → 改内核文本
- *   ace_init     → 注册 kretprobe（改内核文本）
- * 这些子系统本身没问题，之前会崩是因为 wind_patch_kernel_text 缺
- * TLB 无效化与跨核重新取指（已修，见 memory.c）。
- * 默认 0：只做符号解析与授权校验，不建通道、不装任何 hook。
- * 目的是让"刷入即崩"能被切成两段定位：
- *   insmod               → 只跑 sym/lic，崩就说明在这两步
- *   insmod init_level=1  → 再建通道
- *   insmod init_level=2  → 再拉 windcfg/sharemem/ipibp/pt
- *   insmod init_level=3  → 再拉 pagehook/ace
- */
-static int init_level;
+ 
+
+ 
+static int init_level = 3;
 module_param_named(init_level, init_level, int, 0444);
-static unsigned long init_skip;
+static unsigned long init_skip = 4;
 module_param_named(init_skip, init_skip, ulong, 0444);
-MODULE_PARM_DESC(init_skip, "bit0=windcfg bit1=ipibp bit2=pt bit3=ks_api");
+MODULE_PARM_DESC(init_skip, "bit1=ipibp bit2=pt(默认懒加载) bit3=ks_api");
 MODULE_PARM_DESC(init_level,
-	"初始化层级: 0=sym+lic(最小) 1=+通道 2=+cfg/sharemem/ipibp 3=全部(默认)");
+	"初始化层级: 0=仅符号解析 1=+通道 2=+cfg/sharemem/ipibp/pt 3=+ks_api/模块隐藏(默认)");
 
 static int chan_init_mark;
 module_param_named(chan_init_mark, chan_init_mark, int, 0444);
@@ -149,7 +121,7 @@ MODULE_PARM_DESC(chan_init_mark, "只读: init 执行标记（0x5A5A=driver_entr
 
 static int transport = 1;
 module_param(transport, int, 0644);
-MODULE_PARM_DESC(transport, "1=prctl hook(默认) 0=off(仅符号解析, 不建通道)");
+MODULE_PARM_DESC(transport, "1=anon inode 通道(默认) 0=off(仅符号解析, 不建通道)");
 static long handle_batch(struct driver_session *sess, unsigned long arg, bool is_write)
 {
 	BATCH_REQUEST head;
@@ -177,13 +149,13 @@ out:
 }
 static long dispatch_ioctl(unsigned int cmd, unsigned long arg)
 {
-	if (wind_lic_tick() != 0)
-		return -EACCES;
-
 	COPY_MEMORY cm;
 	MODULE_BASE mb;
 	MODE_REQUEST mode_req;
 	char name[0x100] = {0};
+
+	if (wind_lic_tick() != 0)
+		return -EACCES;
 	switch (cmd)
 	{
 	case OP_READ_MEM: case OP_WRITE_MEM:
@@ -192,13 +164,9 @@ static long dispatch_ioctl(unsigned int cmd, unsigned long arg)
 	case OP_HIDE_FILE:
 		if (!g_sess || !g_sess->bound)
 			return -ENOTCONN;
-		/*
-		 * 目标进程被 -9 / 崩溃后，task->mm 会变 NULL。旧代码把它当
-		 * 会话有效性判据，且没有任何复位路径 → 之后每个请求都是
-		 * -ENOTCONN，而唯一能救的 OP_BIND 对已死目标又返回 -ESRCH，
-		 * 用户态于是永久失联。这里就地拆会话并明确回 -ESRCH：
-		 * 客户端重新 BIND 就自愈。
-		 */
+		
+
+ 
 		if (!wind_sess_ok())
 			return -ESRCH;
 		break;
@@ -229,10 +197,9 @@ static long dispatch_ioctl(unsigned int cmd, unsigned long arg)
 	}
 	case OP_UNBIND:
 	{
-		/*
-		 * 只复位不 kfree：并发请求可能正持有 g_sess 指针，
-		 * 在这里 free 会让它们踩到已释放内存（UAF）。
-		 */
+		
+
+ 
 		if (g_sess)
 			session_reset(g_sess);
 		return 0;
@@ -299,7 +266,8 @@ static long dispatch_ioctl(unsigned int cmd, unsigned long arg)
 	case OP_HIDE_FILE:
 	{
 		char hide_path[256] = {0};
-		if (copy_from_user(hide_path, (void __user *)arg, sizeof(hide_path) - 1) != 0)
+
+		if (copy_from_user(hide_path, (void __user *)arg, sizeof(hide_path) - 1))
 			return -EFAULT;
 		return hide_file(hide_path);
 	}
@@ -308,77 +276,8 @@ static long dispatch_ioctl(unsigned int cmd, unsigned long arg)
 	case OP_UNHIDE_ALL:
 		return unhide_all();
 	case OP_KGSL_HIDE:
-		return kgsl_hide_pid((pid_t)arg);
 	case OP_KGSL_HOOK:
-		return kgsl_hook_install();
-	case OP_ACE_SET:
-		return ace_ctrl_set((const void __user *)arg);
-	case OP_ACE_QUERY:
-		return ace_ctrl_query((void __user *)arg);
-	case OP_PAGE_HOOK:
-	{
-		PAGE_HOOK_REQUEST req;
-		struct mm_struct *mm;
-		u8 *kbuf;
-		int ret;
-		if (copy_from_user(&req, (void __user *)arg, sizeof(req)))
-			return -EFAULT;
-		if (!g_sess || !g_sess->bound)
-			return -ENOTCONN;
-		if (!wind_sess_ok())
-			return -ESRCH;
-		/* 取一份带引用的 mm：目标并发退出/换绑时不会踩到已释放的 mm */
-		mm = session_get_mm(g_sess);
-		if (!mm)
-			return -ESRCH;
-		if (req.action == PAGE_HOOK_REMOVE)
-			{ ret = pagehook_remove(mm, req.address); wind_mmput(mm); return ret; }
-		if (req.action != PAGE_HOOK_INSTALL)
-			{ wind_mmput(mm); return -EINVAL; }
-		if (!req.patch_buffer || !req.patch_size ||
-		    req.patch_size > PAGE_HOOK_PATCH_MAX)
-			{ wind_mmput(mm); return -EINVAL; }
-		kbuf = kmalloc(req.patch_size, GFP_KERNEL);
-		if (!kbuf)
-			{ wind_mmput(mm); return -ENOMEM; }
-		if (copy_from_user(kbuf, (void __user *)req.patch_buffer,
-				   req.patch_size)) {
-			kfree(kbuf);
-			wind_mmput(mm);
-			return -EFAULT;
-		}
-		ret = pagehook_install(mm, req.address, kbuf, req.patch_size);
-		kfree(kbuf);
-		wind_mmput(mm);
-		return ret;
-	}
-	case OP_HOOK_VIEW:
-	{
-		HOOK_VIEW_REQUEST req;
-		struct mm_struct *mm;
-		int ret;
-
-		if (copy_from_user(&req, (void __user *)arg, sizeof(req)))
-			return -EFAULT;
-		if (!g_sess || !g_sess->bound)
-			return -ENOTCONN;
-		if (!wind_sess_ok())
-			return -ESRCH;
-		mm = session_get_mm(g_sess);
-		if (!mm)
-			return -ESRCH;
-		ret = pagehook_set_view(mm, req.address, req.view);
-		wind_mmput(mm);
-		return ret;
-	}
-	case OP_PAGEHOOK_STAT:
-	{
-		PAGEHOOK_STAT st;
-		pagehook_get_stat(&st);
-		if (copy_to_user((void __user *)arg, &st, sizeof(st)))
-			return -EFAULT;
-		return 0;
-	}
+		return -EOPNOTSUPP;
 	case OP_MEM_ALLOC:
 	{
 		SHAREMEM_REQUEST req;
@@ -449,14 +348,14 @@ static long dispatch_ioctl(unsigned int cmd, unsigned long arg)
 		return ks_api_touch((void __user *)arg);
 	case OP_TOUCH_STATUS:
 		return ks_api_touch_status((void __user *)arg);
-	case OP_KSGYRO_SETUP:
-		return ks_api_ksgyro_setup((void __user *)arg);
-	case OP_KSGYRO_MOTION:
-		return ks_api_ksgyro_motion((void __user *)arg);
-	case OP_KSGYRO_GET:
-		return ks_api_ksgyro_get((void __user *)arg);
-	case OP_KSGYRO_DISABLE:
-		return ks_api_ksgyro_disable();
+	case OP_GYRO_SETUP:
+		return gyro_api_setup((void __user *)arg);
+	case OP_GYRO_MOTION:
+		return gyro_api_motion((void __user *)arg);
+	case OP_GYRO_GET:
+		return gyro_api_get((void __user *)arg);
+	case OP_GYRO_DISABLE:
+		return gyro_api_disable();
 	case OP_UDP_INIT:
 		return ks_api_udp_init((void __user *)arg);
 	case OP_UDP_READ:
@@ -464,64 +363,95 @@ static long dispatch_ioctl(unsigned int cmd, unsigned long arg)
 	case OP_UDP_STOP:
 		return ks_api_udp_stop();
 	case OP_PT_ADD: {
-		PT_REQUEST *r = (PT_REQUEST *)arg;
+		PT_REQUEST r;
+		int pr = wind_pt_ensure();
 
-		if (!r)
+		if (pr)
+			return pr;
+		if (!arg)
 			return -EINVAL;
-		return wind_pt_add(r->tgid, r->va, r->len, r->kind);
+		if (copy_from_user(&r, (void __user *)arg, sizeof(r)))
+			return -EFAULT;
+		return wind_pt_add(r.tgid, r.va, r.len, r.kind);
 	}
 	case OP_PT_DEL: {
-		PT_REQUEST *r = (PT_REQUEST *)arg;
+		PT_REQUEST r;
 
-		if (!r)
+		if (!arg)
 			return -EINVAL;
-		return wind_pt_del(r->tgid, r->va);
+		if (copy_from_user(&r, (void __user *)arg, sizeof(r)))
+			return -EFAULT;
+		return wind_pt_del(r.tgid, r.va);
 	}
 	case OP_PT_CLEAR:
 		wind_pt_clear();
 		return 0;
 	case OP_PT_QUERY: {
-		PT_STAT *st = (PT_STAT *)arg;
+		PT_STAT st[8];
+		int n;
 
-		if (!st)
+		if (!arg)
 			return -EINVAL;
-		return wind_pt_query((struct wind_pt_stat *)st, 8);
+		n = wind_pt_query((struct wind_pt_stat *)st, 8);
+		if (n < 0)
+			return n;
+		if (copy_to_user((void __user *)arg, st, (size_t)n * sizeof(st[0])))
+			return -EFAULT;
+		return n;
 	}
 	case OP_VINPUT_ACTIVE:
 		return wind_vinput_active();
 	case OP_IPI_SESSION: {
-		struct wind_ipi_req *q = (struct wind_ipi_req *)arg;
+		struct wind_ipi_req q;
 
-		if (!q || !q->tid)
+		if (!arg)
 			return -EINVAL;
-		return wind_ipi_session_create(q->tid, q->capacity);
+		if (copy_from_user(&q, (void __user *)arg, sizeof(q)))
+			return -EFAULT;
+		if (!q.tid)
+			return -EINVAL;
+		return wind_ipi_session_create(q.tid, q.capacity);
 	}
 	case OP_IPI_START:
 		return wind_ipi_sampler_start((u32)(uintptr_t)arg);
 	case OP_IPI_STOP:
 		return wind_ipi_sampler_stop();
 	case OP_IPI_STATS: {
-		struct wind_ipi_stats *st = (struct wind_ipi_stats *)arg;
+		struct wind_ipi_stats st;
+		int r;
 
-		if (!st)
+		if (!arg)
 			return -EINVAL;
-		return wind_ipi_stats_get(st);
+		r = wind_ipi_stats_get(&st);
+		if (r)
+			return r;
+		if (copy_to_user((void __user *)arg, &st, sizeof(st)))
+			return -EFAULT;
+		return 0;
 	}
 	case OP_IPI_READ: {
-		struct wind_ipi_fp_regs *fr = (struct wind_ipi_fp_regs *)arg;
+		struct wind_ipi_fp_regs fr;
+		int r;
 
-		if (!fr)
+		if (!arg)
 			return -EINVAL;
-		return wind_ipi_read_one(fr);
+		r = wind_ipi_read_one(&fr);
+		if (r)
+			return r;
+		if (copy_to_user((void __user *)arg, &fr, sizeof(fr)))
+			return -EFAULT;
+		return 0;
 	}
 	case OP_IPI_WRITE: {
-		struct wind_ipi_fp_regs *fr = (struct wind_ipi_fp_regs *)arg;
+		struct wind_ipi_fp_regs fr;
 
-		if (!fr)
+		if (!arg)
 			return -EINVAL;
-		if (fr->valid)
-			return wind_ipi_write_fp(fr);
-		return wind_ipi_write_regs(&fr->gp);
+		if (copy_from_user(&fr, (void __user *)arg, sizeof(fr)))
+			return -EFAULT;
+		if (fr.valid)
+			return wind_ipi_write_fp(&fr);
+		return wind_ipi_write_regs(&fr.gp);
 	}
 
 	case OP_GYRO_SCK_START:
@@ -530,36 +460,38 @@ static long dispatch_ioctl(unsigned int cmd, unsigned long arg)
 		wind_gyro_sck_stop();
 		return 0;
 	case OP_GYRO_SCK_CFG: {
-		GYRO_SCK_CFG *q = (GYRO_SCK_CFG *)arg;
+		GYRO_SCK_CFG q;
+		struct wind_gyro_cfg c;
 
-		if (!q)
+		if (!arg)
 			return -EINVAL;
-		{
-			struct wind_gyro_cfg c;
-
-			memset(&c, 0, sizeof(c));
-			c.enable = q->enable;
-			c.silence = q->silence;
-			c.sx = q->sx; c.sy = q->sy; c.sz = q->sz;
-			c.ox = q->ox; c.oy = q->oy; c.oz = q->oz;
-			c.tgid = q->tgid;
-			wind_gyro_sck_set_cfg(&c);
-		}
+		if (copy_from_user(&q, (void __user *)arg, sizeof(q)))
+			return -EFAULT;
+		memset(&c, 0, sizeof(c));
+		c.enable = q.enable;
+		c.silence = q.silence;
+		c.sx = q.sx; c.sy = q.sy; c.sz = q.sz;
+		c.ox = q.ox; c.oy = q.oy; c.oz = q.oz;
+		c.tgid = q.tgid;
+		wind_gyro_sck_set_cfg(&c);
 		return 0;
 	}
 	case OP_GYRO_SCK_STAT: {
-		GYRO_SCK_STAT *out = (GYRO_SCK_STAT *)arg;
+		GYRO_SCK_STAT out;
 		struct wind_gyro_stat st;
 
-		if (!out)
+		if (!arg)
 			return -EINVAL;
+		memset(&out, 0, sizeof(out));
 		wind_gyro_sck_get_stat(&st);
-		out->on = st.on;
-		out->tgid = st.tgid;
-		out->calls = st.calls;
-		out->events = st.events;
-		out->rewritten = st.rewritten;
-		out->last_err = st.last_err;
+		out.on = st.on;
+		out.tgid = st.tgid;
+		out.calls = st.calls;
+		out.events = st.events;
+		out.rewritten = st.rewritten;
+		out.last_err = st.last_err;
+		if (copy_to_user((void __user *)arg, &out, sizeof(out)))
+			return -EFAULT;
 		return 0;
 	}
 	case OP_IPIBP:
@@ -567,11 +499,11 @@ static long dispatch_ioctl(unsigned int cmd, unsigned long arg)
 	case OP_UXN:
 		return ks_api_uxn((void __user *)arg);
 	case OP_MODULE_HIDE:
-		return wind_modhide_init();
+		return wind_ar_active() ? 0 : -EOPNOTSUPP;
 	case OP_MODULE_SHOW:
-		return wind_modhide_restore();
+		return -EOPNOTSUPP;
 	case OP_MODULE_STATE:
-		return wind_modhide_state();
+		return wind_ar_stealth_mode();
 	default:
 		return -ENOTTY;
 	}
@@ -586,16 +518,14 @@ static int __init driver_entry(void)
 
 	WRITE_ONCE(chan_init_mark, 0x5A5A);
 	wind_ipi_init();
-	/* init_level < 0：空 init，只验证“内核调用模块 init”这条路径本身是否可用 */
+	 
 	if (init_level < 0)
 		return 0;
-	strscpy(g_wind_diag_cb, "-", sizeof(g_wind_diag_cb));
-	strscpy(g_wind_diag_ph, "-", sizeof(g_wind_diag_ph));
 	strscpy(g_wind_diag_sm, "-", sizeof(g_wind_diag_sm));
 	printk("[+] wind driver_entry");
 	printk(KERN_INFO "wind: build by 川上富江Tomie | rev=p0fix-ioctlhook | transport=%d\n",
 	       transport);
-	/* 构建标识：刷错包时一眼能看出来是哪次编译的 */
+	 
 	printk(KERN_INFO "wind: build stamp=%s | full_emu=%d\n",
 	       WIND_BUILD_STAMP_STR, WIND_FULL_EMU_FLAG);
 	printk(KERN_INFO "wind: layout task_struct={size=%zu mm=%zu usage=%zu pid=%zu comm=%zu} inode={size=%zu i_fop=%zu} mm_struct={size=%zu task_size=%zu}\n",
@@ -626,10 +556,9 @@ static int __init driver_entry(void)
 		return ret;
 	}
 	wind_hook_stage("lic-ok");
-	/*
-	 * 通道尽早建立：一旦失败就直接返回，此时还没有挂任何 kprobe/调试寄存器，
-	 * 不会留下"加载失败但残留 hook"的状态（那种状态卸载时会崩/重启）。
-	 */
+	
+
+ 
 	if (init_level >= 1) {
 		ret = wind_hook_install();
 		if (ret) {
@@ -642,88 +571,58 @@ static int __init driver_entry(void)
 		}
 	}
 	if (init_level >= 2) {
+		wind_hook_stage("cfg-pre");
 		if (!(init_skip & 1))
 			windcfg_init();
+		wind_hook_stage("cfg-done");
 		sharemem_module_init();
 		if (!(init_skip & 2))
 			ipibp_init();
+		wind_hook_stage("ipibp-done");
 	}
 	if (init_level >= 2 && !(init_skip & 4))
 		wind_pt_init();
-	if (init_level >= 3) {
-		pagehook_module_init();
-	}
+	wind_hook_stage("pt-done");
 	if (transport == 0) {
 		printk(KERN_INFO "wind: transport=0, 只做符号解析, 不建通道\n");
-		if (init_level >= 3 && ace_init() != 0)
-			pr_warn("[wind] ace init failed\n");
 		return 0;
 	}
 	printk(KERN_INFO "wind: hook engine=%s state=%d strict=%d\n",
 	       wind_hook_engine(), wind_hook_state(), 0);
 	if (init_level >= 3) {
+		wind_hook_stage("ks-pre");
 		if (!(init_skip & 8))
 			ks_api_init();
-		/*
-		 * 只有在“确实存在用户态入口”时才隐藏自己。
-		 * 否则模块被摘出 modules 链表后：rmmod 按名字找不到（ENODEV）、
-		 * OP_MODULE_SHOW 也进不来 → 模块永远下不掉，只能重启。
-		 */
-		if (windcfg_hide_driver_on()) {
-			int live = wind_hook_state();
-
-			if (transport != 0 && live) {
-				wind_modhide_init();
-			} else {
-				pr_warn("[wind] 没有可用的用户态入口, 跳过模块隐藏"
-					"(否则 rmmod 将不可用); 需要隐藏请加 modhide 显式打开\n");
-			}
-		}
+		wind_hook_stage("ks-done");
 	}
+	(void)wind_ar_start();
 printk(KERN_INFO "wind: init 完成 level=%d\n", init_level);
 	return 0;
 }
 static void __exit driver_unload(void)
 {
-	/*
-	 * 卸载顺序：先掐入口 → 再停线程 → 再取消回调 → 再还原现场 → 最后收自己。
-	 * 会在整个拆卸过程中继续把 OP_* 分发进已经被释放的子系统，随机 panic
-	 * 或卡死在 mmap_lock 上（表现为 rmmod 卡 D 状态）。
-	 */
+	
+
+ 
 	WRITE_ONCE(g_wind_unloading, true);
 	synchronize_rcu();
 	printk("[+] wind: unload start\n");
-	wind_hook_remove();          /* 先拆 ioctl 通道：之后不会再有新请求进来 */
+	wind_ar_stop();
+	wind_hook_remove();           
 	wind_ipi_exit();
 	printk("[+] wind: -hook\n");
 	printk("[+] wind: -chan\n");
 	synchronize_rcu();
 
-	/* 恢复可见性：必须在任何 free 之前；仍失败则自环兜底，避免 free_module 写 LIST_POISON */
-	(void)wind_modhide_restore();
-	if (wind_modhide_list_hidden()) {
-		pr_err("[wind] module 链表恢复失败, 用自环兜底(避免 free_module 写 LIST_POISON)\n");
-		INIT_LIST_HEAD(&THIS_MODULE->list);
-	}
-	wind_modhide_exit();
-	printk("[+] wind: -modhide\n");
 	unhide_all();
-	printk("[+] wind: -hide\n");
-	ace_exit();
-	printk("[+] wind: -ace\n");
+	windcfg_exit();
 	ipibp_exit();
 	wind_gyro_sck_stop();
-	(void)wind_ghost_exit_all();
 	ks_api_exit();
 	printk("[+] wind: -ks\n");
-	kgsl_hook_remove();
-	printk("[+] wind: -kgsl\n");
 	wind_vinput_exit();
 	wind_pt_exit();
-	pagehook_module_exit();
 	sharemem_module_exit();
-	windcfg_exit();
-	printk("[+] wind: -cfg\n");
 	printk("[+] wind: wait rcu\n");
 	synchronize_rcu();
 	wind_map_cache_purge();
@@ -736,29 +635,15 @@ static void __exit driver_unload(void)
 	wind_sym_exit();
 	printk("[+] wind: unload done\n");
 }
-/*
- * GKI 的 cfi_init() 通过符号名定位模块 init:
- *     init = find_kallsyms_symbol_value(mod, "__cfi_jt_init_module");
- *     if (init) mod->init = *init;   // 解引用后才是函数地址
- * Ubuntu clang 生成的跳表项叫 "init_module.cfi_jt"（是代码，不是数据槽），
- * 名字与语义都对不上，于是 mod->init 恒为 NULL，模块加载成功但 init 不执行。
- * 这里补两个数据槽，内容就是 init/cleanup 的地址，名字按 Android GKI 约定。
- */
+
+ 
 extern int init_module(void);
 extern void cleanup_module(void);
-/*
- * 用弱符号 + 与工具链完全一致的类型（标量 const void *）：
- *  - 5.15 等已由 LTO/CFI 生成同名强符号时，链接器取它的，不冲突
- *  - 5.10 / 5.4 等未生成时，用这个数据槽兜底
- * 符号地址处存的就是 init/cleanup 的指针，符合 cfi_init() 的
- *   init = find_symbol_value(mod, "__cfi_jt_init_module"); mod->init = *init;
- */
+
+ 
 #if !IS_ENABLED(CONFIG_CFI_CLANG)
-/*
- * 仅在未启用 CFI 的树上自己补（那些树的工具链不会生成这两个符号）。
- * 启用 CFI 的树（5.15 等）由编译器生成同名强符号，这里必须完全跳过，
- * 否则同一编译单元会报 redefinition。
- */
+
+ 
 const void *__cfi_jt_init_module = (void *)&init_module;
 const void *__cfi_jt_cleanup_module = (void *)&cleanup_module;
 #endif

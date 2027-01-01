@@ -1,8 +1,6 @@
-/*
-ARM64 指令解码器：数据处理寄存器类。
 
-解析移位/扩展寄存器运算、ADC/SBC、条件选择与条件比较、除法、可变移位、CRC、位计数/反转、最值、乘加和高位乘法。
-*/
+
+ 
 #include "arm64_decode.h"
 
 static inline enum arm64_decode_status arm64_decode_register_conditional_compare(uint32_t raw, struct arm64_decoded_instruction *decoded)

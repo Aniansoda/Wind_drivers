@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-# -*- coding: utf-8 -*-
 """lic_inject.py —— 把授权串 + 校验密钥写进驱动/刷入器的编译预设
 
 两种用法：
@@ -29,7 +28,7 @@ import urllib.parse
 import urllib.request
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-# 只给刷入器写预设；wind.ko 侧已不做授权校验，不再生成驱动头文件
+
 F_HDR = os.path.join(ROOT, "tools", "flasher", "jni", "lic_preset.h")
 
 LIC_H_TMPL = """/* 由 tools/lic_inject.py 生成，请勿手工编辑；此文件不入库。

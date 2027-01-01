@@ -1,10 +1,6 @@
-/*
-ARM64 指令执行器：Advanced SIMD 与浮点类。
 
-emu_* 函数直接调用 SIMD/FP 硬件语义模板，完成向量排列、复制、提取、插入、移位、逻辑、算术、比较、饱和、窄化和归约。
-同时覆盖标量与向量 FP16/FP32/FP64 运算、比较、选择、转换、乘加，以及点积、BF16 和其他扩展指令。
-emu_build_simd_executor() 负责按指令、操作数宽度、元素宽度、条件码、立即数和旋转量选择具体执行函数。
-*/
+
+ 
 #include "emulate_inst.h"
 
 static inline void emu_uzp1_vector_8b(struct pt_regs *regs, struct fp_regs *fp_regs, const struct arm64_executor_entry *entry)

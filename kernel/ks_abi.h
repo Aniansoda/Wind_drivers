@@ -35,28 +35,28 @@ struct touch_status {
 	__u8  pad1[5];
 };
 
-#define KS_GYRO_ABI_VERSION	1
+#define GYRO_ABI_VERSION	1
 
-#define KS_GYRO_SENSOR_TYPE_GYRO	4
+#define GYRO_SENSOR_TYPE_GYRO	4
 
-#define KS_GYRO_API_AIDL	0
-#define KS_GYRO_API_HIDL	1
+#define GYRO_API_AIDL	0
+#define GYRO_API_HIDL	1
 
-struct ks_gyro_setup_req {
+struct gyro_setup_req {
 	__u32 version;
 	__u32 convert_offset;
 	__u32 sensor_api;
 	__u32 result;
 };
 
-struct ks_gyro_motion_req {
+struct gyro_motion_req {
 	__u32 x;
 	__u32 y;
 	__u32 enabled;
 	__u32 result;
 };
 
-struct ks_gyro_state {
+struct gyro_state {
 	__u8  registered;
 	__u8  motion_enabled;
 	__u16 sensor_api;

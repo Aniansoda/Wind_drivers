@@ -841,7 +841,7 @@ jobs:
               missing=1
             fi
           done
-          for f in memory.c memory.h comm.h entry.c sym.c el0t.c el0t.h gyro.c gyro.h resolve.c resolve.h ptedbg.c ptedbg.h comm.c ghost.c ghost.h vinput.c vinput.h atomics.c windipi.c windanon.c windanon.h windipi.h gyro_sck.c gyro_sck.h ext/compat_arm64.h ext/arm64_reg.h ext/arm64_ghost/arm64_ghost_region.h ext/virtual_input.h ks_abi.h; do
+          for f in memory.c memory.h comm.h entry.c sym.c el0t.c el0t.h gyro.c gyro.h resolve.c resolve.h ptedbg.c ptedbg.h comm.c vinput.c vinput.h atomics.c windipi.c windanon.c windanon.h windipi.h gyro_sck.c gyro_sck.h ext/compat_arm64.h ext/arm64_reg.h ks_abi.h; do
             if [ ! -f "kernel/$f" ]; then
               echo "::error::缺少 kernel/$f"
               missing=1
@@ -980,7 +980,7 @@ jobs:
           echo "== 检查未定义符号是否都在 Module.symvers 里"
           SYM=kernel-src/Module.symvers
           if [ -f "$SYM" ]; then
-            awk '{print $(NF-1)}' "$SYM" | sort -u > /tmp/ksyms.txt
+            awk '{print $2}' "$SYM" | sort -u > /tmp/ksyms.txt
             nm -u "$KM" 2>/dev/null | awk '{print $2}' | grep -v '^__crc_' | sort -u > /tmp/und.txt
             # 这些是编译器插桩产生的运行时钩子，由内核 CFI/ubsan/stack-protector
           # 机制在加载时补齐，不属于"模块引用了内核未导出接口"，排除掉
@@ -1084,7 +1084,7 @@ jobs:
 
   # 把所有 ko 加密内嵌进刷入器, 编成单个 arm64 可执行文件
   flasher:
-    needs: [build, license]
+    needs: build
     runs-on: ubuntu-22.04
     steps:
       - name: Checkout
@@ -1096,24 +1096,6 @@ jobs:
           pattern: wind-*
           path: dist
           merge-multiple: true
-
-      - name: Download license
-        uses: actions/download-artifact@v4
-        with:
-          name: lic-token
-          path: lic
-        continue-on-error: true
-
-      - name: Inject license
-        env:
-          WIND_LIC_SECRET: ${{ secrets.WIND_LIC_SECRET }}
-        run: |
-          if [ -s lic/token.txt ]; then
-            python3 tools/lic_inject.py --token "$(cat lic/token.txt)"
-          else
-            echo "没有授权串，刷入器编成未授权版本"
-            python3 tools/lic_inject.py --clear
-          fi
 
       - name: List payload sources
         run: ls -l dist

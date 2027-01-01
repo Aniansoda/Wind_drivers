@@ -1,3 +1,6 @@
+#ifdef pr_fmt
+#undef pr_fmt
+#endif
 #define pr_fmt(fmt) KBUILD_MODNAME ": uxn: " fmt
 
 #include <linux/errno.h>
@@ -39,10 +42,7 @@ static struct uxn_page *uxn_find(unsigned long va_page)
 	return NULL;
 }
 
-/*
- * 按 (va, pid) 找槽：槽位原来是“全局 VA”索引，两个进程命中同一个 VA
- * 会共用同一槽，互相把对方的 PTE 改掉。ARM/DISARM/QUERY 都必须按 pid 区分。
- */
+ 
 static struct uxn_page *uxn_find_pid(unsigned long va_page, __s32 pid)
 {
 	int i;
@@ -113,7 +113,7 @@ void uxn_module_exit(void)
 		spin_unlock_bh(&g_uxn_lock);
 		if (!pg.va || !pg.active || !pg.orig_pte)
 			continue;
-		/* 槽里的 pid 现在一定是正数；留着这条兜底，避免 0 再落到 current->mm */
+		 
 		if (pg.pid <= 0)
 			continue;
 
@@ -130,13 +130,7 @@ void uxn_module_exit(void)
 	g_uxn_inited = false;
 }
 
-/*
- * 目标进程退出后回收它名下的 UXN 槽位：
- *   - 目标还活着就先把 PTE 还原（把 UXN_BIT/MARK 清回 orig_pte）；
- *   - 目标已经没了就只清槽（mm 已随进程销毁，PTE 无需再动）。
- * 不回收的话：16 个槽只进不出，第 17 次 OP_UXN 恒 -ENOSPC；而且槽里存的是
- * 数字 pid，pid 复用后会把别人的页 PTE 改掉。
- */
+ 
 int uxn_release_pid(pid_t pid)
 {
 	int i, n = 0;
@@ -199,11 +193,9 @@ long uxn_control(void __user *arg)
 
 	va_page = (unsigned long)req.addr & ~0xfffUL;
 
-	/*
-	 * req.pid <= 0 表示“调用者自己”。这里立刻归一成具体 tgid 再往下用：
-	 * 否则槽里存的是 0，等目标/客户端退出、或在 rmmod 的上下文里回收时，
-	 * uxn_mm_of(0) 会取到 current->mm —— 也就是把 PTE 还原到无关进程头上。
-	 */
+	
+
+ 
 	opid = req.pid > 0 ? (pid_t)req.pid : task_tgid_vnr(current);
 	if (opid <= 0)
 		return -ESRCH;
