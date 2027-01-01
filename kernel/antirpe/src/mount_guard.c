@@ -14,6 +14,7 @@
 #include "antirpe_mountguard.h"
 #include "antirpe_syscall.h"
 #include "antirpe_symbols.h"
+#include "sym.h"
 
 /* Resolved via kallsyms (no dependency on EXPORT_SYMBOL of path_mount). */
 typedef int (*ar_path_mount_t)(const char *dev_name, struct path *path,
@@ -145,12 +146,12 @@ static int __nocfi do_sanitized_bind(const char *src_path, const char *dst_path)
 	if (!path_mount_fn)
 		return -ENOENT;
 
-	ret = kern_path(dst_path, LOOKUP_FOLLOW | LOOKUP_DIRECTORY, &dst_p);
+	ret = wind_kern_path(dst_path, LOOKUP_FOLLOW | LOOKUP_DIRECTORY, &dst_p);
 	if (ret)
 		return ret;
 
 	ret = path_mount_fn(src_path, &dst_p, NULL, MS_BIND | MS_RDONLY, NULL);
-	path_put(&dst_p);
+	wind_path_put(&dst_p);
 	return ret;
 }
 
